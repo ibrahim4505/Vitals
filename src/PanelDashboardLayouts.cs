@@ -12,6 +12,7 @@ namespace TempPulse
     /// </summary>
     internal sealed class PanelDashboardRenderer : IDisposable
     {
+        private readonly StringFormat _typographic = StringFormat.GenericTypographic;
         private readonly Font _fMicro = new Font("Consolas", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         private readonly Font _fTiny = new Font("Consolas", 11.0f, FontStyle.Regular, GraphicsUnit.Pixel);
         private readonly Font _fSub = new Font("Consolas", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -102,6 +103,7 @@ namespace TempPulse
             Action onRestartAsAdmin,
             int viewportHeight = 0)
         {
+            StudioFanBounds = Rectangle.Empty;
             switch (style)
             {
                 case PanelUiStyle.VitalsStudio:
@@ -149,7 +151,7 @@ namespace TempPulse
                 addBtn("dash_reset_stats", resetR, _onResetStats);
 
             string cleanLbl = _ramCleaning ? UiText.Get("TEMİZLENİYOR...") : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : UiText.Get("RAM TEMİZLE"));
-            int cleanW = Math.Max(104, (int)Math.Ceiling(g.MeasureString(cleanLbl, _fTiny, 200, StringFormat.GenericTypographic).Width) + 20);
+            int cleanW = Math.Max(104, (int)Math.Ceiling(g.MeasureString(cleanLbl, _fTiny, 200, _typographic).Width) + 20);
             if (cleanW > 170) cleanW = 170;
             Rectangle cleanR = new Rectangle(resetR.X - cleanW - 8, y + 5, cleanW, 24);
             bool cleanHov = hoveredId == "dash_clean_ram";
@@ -235,7 +237,7 @@ namespace TempPulse
                     if (driveCount > 1)
                     {
                         string swLbl = (_selectedDriveIdx + 1) + "/" + driveCount + " ›";
-                        int swW = Math.Max(38, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, StringFormat.GenericTypographic).Width) + 10);
+                        int swW = Math.Max(38, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, _typographic).Width) + 10);
                         Rectangle swR = new Rectangle(width - rightUsedW - swW, y + 6, swW, 18);
                         bool swHov = hoveredId == "dash_next_drive";
                         FillRoundRect(g, swR, 5f, swHov ? t.BgHover : t.BgHeader, swHov ? t.Accent : t.BorderOuter, 1f);
@@ -251,7 +253,7 @@ namespace TempPulse
                     }
 
                     string tagTxt = !string.IsNullOrEmpty(drv.DriveLetters) ? drv.DriveLetters : "SSD";
-                    int tagW = Math.Min(84, (int)Math.Ceiling(g.MeasureString(tagTxt, _fMicro, 96, StringFormat.GenericTypographic).Width) + 4);
+                    int tagW = Math.Min(84, (int)Math.Ceiling(g.MeasureString(tagTxt, _fMicro, 96, _typographic).Width) + 4);
                     int modelX = Math.Max(60, 16 + tagW + 6);
                     using (SolidBrush mb = new SolidBrush(t.TextMicro))
                     using (StringFormat sfTag = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
@@ -547,22 +549,22 @@ namespace TempPulse
             if (fanText != null)
             {
                 string leftPart = !string.IsNullOrEmpty(sub2) ? (sub2 + "  ·  ") : "";
-                float leftW = leftPart.Length > 0 ? g.MeasureString(leftPart, _fTiny, 220, StringFormat.GenericTypographic).Width : 0f;
+                float leftW = leftPart.Length > 0 ? g.MeasureString(leftPart, _fTiny, 220, _typographic).Width : 0f;
                 float iconSz = 14f;
-                float fanW = g.MeasureString(fanText, _fTiny, 140, StringFormat.GenericTypographic).Width;
+                float fanW = g.MeasureString(fanText, _fTiny, 140, _typographic).Width;
                 float totalW = leftW + iconSz + 5f + fanW;
                 float startX = bounds.X + Math.Max(4f, (bounds.Width - totalW) / 2f);
 
                 if (leftW > 0f)
                 {
                     using (SolidBrush sb = new SolidBrush(t.TextMuted))
-                    using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap })
+                    using (StringFormat sf = new StringFormat(_typographic) { FormatFlags = StringFormatFlags.NoWrap })
                         g.DrawString(leftPart, _fTiny, sb, startX, curY + 1f, sf);
                 }
                 Color fCol = fanSpinning ? t.FanText : t.TextMicro;
                 DrawVectorFanGlyph(g, new RectangleF(startX + leftW, curY, iconSz, iconSz), t.BorderOuter, fCol, t.BgCanvas, fanAngleRad, fanSpinning);
                 using (SolidBrush fb = new SolidBrush(fCol))
-                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sf = new StringFormat(_typographic) { FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(fanText, _fTiny, fb, startX + leftW + iconSz + 5f, curY + 1f, sf);
                 curY += 19;
             }
@@ -630,26 +632,26 @@ namespace TempPulse
             int padX = 9;
             int innerW = Math.Max(40, r.Width - padX * 2);
 
-            float lblW = g.MeasureString(label, _fUiSub, 400, StringFormat.GenericTypographic).Width;
-            float valW = g.MeasureString(value, _fVal, 400, StringFormat.GenericTypographic).Width;
-            float valWMicro = g.MeasureString(value, _fMicro, 400, StringFormat.GenericTypographic).Width;
+            float lblW = g.MeasureString(label, _fUiSub, 400, _typographic).Width;
+            float valW = g.MeasureString(value, _fVal, 400, _typographic).Width;
+            float valWMicro = g.MeasureString(value, _fMicro, 400, _typographic).Width;
 
             if (lblW + 6f + valW <= innerW)
             {
                 using (SolidBrush lb = new SolidBrush(t.TextMuted))
-                using (StringFormat sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfL = new StringFormat(_typographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(label, _fUiSub, lb, new RectangleF(r.X + padX, r.Y, innerW, r.Height), sfL);
                 using (SolidBrush vb = new SolidBrush(valueCol))
-                using (StringFormat sfV = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfV = new StringFormat(_typographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(value, _fVal, vb, new RectangleF(r.X + padX, r.Y, innerW, r.Height), sfV);
             }
             else if (lblW + 6f + valWMicro <= innerW)
             {
                 using (SolidBrush lb = new SolidBrush(t.TextMuted))
-                using (StringFormat sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfL = new StringFormat(_typographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(label, _fUiSub, lb, new RectangleF(r.X + padX, r.Y, innerW, r.Height), sfL);
                 using (SolidBrush vb = new SolidBrush(valueCol))
-                using (StringFormat sfV = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfV = new StringFormat(_typographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(value, _fMicro, vb, new RectangleF(r.X + padX, r.Y, innerW, r.Height), sfV);
             }
             else
@@ -657,10 +659,10 @@ namespace TempPulse
                 // Compact stacked mode for narrow panel widths (720px) -> zero ellipsis!
                 Font stackedValFont = valW <= innerW ? _fVal : _fMicro;
                 using (SolidBrush lb = new SolidBrush(t.TextMuted))
-                using (StringFormat sfL = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfL = new StringFormat(_typographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(label, _fTiny, lb, new RectangleF(r.X + padX, r.Y + 5, innerW, 13), sfL);
                 using (SolidBrush vb = new SolidBrush(valueCol))
-                using (StringFormat sfV = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (StringFormat sfV = new StringFormat(_typographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                     g.DrawString(value, stackedValFont, vb, new RectangleF(r.X + padX, r.Y + 19, innerW, 16), sfV);
             }
         }
@@ -725,7 +727,7 @@ namespace TempPulse
             Color bg = bgHint.HasValue ? bgHint.Value : t.BgCanvas;
 
             float gap = 5f;
-            float textW = g.MeasureString(display, _fMicro, bounds.Width, StringFormat.GenericTypographic).Width;
+            float textW = g.MeasureString(display, _fMicro, bounds.Width, _typographic).Width;
             float maxTextW = Math.Max(14f, bounds.Width - iconSize - gap);
             float drawTextW = Math.Min(textW, maxTextW);
             float totalW = iconSize + gap + drawTextW;
@@ -737,7 +739,7 @@ namespace TempPulse
             DrawVectorFanGlyph(g, new RectangleF(x, iy, iconSize, iconSize), t.BorderOuter, iconCol, bg, angleRad, spinning);
 
             using (SolidBrush fb = new SolidBrush(textCol))
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (StringFormat sf = new StringFormat(_typographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(display, _fMicro, fb, new RectangleF(x + iconSize + gap, bounds.Y, Math.Max(12f, bounds.Right - (x + iconSize + gap)), bounds.Height), sf);
         }
 
@@ -912,7 +914,7 @@ namespace TempPulse
 
             string cpuChip = !string.IsNullOrEmpty(snap.CpuShortName) ? snap.CpuShortName : "CPU";
             int cpuChipMaxW = Math.Max(64, Math.Min(154, cpuCard.Width - 134));
-            int cpuChipW = Math.Max(64, Math.Min(cpuChipMaxW, (int)Math.Ceiling(g.MeasureString(cpuChip, _fMicro, 200, StringFormat.GenericTypographic).Width) + 22));
+            int cpuChipW = Math.Max(64, Math.Min(cpuChipMaxW, (int)Math.Ceiling(g.MeasureString(cpuChip, _fMicro, 200, _typographic).Width) + 22));
             Rectangle cpuChipR = new Rectangle(cpuCard.Right - cpuChipW - 16, cpuCard.Y + 11, cpuChipW, 25);
             DrawStudioChip(g, t, cpuChipR, cpuChip);
 
@@ -977,7 +979,7 @@ namespace TempPulse
 
             string gpuChip = !string.IsNullOrEmpty(snap.GpuShortName) ? snap.GpuShortName : "GPU";
             int gpuChipMaxW = Math.Max(64, Math.Min(154, gpuCard.Width - 142));
-            int gpuChipW = Math.Max(64, Math.Min(gpuChipMaxW, (int)Math.Ceiling(g.MeasureString(gpuChip, _fMicro, 200, StringFormat.GenericTypographic).Width) + 22));
+            int gpuChipW = Math.Max(64, Math.Min(gpuChipMaxW, (int)Math.Ceiling(g.MeasureString(gpuChip, _fMicro, 200, _typographic).Width) + 22));
             Rectangle gpuChipR = new Rectangle(gpuCard.Right - gpuChipW - 16, gpuCard.Y + 11, gpuChipW, 25);
             DrawStudioChip(g, t, gpuChipR, gpuChip);
 
@@ -1043,7 +1045,7 @@ namespace TempPulse
 
             string ramSpec = !string.IsNullOrEmpty(snap.RamSpecLabel) ? snap.RamSpecLabel : "RAM · PCH";
             int ramChipMaxW = Math.Max(72, Math.Min(172, memCard.Width - 134));
-            int ramChipW = Math.Max(72, Math.Min(ramChipMaxW, (int)Math.Ceiling(g.MeasureString(ramSpec, _fMicro, 220, StringFormat.GenericTypographic).Width) + 22));
+            int ramChipW = Math.Max(72, Math.Min(ramChipMaxW, (int)Math.Ceiling(g.MeasureString(ramSpec, _fMicro, 220, _typographic).Width) + 22));
             Rectangle ramChipR = new Rectangle(memCard.Right - ramChipW - 16, memCard.Y + 11, ramChipW, 25);
             DrawStudioChip(g, t, ramChipR, ramSpec);
 
@@ -1087,7 +1089,7 @@ namespace TempPulse
                 subBadgeCol = snap.RamTempC >= 55f ? t.StatusCritical : (snap.RamTempC >= 45f ? t.StatusWarm : t.StatusCool);
             }
 
-            int subBadgeW = subBadges.Length > 0 ? Math.Min(150, (int)Math.Ceiling(g.MeasureString(subBadges, _fTiny, 160, StringFormat.GenericTypographic).Width) + 8) : 0;
+            int subBadgeW = subBadges.Length > 0 ? Math.Min(150, (int)Math.Ceiling(g.MeasureString(subBadges, _fTiny, 160, _typographic).Width) + 8) : 0;
             using (SolidBrush rb = new SolidBrush(t.TextMuted))
             using (StringFormat sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(ramSub, _fUiSub, rb, new Rectangle(memCard.X + 18, memTop, Math.Max(60, memCard.Width - 36 - subBadgeW), 18), sfL);
@@ -1102,7 +1104,7 @@ namespace TempPulse
             // RAM GB big readout + 1-click RAM Temizle pill on the right (capped dynamically so they never overlap at narrow widths)
             string cleanTxt = _ramCleaning ? UiText.Get("Temizleniyor...") : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : UiText.Get("RAM Temizle"));
             int cleanBtnMaxW = Math.Max(82, Math.Min(130, memCard.Width - 120));
-            int cleanBtnW = Math.Max(82, Math.Min(cleanBtnMaxW, (int)Math.Ceiling(g.MeasureString(cleanTxt, _fTiny, 180, StringFormat.GenericTypographic).Width) + 20));
+            int cleanBtnW = Math.Max(82, Math.Min(cleanBtnMaxW, (int)Math.Ceiling(g.MeasureString(cleanTxt, _fTiny, 180, _typographic).Width) + 20));
             Rectangle cleanBtn = new Rectangle(memCard.Right - cleanBtnW - 18, memTop + 21, cleanBtnW, 25);
             bool cleanHov = hoveredId == "studio_clean_ram";
             bool hasCleanMsg = !string.IsNullOrEmpty(_ramCleanStatus);
@@ -1158,7 +1160,7 @@ namespace TempPulse
                 if (drives.Count > 1)
                 {
                     string swLbl = (_selectedDriveIdx + 1) + "/" + drives.Count + " ›";
-                    int swW = Math.Max(36, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, StringFormat.GenericTypographic).Width) + 10);
+                    int swW = Math.Max(36, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, _typographic).Width) + 10);
                     Rectangle swR = new Rectangle(ssdBox.Right - rightUsedW - swW, ssdBox.Y + 6, swW, 18);
                     bool swHov = hoveredId == "studio_next_drive";
                     FillRoundRect(g, swR, 5f, swHov ? t.BgHover : t.BgHeader, swHov ? t.Accent : t.BorderOuter, 1f);
@@ -1242,7 +1244,7 @@ namespace TempPulse
                 speedMode = UiText.Get("Sensör Yok");
             }
             int modeChipMaxW = Math.Max(96, Math.Min(164, fanCard.Width - 118));
-            int modeChipW = Math.Max(96, Math.Min(modeChipMaxW, (int)Math.Ceiling(g.MeasureString(speedMode, _fMicro, 180, StringFormat.GenericTypographic).Width) + 20));
+            int modeChipW = Math.Max(96, Math.Min(modeChipMaxW, (int)Math.Ceiling(g.MeasureString(speedMode, _fMicro, 180, _typographic).Width) + 20));
             Rectangle modeChipR = new Rectangle(fanCard.Right - modeChipW - 16, fanCard.Y + 11, modeChipW, 25);
             DrawStudioChip(g, t, modeChipR, speedMode);
 
@@ -1251,18 +1253,24 @@ namespace TempPulse
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(fanHeader, _fMicro, tb, new Rectangle(fanCard.X + 18, fanCard.Y + 16, Math.Max(40, modeChipR.X - fanCard.X - 24), 18), sfH);
 
-            int fanSubGap = 12;
-            int fanSubW = (fanCard.Width - 36 - fanSubGap) / 2;
-            int fanSubY = fanCard.Y + 56;
-            int fanSubH = fanCard.Bottom - fanSubY - 14;
-
-            DrawStudioFanTile(g, t, new Rectangle(fanCard.X + 18, fanSubY, fanSubW, fanSubH),
-                "CPU FAN", FormatCpuFan(snap) ?? "--", snap.CpuFanAvailable, _cpuFanAngleRad, IsCpuFanSpinning(snap));
-            DrawStudioFanTile(g, t, new Rectangle(fanCard.X + 18 + fanSubW + fanSubGap, fanSubY, fanCard.Width - 36 - fanSubW - fanSubGap, fanSubH),
-                "GPU FAN", FormatGpuFan(snap) ?? "--", snap.GpuFanAvailable, _gpuFanAngleRad, IsGpuFanSpinning(snap));
+            StudioFanBounds = new Rectangle(fanCard.X + 18, fanCard.Y + 56, fanCard.Width - 36, fanCard.Height - 70);
+            DrawStudioFans(g, t, snap);
 
             y += row2H + 14;
             return y - startY;
+        }
+
+        internal Rectangle StudioFanBounds { get; private set; }
+
+        internal void DrawStudioFans(Graphics g, UiThemePalette t, SystemSnapshot snap)
+        {
+            Rectangle area = StudioFanBounds;
+            const int gap = 12;
+            int w = (area.Width - gap) / 2;
+            DrawStudioFanTile(g, t, new Rectangle(area.X, area.Y, w, area.Height),
+                "CPU FAN", FormatCpuFan(snap) ?? "--", snap.CpuFanAvailable, _cpuFanAngleRad, IsCpuFanSpinning(snap));
+            DrawStudioFanTile(g, t, new Rectangle(area.X + w + gap, area.Y, area.Width - w - gap, area.Height),
+                "GPU FAN", FormatGpuFan(snap) ?? "--", snap.GpuFanAvailable, _gpuFanAngleRad, IsGpuFanSpinning(snap));
         }
 
         private void DrawStudioFanTile(Graphics g, UiThemePalette t, Rectangle r, string label, string value, bool active, float angleRad, bool spinning)
@@ -2055,7 +2063,7 @@ namespace TempPulse
                         : (drv.DiskUsedPercent >= 90f ? t.StatusCritical : (drv.DiskUsedPercent >= 78f ? t.StatusWarm : t.StatusCool));
 
                     string swLbl = drvCount > 1 ? ((_selectedDriveIdx + 1) + "/" + drvCount + " ›") : null;
-                    int swW = swLbl != null ? Math.Max(36, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, StringFormat.GenericTypographic).Width) + 10) : 0;
+                    int swW = swLbl != null ? Math.Max(36, (int)Math.Ceiling(g.MeasureString(swLbl, _fTiny, 80, _typographic).Width) + 10) : 0;
 
                     int ssdRowY = y;
                     y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
@@ -2419,6 +2427,7 @@ namespace TempPulse
         public void Dispose()
         {
             _fMicro.Dispose();
+            _typographic.Dispose();
             _fTiny.Dispose();
             _fSub.Dispose();
             _fVal.Dispose();

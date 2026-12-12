@@ -912,16 +912,16 @@ namespace TempPulse
             }
         }
 
+        private static bool ShouldRenderTray(TraySlot slot, bool visible)
+        {
+            if (!visible && slot.Icon.Visible) slot.Icon.Visible = false;
+            return visible;
+        }
+
         private void UpdateTraySlot(
-            TraySlot slot, bool visible, string text, string sensorTag,
+            TraySlot slot, string text, string sensorTag,
             Color valueColor, Color accentColor, float fillRatio, bool isCritical, string tip)
         {
-            if (!visible)
-            {
-                if (slot.Icon.Visible) slot.Icon.Visible = false;
-                return;
-            }
-
             UiThemePalette th = VitalsThemes.Get(_settings.UiTheme);
             bool iconChanged;
             Icon ico = slot.Renderer.RenderMetricIfChanged(
@@ -950,56 +950,71 @@ namespace TempPulse
             Color baseTxt = th.TrayText;
 
             // 1. Highest Temp Slot
-            string highLbl;
-            float highT = _engine.GetPrimaryTemperature(TrayDisplayMode.Highest, out highLbl);
-            string highTxt = highT >= 0f ? Math.Min(199, (int)Math.Round(highT)).ToString() : "--";
-            bool highCrit = highT >= warn;
-            float highFill = highT >= 0f ? Math.Max(0.05f, Math.Min(1f, (highT - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-            string cpuPart = snap.Cpu.Available ? string.Format("CPU {0:0}°", snap.Cpu.CurrentC) : "CPU --";
-            string gpuPart = snap.Gpu.Available ? string.Format("GPU {0:0}°", snap.Gpu.CurrentC) : "GPU --";
-            string fpsPart = snap.Fps >= 0 ? string.Format(" | {0} FPS", snap.Fps) : "";
-            string highTip = string.Format("Vitals | {0} | {1}{2}", cpuPart, gpuPart, fpsPart);
-            UpdateTraySlot(_trayHighest, _settings.TrayShowHighest, highTxt, "MAX", baseTxt, th.Accent, highFill, highCrit, highTip);
+            if (ShouldRenderTray(_trayHighest, _settings.TrayShowHighest))
+            {
+                string highLbl;
+                float highT = _engine.GetPrimaryTemperature(TrayDisplayMode.Highest, out highLbl);
+                string highTxt = highT >= 0f ? Math.Min(199, (int)Math.Round(highT)).ToString() : "--";
+                bool highCrit = highT >= warn;
+                float highFill = highT >= 0f ? Math.Max(0.05f, Math.Min(1f, (highT - 25f) / Math.Max(30f, warn - 25f))) : 0f;
+                string cpuPart = snap.Cpu.Available ? string.Format("CPU {0:0}°", snap.Cpu.CurrentC) : "CPU --";
+                string gpuPart = snap.Gpu.Available ? string.Format("GPU {0:0}°", snap.Gpu.CurrentC) : "GPU --";
+                string fpsPart = snap.Fps >= 0 ? string.Format(" | {0} FPS", snap.Fps) : "";
+                string highTip = string.Format("Vitals | {0} | {1}{2}", cpuPart, gpuPart, fpsPart);
+                UpdateTraySlot(_trayHighest, highTxt, "MAX", baseTxt, th.Accent, highFill, highCrit, highTip);
+            }
 
             // 2. CPU Temp Slot
-            string cpuTxt = snap.Cpu.Available ? Math.Min(199, (int)Math.Round(snap.Cpu.CurrentC)).ToString() : "--";
-            bool cpuCrit = snap.Cpu.Available && snap.Cpu.CurrentC >= warn;
-            float cpuFill = snap.Cpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-            string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
-                snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
-                snap.CpuLoadPercent,
-                snap.CpuPowerAvailable ? " | " + snap.FormatCpuPower("{0:0}W") : "");
-            UpdateTraySlot(_trayCpu, _settings.TrayShowCpu, cpuTxt, "CPU", baseTxt, TrayAccentCpu, cpuFill, cpuCrit, cpuTip);
+            if (ShouldRenderTray(_trayCpu, _settings.TrayShowCpu))
+            {
+                string cpuTxt = snap.Cpu.Available ? Math.Min(199, (int)Math.Round(snap.Cpu.CurrentC)).ToString() : "--";
+                bool cpuCrit = snap.Cpu.Available && snap.Cpu.CurrentC >= warn;
+                float cpuFill = snap.Cpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
+                string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
+                    snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
+                    snap.CpuLoadPercent,
+                    snap.CpuPowerAvailable ? " | " + snap.FormatCpuPower("{0:0}W") : "");
+                UpdateTraySlot(_trayCpu, cpuTxt, "CPU", baseTxt, TrayAccentCpu, cpuFill, cpuCrit, cpuTip);
+            }
 
             // 3. GPU Temp Slot
-            string gpuTxt = snap.Gpu.Available ? Math.Min(199, (int)Math.Round(snap.Gpu.CurrentC)).ToString() : "--";
-            bool gpuCrit = snap.Gpu.Available && snap.Gpu.CurrentC >= warn;
-            float gpuFill = snap.Gpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Gpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-            string gpuTip = string.Format("Vitals GPU | {0}{1}{2}",
-                snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--",
-                snap.GpuLoadAvailable ? string.Format(UiText.Get(" | %{0:0}"), snap.GpuLoadPercent) : "",
-                snap.GpuPowerAvailable ? string.Format(" | {0:0}W", snap.GpuPowerWatts) : "");
-            UpdateTraySlot(_trayGpu, _settings.TrayShowGpu, gpuTxt, "GPU", baseTxt, TrayAccentGpu, gpuFill, gpuCrit, gpuTip);
+            if (ShouldRenderTray(_trayGpu, _settings.TrayShowGpu))
+            {
+                string gpuTxt = snap.Gpu.Available ? Math.Min(199, (int)Math.Round(snap.Gpu.CurrentC)).ToString() : "--";
+                bool gpuCrit = snap.Gpu.Available && snap.Gpu.CurrentC >= warn;
+                float gpuFill = snap.Gpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Gpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
+                string gpuTip = string.Format("Vitals GPU | {0}{1}{2}",
+                    snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--",
+                    snap.GpuLoadAvailable ? string.Format(UiText.Get(" | %{0:0}"), snap.GpuLoadPercent) : "",
+                    snap.GpuPowerAvailable ? string.Format(" | {0:0}W", snap.GpuPowerWatts) : "");
+                UpdateTraySlot(_trayGpu, gpuTxt, "GPU", baseTxt, TrayAccentGpu, gpuFill, gpuCrit, gpuTip);
+            }
 
             // 4. RAM % Slot
-            string ramTxt = snap.RamTotalGb > 0.1f ? Math.Min(99, (int)Math.Round(snap.RamPercent)).ToString() : "--";
-            bool ramCrit = snap.RamPercent >= 95f;
-            float ramFill = snap.RamTotalGb > 0.1f ? Math.Max(0.05f, Math.Min(1f, snap.RamPercent / 100f)) : 0f;
-            string ramTip = snap.RamTotalGb > 0.1f
-                ? string.Format(UiText.Get("Vitals RAM | {0:0.0}/{1:0.0} GB (%{2:0})"), snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent)
-                : "Vitals RAM | --";
-            UpdateTraySlot(_trayRam, _settings.TrayShowRam, ramTxt, "RAM", baseTxt, TrayAccentRam, ramFill, ramCrit, ramTip);
+            if (ShouldRenderTray(_trayRam, _settings.TrayShowRam))
+            {
+                string ramTxt = snap.RamTotalGb > 0.1f ? Math.Min(99, (int)Math.Round(snap.RamPercent)).ToString() : "--";
+                bool ramCrit = snap.RamPercent >= 95f;
+                float ramFill = snap.RamTotalGb > 0.1f ? Math.Max(0.05f, Math.Min(1f, snap.RamPercent / 100f)) : 0f;
+                string ramTip = snap.RamTotalGb > 0.1f
+                    ? string.Format(UiText.Get("Vitals RAM | {0:0.0}/{1:0.0} GB (%{2:0})"), snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent)
+                    : "Vitals RAM | --";
+                UpdateTraySlot(_trayRam, ramTxt, "RAM", baseTxt, TrayAccentRam, ramFill, ramCrit, ramTip);
+            }
 
             // 5. FPS Slot
-            string fpsTxt = snap.Fps >= 0 ? Math.Min(999, snap.Fps).ToString() : "--";
-            Color fpsValCol = snap.Fps >= 60 ? th.StatusCool : (snap.Fps >= 30 ? th.StatusWarm : (snap.Fps >= 0 ? th.StatusCritical : baseTxt));
-            float fpsFill = snap.Fps >= 0 ? Math.Max(0.08f, Math.Min(1f, snap.Fps / 144f)) : 0f;
-            string fpsTip = snap.Fps >= 0
-                ? (snap.FpsOnePercentLow > 0
-                    ? string.Format(UiText.Get("Vitals FPS | {0} (%1: {1}) | {2:0.0}ms"), snap.Fps, snap.FpsOnePercentLow, snap.FrameTimeMs)
-                    : string.Format("Vitals FPS | {0}", snap.Fps))
-                : UiText.Get("Vitals FPS | Oyun bekleniyor");
-            UpdateTraySlot(_trayFps, _settings.TrayShowFps, fpsTxt, "FPS", fpsValCol, TrayAccentFps, fpsFill, false, fpsTip);
+            if (ShouldRenderTray(_trayFps, _settings.TrayShowFps))
+            {
+                string fpsTxt = snap.Fps >= 0 ? Math.Min(999, snap.Fps).ToString() : "--";
+                Color fpsValCol = snap.Fps >= 60 ? th.StatusCool : (snap.Fps >= 30 ? th.StatusWarm : (snap.Fps >= 0 ? th.StatusCritical : baseTxt));
+                float fpsFill = snap.Fps >= 0 ? Math.Max(0.08f, Math.Min(1f, snap.Fps / 144f)) : 0f;
+                string fpsTip = snap.Fps >= 0
+                    ? (snap.FpsOnePercentLow > 0
+                        ? string.Format(UiText.Get("Vitals FPS | {0} (%1: {1}) | {2:0.0}ms"), snap.Fps, snap.FpsOnePercentLow, snap.FrameTimeMs)
+                        : string.Format("Vitals FPS | {0}", snap.Fps))
+                    : UiText.Get("Vitals FPS | Oyun bekleniyor");
+                UpdateTraySlot(_trayFps, fpsTxt, "FPS", fpsValCol, TrayAccentFps, fpsFill, false, fpsTip);
+            }
         }
 
         private NotifyIcon GetFirstVisibleTrayIcon()

@@ -1183,40 +1183,32 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadNtPowerMhz(out int mhz)
+        // The fallback runs on the sensor thread, under _pollDisposeLock.
+        // Reuse the blittable output instead of allocating and boxing a struct per core.
+        private PROCESSOR_POWER_INFORMATION[] _processorPower;
+        private static readonly int ProcessorPowerSize = Marshal.SizeOf(typeof(PROCESSOR_POWER_INFORMATION));
+
+        private bool TryReadNtPowerMhz(out int mhz)
         {
             mhz = 0;
-            IntPtr buf = IntPtr.Zero;
             try
             {
                 int count = Math.Max(1, Environment.ProcessorCount);
-                int structSize = Marshal.SizeOf(typeof(PROCESSOR_POWER_INFORMATION));
-                int bufSize = count * structSize;
-                buf = Marshal.AllocHGlobal(bufSize);
-                if (CallNtPowerInformation(11, IntPtr.Zero, 0, buf, (uint)bufSize) != 0)
+                if (_processorPower == null || _processorPower.Length != count)
+                    _processorPower = new PROCESSOR_POWER_INFORMATION[count];
+                if (CallNtPowerInformation(11, IntPtr.Zero, 0, _processorPower,
+                        checked((uint)(count * ProcessorPowerSize))) != 0)
                     return false;
 
-                int maxMhz = 0;
                 for (int i = 0; i < count; i++)
                 {
-                    IntPtr ptr = new IntPtr(buf.ToInt64() + (long)i * structSize);
-                    PROCESSOR_POWER_INFORMATION info = (PROCESSOR_POWER_INFORMATION)Marshal.PtrToStructure(
-                        ptr, typeof(PROCESSOR_POWER_INFORMATION));
-                    if (info.CurrentMhz > 200 && info.CurrentMhz < 8000 && (int)info.CurrentMhz > maxMhz)
-                        maxMhz = (int)info.CurrentMhz;
+                    uint current = _processorPower[i].CurrentMhz;
+                    if (current > 200 && current < 8000 && current > mhz)
+                        mhz = (int)current;
                 }
-                if (maxMhz > 0)
-                {
-                    mhz = maxMhz;
-                    return true;
-                }
+                return mhz > 0;
             }
-            catch { }
-            finally
-            {
-                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
-            }
-            return false;
+            catch { return false; }
         }
 
         private void ReadCpuClockAndPower()
@@ -3826,7 +3818,7 @@ namespace TempPulse
             int informationLevel,
             IntPtr lpInputBuffer,
             uint nInputBufferSize,
-            IntPtr lpOutputBuffer,
+            [Out] PROCESSOR_POWER_INFORMATION[] lpOutputBuffer,
             uint nOutputBufferSize);
 
         [DllImport("kernel32.dll", SetLastError = true)]

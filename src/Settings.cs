@@ -181,6 +181,18 @@ namespace TempPulse
                 return;
             }
 
+            // The HUD checks the order on every pass. A valid permutation needs no rebuild.
+            if (HudOrder.Count == DefaultHudOrder.Length)
+            {
+                int seen = 0;
+                for (int i = 0; i < HudOrder.Count; ++i)
+                {
+                    int value = (int)HudOrder[i];
+                    if (value < 0 || value >= DefaultHudOrder.Length) break;
+                    seen |= 1 << value;
+                }
+                if (seen == (1 << DefaultHudOrder.Length) - 1) return;
+            }
             var clean = new List<HudSection>(9);
             for (int i = 0; i < HudOrder.Count; i++)
             {

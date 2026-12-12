@@ -17,6 +17,7 @@ namespace TempPulse
     /// </summary>
     public sealed class TaskbarWidgetForm : Form
     {
+        private readonly StringFormat _typographic = StringFormat.GenericTypographic;
         private readonly NativeSensorEngine _engine;
         private readonly AppSettings _settings;
         private readonly Action _onLeftClick;
@@ -386,21 +387,21 @@ namespace TempPulse
                 x += 9;
             }
 
-            SizeF lblSz = g.MeasureString(label, _fLbl, 120, StringFormat.GenericTypographic);
+            SizeF lblSz = g.MeasureString(label, _fLbl, 120, _typographic);
             int lw = (int)Math.Ceiling(lblSz.Width);
             if (draw)
             {
                 using (SolidBrush lb = new SolidBrush(lblColor))
-                    g.DrawString(label, _fLbl, lb, x, yLbl, StringFormat.GenericTypographic);
+                    g.DrawString(label, _fLbl, lb, x, yLbl, _typographic);
             }
             x += lw + 4;
 
-            SizeF valSz = g.MeasureString(value, _fVal, 120, StringFormat.GenericTypographic);
+            SizeF valSz = g.MeasureString(value, _fVal, 120, _typographic);
             int vw = Math.Max(fixedValW, (int)Math.Ceiling(valSz.Width));
             if (draw)
             {
                 using (SolidBrush vb = new SolidBrush(valColor))
-                    g.DrawString(value, _fVal, vb, x, yVal, StringFormat.GenericTypographic);
+                    g.DrawString(value, _fVal, vb, x, yVal, _typographic);
             }
             x += vw + 2;
             hasItem = true;
@@ -558,6 +559,7 @@ namespace TempPulse
             {
                 if (_surface != null) { _surface.Dispose(); _surface = null; }
                 _measureBmp.Dispose();
+                _typographic.Dispose();
                 _fLbl.Dispose();
                 _fVal.Dispose();
             }
