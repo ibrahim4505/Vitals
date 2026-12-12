@@ -286,6 +286,7 @@ namespace TempPulse
         /// </summary>
         public void ApplyHudPreset(int preset)
         {
+            ActiveHudProfile = "";
             ShowFps = true;
             ShowFps1Percent = (preset >= 1);
             ShowFrametimeGraph = (preset == 1 || preset >= 3);
@@ -879,19 +880,22 @@ namespace TempPulse
         {
             if (string.IsNullOrEmpty(raw)) return "";
             string clean = raw.Replace("[", "").Replace("]", "").Replace("=", "").Replace("\r", "").Replace("\n", "").Trim();
-            if (clean.Length > 22) clean = clean.Substring(0, 22).Trim();
+            if (clean.Length > 22) clean = clean.Substring(0, char.IsHighSurrogate(clean[21]) ? 21 : 22).Trim();
             return clean;
         }
 
         public static List<HudProfile> LoadAll()
         {
-            var list = new List<HudProfile>();
+            List<HudProfile> list;
+            return TryLoad(out list) ? list : new List<HudProfile>();
+        }
+
+        private static bool TryLoad(out List<HudProfile> list)
+        {
+            list = new List<HudProfile>();
             try
             {
-                if (!File.Exists(ProfilesPath))
-                    return list;
-
-                string[] lines = File.ReadAllLines(ProfilesPath, Encoding.UTF8);
+                string[] lines = File.ReadAllLines(ProfilesPath, new UTF8Encoding(false, true));
                 HudProfile cur = null;
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -899,7 +903,7 @@ namespace TempPulse
                     if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";"))
                         continue;
 
-                    if (line.StartsWith("[") && line.EndsWith("]") && line.Length > 2)
+                    if (line.StartsWith("[") && line.EndsWith("]"))
                     {
                         string name = SanitizeName(line.Substring(1, line.Length - 2));
                         if (name.Length > 0)
@@ -958,14 +962,17 @@ namespace TempPulse
                     else if (key == "ShowDeviceName" && bool.TryParse(val, out boolVal)) cur.ShowDeviceName = boolVal;
                 }
             }
-            catch
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception ex)
             {
-                // Non-fatal
+                AppSettings.LogError("Profiles.Load", ex);
+                return false;
             }
-            return list;
+            return true;
         }
 
-        public static void SaveAll(List<HudProfile> profiles)
+        private static bool SaveAll(List<HudProfile> profiles)
         {
             try
             {
@@ -1013,29 +1020,32 @@ namespace TempPulse
                         sb.AppendLine();
                     }
                 }
-                string tmpPath = ProfilesPath + ".tmp";
-                File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
-                if (File.Exists(ProfilesPath))
+                string tmpPath = ProfilesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
                 {
-                    try { File.Replace(tmpPath, ProfilesPath, null); }
-                    catch { File.Copy(tmpPath, ProfilesPath, true); try { File.Delete(tmpPath); } catch { } }
+                    File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
+                    if (File.Exists(ProfilesPath)) File.Replace(tmpPath, ProfilesPath, null);
+                    else File.Move(tmpPath, ProfilesPath);
+                    return true;
                 }
-                else
+                finally
                 {
-                    File.Move(tmpPath, ProfilesPath);
+                    try { File.Delete(tmpPath); } catch { }
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Non-fatal
+                AppSettings.LogError("Profiles.Save", ex);
+                return false;
             }
         }
 
-        public static List<HudProfile> SaveOrUpdate(HudProfile profile)
+        public static bool TrySaveOrUpdate(HudProfile profile, out List<HudProfile> list, out bool full)
         {
-            var list = LoadAll();
+            full = false;
+            if (!TryLoad(out list)) return false;
             string clean = SanitizeName(profile != null ? profile.Name : "");
-            if (clean.Length == 0) return list;
+            if (clean.Length == 0) return false;
             profile.Name = clean;
 
             int existing = -1;
@@ -1049,21 +1059,19 @@ namespace TempPulse
             }
             if (existing >= 0) list[existing] = profile;
             else if (list.Count < 12) list.Add(profile);
-            else return list;
-            SaveAll(list);
-            return list;
+            else { full = true; return false; }
+            return SaveAll(list);
         }
 
-        public static List<HudProfile> Delete(string name)
+        public static bool TryDelete(string name, out List<HudProfile> list)
         {
-            var list = LoadAll();
+            if (!TryLoad(out list)) return false;
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 if (string.Equals(list[i].Name, name, StringComparison.OrdinalIgnoreCase))
                     list.RemoveAt(i);
             }
-            SaveAll(list);
-            return list;
+            return SaveAll(list);
         }
     }
 }

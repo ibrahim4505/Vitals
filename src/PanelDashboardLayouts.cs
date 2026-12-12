@@ -1485,7 +1485,7 @@ namespace TempPulse
             else
             {
                 string subFps = snap.Fps >= 0
-                    ? string.Format(UiText.Get("%1 FPS {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
+                    ? string.Format(UiText.Get("%1 FPS {0}  ·  {1} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", UiText.FrameMs(snap.FrameTimeMs))
                     : UiText.Get("Oyun bekleniyor  ·  -- ms");
                 using (SolidBrush sb = new SolidBrush(t.TextPrimary))
                     g.DrawString(subFps, _fSub, sb, pad, r1Top + 25);
@@ -1859,7 +1859,7 @@ namespace TempPulse
                 using (SolidBrush fb = new SolidBrush(GetFpsCol(t, snap.Fps)))
                     g.DrawString(snap.Fps >= 0 ? (snap.Fps + " FPS") : "-- FPS", _fHeroMed, fb, fpsCard.X + 14, fy);
                 string det = snap.Fps >= 0
-                    ? string.Format(UiText.Get("%1: {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
+                    ? string.Format(UiText.Get("%1: {0}  ·  {1} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", UiText.FrameMs(snap.FrameTimeMs))
                     : UiText.Get("Oyun bekleniyor");
                 using (SolidBrush sb = new SolidBrush(t.TextMuted))
                     g.DrawString(det, _fMicro, sb, fpsCard.X + 14, fy + 28);
@@ -1982,7 +1982,7 @@ namespace TempPulse
             {
                 g.DrawString(UiText.Get("SENSÖR"), _fMicro, mb, c1, y + 9);
                 g.DrawString(UiText.Get("DEĞER"), _fMicro, mb, c2, y + 9);
-                g.DrawString(UiText.Get("YÜK / SAAT / ORT"), _fMicro, mb, c3, y + 9);
+                g.DrawString(UiText.Get("YÜK / FREKANS / ORT"), _fMicro, mb, c3, y + 9);
                 g.DrawString(UiText.Get("GÜÇ / FAN"), _fMicro, mb, c4, y + 9);
             }
             y += 32;
@@ -2163,7 +2163,7 @@ namespace TempPulse
                 float fpsPct = snap.Fps >= 0 ? Math.Min(100f, snap.Fps / 1.44f) : 0f;
                 y = DrawVuStrip(g, t, width, pad, y, stripH, "FPS",
                     snap.Fps >= 0 ? snap.Fps.ToString() : "--", GetFpsCol(t, snap.Fps),
-                    snap.Fps >= 0 ? string.Format(UiText.Get("%1: {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs) : UiText.Get("Oyun bekleniyor"),
+                    snap.Fps >= 0 ? string.Format(UiText.Get("%1: {0}  ·  {1} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", UiText.FrameMs(snap.FrameTimeMs)) : UiText.Get("Oyun bekleniyor"),
                     fpsPct, snap.Fps >= 0);
             }
 

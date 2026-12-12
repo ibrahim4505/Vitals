@@ -42,6 +42,22 @@ class Checks
     static void Main()
     {
         var settings = new AppSettings();
+        var power = new RunningStats();
+        power.Record(6f);
+        power.Record(21f);
+        power.Reset();
+        Check(power.HasStats && power.Avg == 21f && power.Min == 21f, "active reset");
+        power.Reset(false);
+        Check(!power.HasStats && power.Avg == 0f, "sleep reset");
+        power.Record(7f);
+        Check(power.Avg == 7f && power.Max == 7f, "no stale power on wake");
+        Check(RamCleaner.FreedMb(1500, -1) < 0 && RamCleaner.FreedMb(-1, 200) < 0, "missing RAM sample");
+        Check(RamCleaner.FreedMb(100, 110) == 0 && RamCleaner.FreedMb(110, 100) == 10, "RAM delta");
+        Check(UiText.FrameMs(-1) == "--" && UiText.FrameMs(float.NaN) == "--" && UiText.FrameMs(10) != "--", "frame time fallback");
+        Check(HudProfileStore.SanitizeName(new string('a', 21) + "🎮").Length == 21, "profile Unicode boundary");
+        settings.ActiveHudProfile = "Test";
+        settings.ApplyHudPreset(0);
+        Check(settings.ActiveHudProfile == "", "preset clears previous profile");
         settings.MoveSection(HudSection.Gpu, -1);
         var custom = settings.HudOrder.ToArray();
         for (int i = 0; i < 1000; i++) settings.NormalizeHudOrder();

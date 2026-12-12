@@ -13,7 +13,7 @@ namespace TempPulse
     /// </summary>
     public sealed partial class FpsTracker : IDisposable
     {
-        private const string SessionName = "TempPulse_ETW_FPS_Session";
+        private readonly string SessionName;
 
         private static readonly Guid DxgiProviderGuid = new Guid("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
         private static readonly Guid D3d9ProviderGuid = new Guid("783ACA0A-790E-4D7F-8451-AA850511C6B9");
@@ -70,7 +70,8 @@ namespace TempPulse
         private EventRecordCallback _eventCallback; // Keep rooted for GC safety
         private volatile bool _disposed;
 
-        public bool IsRunning { get; private set; }
+        private volatile bool _running;
+        public bool IsRunning { get { return _running; } private set { _running = value; } }
         public bool RequiresAdmin { get; private set; }
 
         private bool _lowDirty;
@@ -78,7 +79,11 @@ namespace TempPulse
 
         public FpsTracker()
         {
-            _ownPid = (uint)Process.GetCurrentProcess().Id;
+            using (var process = Process.GetCurrentProcess())
+            {
+                _ownPid = (uint)process.Id;
+                SessionName = "Vitals_ETW_FPS_" + process.SessionId;
+            }
             RefreshForegroundPid();
             StartSession();
         }
@@ -214,8 +219,6 @@ namespace TempPulse
         {
             try
             {
-                StopSessionByName();
-
                 var props = CreateSessionProperties();
                 uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
                 if (res == ERROR_ALREADY_EXISTS)
@@ -225,6 +228,7 @@ namespace TempPulse
                     res = StartTraceW(out _sessionHandle, SessionName, ref props);
                 }
 
+                if (res != ERROR_SUCCESS) _sessionHandle = 0;
                 if (res == ERROR_ACCESS_DENIED)
                 {
                     RequiresAdmin = true;
@@ -240,16 +244,25 @@ namespace TempPulse
 
                 // Enable DXGI (DX10/11/12), D3D9 (GTA IV & DX9 games), and DxgKrnl Base (Vulkan/OpenGL/DXVK/all)
                 Guid dxgi = DxgiProviderGuid;
-                EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                uint dxgiStatus = EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
 
                 Guid d3d9 = D3d9ProviderGuid;
-                EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                uint d3d9Status = EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
 
                 Guid dxg = DxgKrnlProviderGuid;
-                EnableTraceEx2(_sessionHandle, ref dxg, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                uint dxgStatus = EnableTraceEx2(_sessionHandle, ref dxg, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, 0, 0, IntPtr.Zero);
+
+                if (dxgiStatus != ERROR_SUCCESS && d3d9Status != ERROR_SUCCESS && dxgStatus != ERROR_SUCCESS)
+                {
+                    RequiresAdmin = dxgiStatus == ERROR_ACCESS_DENIED || d3d9Status == ERROR_ACCESS_DENIED || dxgStatus == ERROR_ACCESS_DENIED;
+                    AppSettings.LogError("ETW.Enable", new System.ComponentModel.Win32Exception((int)dxgiStatus));
+                    StopSessionByName();
+                    _sessionHandle = 0;
+                    return;
+                }
 
                 _eventCallback = OnEventRecord;
 
