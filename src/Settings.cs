@@ -1,0 +1,1013 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Microsoft.Win32;
+
+namespace TempPulse
+{
+    public enum TrayDisplayMode
+    {
+        Highest = 0,
+        Cpu = 1,
+        Gpu = 2
+    }
+
+    public enum OverlayCorner
+    {
+        TopRight = 0,
+        TopLeft = 1,
+        BottomRight = 2,
+        BottomLeft = 3,
+        TopCenter = 4,
+        Custom = 5
+    }
+
+    public enum OverlayLayout
+    {
+        Box = 0,
+        Strip = 1
+    }
+
+    public enum HudSection
+    {
+        Perf = 0,
+        Gpu = 1,
+        Cpu = 2,
+        Vram = 3,
+        Ram = 4,
+        Pch = 5,
+        GpuFan = 6,
+        CpuFan = 7,
+        Device = 8
+    }
+
+    public sealed class AppSettings
+    {
+        public static readonly int[] AllowedWarnThresholds = { 70, 75, 80, 85, 90, 95, 96, 97, 98, 99 };
+        private static readonly HudSection[] DefaultHudOrder =
+        {
+            HudSection.Perf,
+            HudSection.Gpu,
+            HudSection.GpuFan,
+            HudSection.Cpu,
+            HudSection.CpuFan,
+            HudSection.Vram,
+            HudSection.Ram,
+            HudSection.Pch,
+            HudSection.Device
+        };
+
+        public TrayDisplayMode TrayMode { get; set; }
+        public UiThemeId UiTheme { get; set; }
+        public TrayIconStyle TrayStyle { get; set; }
+        public PanelUiStyle PanelUi { get; set; }
+        public int PanelWidth { get; set; }
+        public int PanelHeight { get; set; }
+        public bool TrayShowHighest { get; set; }
+        public bool TrayShowCpu { get; set; }
+        public bool TrayShowGpu { get; set; }
+        public bool TrayShowRam { get; set; }
+        public bool TrayShowFps { get; set; }
+        public bool TaskbarWidgetEnabled { get; set; }
+        public int TaskbarWidgetOffsetX { get; set; }
+
+        public OverlayCorner HudCorner { get; set; }
+        public int HudCustomX { get; set; }
+        public int HudCustomY { get; set; }
+        public OverlayLayout HudLayout { get; set; }
+        public int HudScalePercent { get; set; }
+        public string ActiveHudProfile { get; set; }
+        public int PollIntervalMs { get; set; }
+        public int WarnThresholdC { get; set; }
+        public bool AlertsEnabled { get; set; }
+        public bool OverlayEnabled { get; set; }
+        public bool StartWithWindows { get; set; }
+        public bool StartMinimized { get; set; }
+        public bool CloseToTray { get; set; }
+        public bool SkipAdminPrompt { get; set; }
+
+        // Granular HUD metric visibility toggles (Default: ONLY FPS on fresh start)
+        public bool ShowFps { get; set; }
+        public bool ShowFps1Percent { get; set; }
+        public bool ShowFrametimeGraph { get; set; }
+        public bool ShowFrametimeMs { get; set; }
+
+        public bool ShowGpuTemp { get; set; }
+        public bool ShowGpuLoad { get; set; }
+        public bool ShowGpuClock { get; set; }
+        public bool ShowGpuWatt { get; set; }
+        public bool ShowGpuFan { get; set; }
+
+        public bool ShowCpuTemp { get; set; }
+        public bool ShowCpuLoad { get; set; }
+        public bool ShowCpuClock { get; set; }
+        public bool ShowCpuWatt { get; set; }
+        public bool ShowCpuFan { get; set; }
+
+        public bool ShowVram { get; set; }
+        public bool ShowVramClock { get; set; }
+        public bool ShowRam { get; set; }
+        public bool ShowRamTemp { get; set; }
+        public bool ShowPchTemp { get; set; }
+        public bool ShowGpuName { get; set; }
+        public bool ShowCpuName { get; set; }
+        public bool ShowDeviceName { get; set; }
+
+        public List<HudSection> HudOrder { get; private set; }
+
+        private static readonly string SettingsDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitals");
+        private static readonly string LegacySettingsDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TempPulse");
+        private static readonly string SettingsPath = Path.Combine(SettingsDir, "settings.ini");
+        private static readonly string LegacySettingsPath = Path.Combine(LegacySettingsDir, "settings.ini");
+        private const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AppName = "Vitals";
+        private const string LegacyAppName = "TempPulse";
+
+        public AppSettings()
+        {
+            TrayMode = TrayDisplayMode.Highest;
+            UiTheme = UiThemeId.Obsidian;
+            TrayStyle = TrayIconStyle.Precision;
+            PanelUi = PanelUiStyle.VitalsStudio;
+            PanelWidth = 880;
+            PanelHeight = 582;
+            TrayShowHighest = true;
+            TrayShowCpu = false;
+            TrayShowGpu = false;
+            TrayShowRam = false;
+            TrayShowFps = false;
+            TaskbarWidgetEnabled = false;
+            TaskbarWidgetOffsetX = -1;
+
+            HudCorner = OverlayCorner.TopRight;
+            HudCustomX = int.MinValue;
+            HudCustomY = int.MinValue;
+            HudLayout = OverlayLayout.Strip;
+            HudScalePercent = 100;
+            ActiveHudProfile = "";
+            PollIntervalMs = 100;
+            WarnThresholdC = 85;
+            AlertsEnabled = true;
+            OverlayEnabled = true;
+            StartWithWindows = IsStartupEnabled();
+            StartMinimized = false;
+            CloseToTray = true;
+            SkipAdminPrompt = false;
+
+            // Fresh start: ONLY FPS enabled by default
+            HudOrder = new List<HudSection>(9);
+            ResetHudOrder();
+            ApplyHudPreset(0);
+        }
+
+        public void ResetHudOrder()
+        {
+            if (HudOrder == null)
+                HudOrder = new List<HudSection>(9);
+            HudOrder.Clear();
+            for (int i = 0; i < DefaultHudOrder.Length; i++)
+                HudOrder.Add(DefaultHudOrder[i]);
+        }
+
+        public void NormalizeHudOrder()
+        {
+            if (HudOrder == null)
+            {
+                ResetHudOrder();
+                return;
+            }
+
+            var clean = new List<HudSection>(9);
+            for (int i = 0; i < HudOrder.Count; i++)
+            {
+                HudSection sec = HudOrder[i];
+                int v = (int)sec;
+                if (v >= 0 && v <= 8 && !clean.Contains(sec))
+                    clean.Add(sec);
+            }
+            for (int i = 0; i < DefaultHudOrder.Length; i++)
+            {
+                HudSection sec = DefaultHudOrder[i];
+                if (!clean.Contains(sec))
+                    clean.Add(sec);
+            }
+            HudOrder.Clear();
+            HudOrder.AddRange(clean);
+        }
+
+        public bool IsSectionActive(HudSection sec)
+        {
+            switch (sec)
+            {
+                case HudSection.Perf:
+                    return ShowFps || ShowFps1Percent || ShowFrametimeGraph || ShowFrametimeMs;
+                case HudSection.Gpu:
+                    return ShowGpuTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuName;
+                case HudSection.GpuFan:
+                    return ShowGpuFan;
+                case HudSection.Cpu:
+                    return ShowCpuTemp || ShowCpuLoad || ShowCpuClock || ShowCpuWatt || ShowCpuName;
+                case HudSection.CpuFan:
+                    return ShowCpuFan;
+                case HudSection.Vram:
+                    return ShowVram || ShowVramClock;
+                case HudSection.Ram:
+                    return ShowRam || ShowRamTemp;
+                case HudSection.Pch:
+                    return ShowPchTemp;
+                case HudSection.Device:
+                    return ShowDeviceName;
+                default:
+                    return false;
+            }
+        }
+
+        public void EnsureAtLeastOneTrayIcon()
+        {
+            if (!TrayShowHighest && !TrayShowCpu && !TrayShowGpu && !TrayShowRam && !TrayShowFps)
+                TrayShowHighest = true;
+        }
+
+        public void MoveSectionToActiveEnd(HudSection sec)
+        {
+            NormalizeHudOrder();
+            HudOrder.Remove(sec);
+            int insertAt = 0;
+            for (int i = 0; i < HudOrder.Count; i++)
+            {
+                if (IsSectionActive(HudOrder[i]))
+                    insertAt = i + 1;
+            }
+            HudOrder.Insert(insertAt, sec);
+        }
+
+        public void ToggleMetric(HudSection sec, Action flip)
+        {
+            bool wasActive = IsSectionActive(sec);
+            if (flip != null) flip();
+            EnsureAtLeastOneHudMetric();
+            bool isNowActive = IsSectionActive(sec);
+            if (!wasActive && isNowActive)
+                MoveSectionToActiveEnd(sec);
+        }
+
+        public bool MoveSection(HudSection sec, int delta)
+        {
+            NormalizeHudOrder();
+            int idx = HudOrder.IndexOf(sec);
+            if (idx < 0) return false;
+            int target = idx + delta;
+            if (target < 0 || target >= HudOrder.Count) return false;
+
+            HudSection tmp = HudOrder[idx];
+            HudOrder[idx] = HudOrder[target];
+            HudOrder[target] = tmp;
+            return true;
+        }
+
+        /// <summary>
+        /// 0 = Sadece FPS, 1 = FPS Detay (%1 + Frametime), 2 = Oyun (Temel), 3 = Hepsi
+        /// </summary>
+        public void ApplyHudPreset(int preset)
+        {
+            ShowFps = true;
+            ShowFps1Percent = (preset >= 1);
+            ShowFrametimeGraph = (preset == 1 || preset >= 3);
+            ShowFrametimeMs = (preset >= 1);
+
+            ShowGpuTemp = (preset >= 2);
+            ShowGpuLoad = (preset >= 2);
+            ShowGpuClock = (preset >= 3);
+            ShowGpuWatt = (preset >= 2);
+            ShowGpuFan = (preset >= 3);
+
+            ShowCpuTemp = (preset >= 2);
+            ShowCpuLoad = (preset >= 2);
+            ShowCpuClock = (preset >= 3);
+            ShowCpuWatt = (preset >= 2);
+            ShowCpuFan = (preset >= 3);
+
+            ShowVram = (preset >= 2);
+            ShowVramClock = (preset >= 3);
+            ShowRam = (preset >= 2);
+            ShowRamTemp = (preset >= 3);
+            ShowPchTemp = (preset >= 3);
+            ShowGpuName = false;
+            ShowCpuName = false;
+            ShowDeviceName = false;
+
+            ResetHudOrder();
+        }
+
+        public bool HasAnyHudMetric()
+        {
+            return ShowFps || ShowFps1Percent || ShowFrametimeGraph || ShowFrametimeMs ||
+                   ShowGpuTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuFan || ShowGpuName ||
+                   ShowCpuTemp || ShowCpuLoad || ShowCpuClock || ShowCpuWatt || ShowCpuFan || ShowCpuName ||
+                   ShowVram || ShowVramClock || ShowRam || ShowRamTemp || ShowPchTemp || ShowDeviceName;
+        }
+
+        public void EnsureAtLeastOneHudMetric()
+        {
+            if (!HasAnyHudMetric())
+                ShowFps = true;
+        }
+
+        public static AppSettings Load()
+        {
+            var s = new AppSettings();
+            int version = 1;
+            bool hasMultiTrayKeys = false;
+            try
+            {
+                string sourcePath = SettingsPath;
+                bool migratedFromLegacy = false;
+                if (!File.Exists(sourcePath))
+                {
+                    if (File.Exists(LegacySettingsPath))
+                    {
+                        sourcePath = LegacySettingsPath;
+                        migratedFromLegacy = true;
+                    }
+                    else
+                    {
+                        s.Save();
+                        return s;
+                    }
+                }
+
+                foreach (string rawLine in File.ReadAllLines(sourcePath))
+                {
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith("#")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+
+                    int intVal;
+                    bool boolVal;
+                    if (key == "Version" && int.TryParse(val, out intVal))
+                        version = intVal;
+                    else if (key == "UiTheme" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.All.Length)
+                        s.UiTheme = (UiThemeId)intVal;
+                    else if (key == "TrayStyle" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.TrayStyleNames.Length)
+                        s.TrayStyle = (TrayIconStyle)intVal;
+                    else if (key == "PanelUi" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.PanelUiNames.Length)
+                        s.PanelUi = (PanelUiStyle)intVal;
+                    else if (key == "PanelWidth" && int.TryParse(val, out intVal) && intVal >= 720 && intVal <= 1280)
+                        s.PanelWidth = intVal;
+                    else if (key == "PanelHeight" && int.TryParse(val, out intVal) && intVal >= 520 && intVal <= 880)
+                        s.PanelHeight = intVal;
+                    else if (key == "TrayMode" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 2)
+                        s.TrayMode = (TrayDisplayMode)intVal;
+                    else if (key == "TrayShowHighest" && bool.TryParse(val, out boolVal))
+                    {
+                        s.TrayShowHighest = boolVal;
+                        hasMultiTrayKeys = true;
+                    }
+                    else if (key == "TrayShowCpu" && bool.TryParse(val, out boolVal))
+                    {
+                        s.TrayShowCpu = boolVal;
+                        hasMultiTrayKeys = true;
+                    }
+                    else if (key == "TrayShowGpu" && bool.TryParse(val, out boolVal))
+                    {
+                        s.TrayShowGpu = boolVal;
+                        hasMultiTrayKeys = true;
+                    }
+                    else if (key == "TrayShowRam" && bool.TryParse(val, out boolVal))
+                    {
+                        s.TrayShowRam = boolVal;
+                        hasMultiTrayKeys = true;
+                    }
+                    else if (key == "TrayShowFps" && bool.TryParse(val, out boolVal))
+                    {
+                        s.TrayShowFps = boolVal;
+                        hasMultiTrayKeys = true;
+                    }
+                    else if (key == "TaskbarWidgetEnabled" && bool.TryParse(val, out boolVal))
+                        s.TaskbarWidgetEnabled = boolVal;
+                    else if (key == "TaskbarWidgetOffsetX" && int.TryParse(val, out intVal) && intVal >= -1 && intVal <= 16000)
+                        s.TaskbarWidgetOffsetX = intVal;
+                    else if (key == "HudCorner" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 5)
+                        s.HudCorner = (OverlayCorner)intVal;
+                    else if (key == "HudCustomX" && int.TryParse(val, out intVal) && intVal >= -16000 && intVal <= 16000)
+                        s.HudCustomX = intVal;
+                    else if (key == "HudCustomY" && int.TryParse(val, out intVal) && intVal >= -16000 && intVal <= 16000)
+                        s.HudCustomY = intVal;
+                    else if (key == "HudLayout" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 1)
+                        s.HudLayout = (OverlayLayout)intVal;
+                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
+                        s.HudScalePercent = intVal;
+                    else if (key == "ActiveHudProfile")
+                        s.ActiveHudProfile = val ?? "";
+                    else if (key == "PollIntervalMs" && int.TryParse(val, out intVal) && intVal >= 100 && intVal <= 2000)
+                        s.PollIntervalMs = intVal;
+                    else if (key == "WarnThresholdC" && int.TryParse(val, out intVal))
+                    {
+                        if (intVal < 70) intVal = 70;
+                        if (intVal > 99) intVal = 99;
+                        s.WarnThresholdC = intVal;
+                    }
+                    else if (key == "AlertsEnabled" && bool.TryParse(val, out boolVal))
+                        s.AlertsEnabled = boolVal;
+                    else if (key == "OverlayEnabled" && bool.TryParse(val, out boolVal))
+                        s.OverlayEnabled = boolVal;
+                    else if (key == "StartMinimized" && bool.TryParse(val, out boolVal))
+                        s.StartMinimized = boolVal;
+                    else if (key == "CloseToTray" && bool.TryParse(val, out boolVal))
+                        s.CloseToTray = boolVal;
+                    else if (key == "SkipAdminPrompt" && bool.TryParse(val, out boolVal))
+                        s.SkipAdminPrompt = boolVal;
+                    else if (key == "ShowFps" && bool.TryParse(val, out boolVal))
+                        s.ShowFps = boolVal;
+                    else if (key == "ShowFps1Percent" && bool.TryParse(val, out boolVal))
+                        s.ShowFps1Percent = boolVal;
+                    else if (key == "ShowFrametimeGraph" && bool.TryParse(val, out boolVal))
+                        s.ShowFrametimeGraph = boolVal;
+                    else if (key == "ShowFrametimeMs" && bool.TryParse(val, out boolVal))
+                        s.ShowFrametimeMs = boolVal;
+                    else if (key == "ShowGpuTemp" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuTemp = boolVal;
+                    else if (key == "ShowGpuLoad" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuLoad = boolVal;
+                    else if (key == "ShowGpuClock" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuClock = boolVal;
+                    else if (key == "ShowGpuWatt" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuWatt = boolVal;
+                    else if (key == "ShowGpuFan" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuFan = boolVal;
+                    else if (key == "ShowCpuTemp" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuTemp = boolVal;
+                    else if (key == "ShowCpuLoad" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuLoad = boolVal;
+                    else if (key == "ShowCpuClock" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuClock = boolVal;
+                    else if (key == "ShowCpuWatt" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuWatt = boolVal;
+                    else if (key == "ShowCpuFan" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuFan = boolVal;
+                    else if (key == "ShowVram" && bool.TryParse(val, out boolVal))
+                        s.ShowVram = boolVal;
+                    else if (key == "ShowVramClock" && bool.TryParse(val, out boolVal))
+                        s.ShowVramClock = boolVal;
+                    else if (key == "ShowRam" && bool.TryParse(val, out boolVal))
+                        s.ShowRam = boolVal;
+                    else if (key == "ShowRamTemp" && bool.TryParse(val, out boolVal))
+                        s.ShowRamTemp = boolVal;
+                    else if (key == "ShowPchTemp" && bool.TryParse(val, out boolVal))
+                        s.ShowPchTemp = boolVal;
+                    else if (key == "ShowGpuName" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuName = boolVal;
+                    else if (key == "ShowCpuName" && bool.TryParse(val, out boolVal))
+                        s.ShowCpuName = boolVal;
+                    else if (key == "ShowDeviceName" && bool.TryParse(val, out boolVal))
+                        s.ShowDeviceName = boolVal;
+                    else if (key == "HudOrder")
+                    {
+                        s.HudOrder.Clear();
+                        string[] parts = val.Split(',');
+                        for (int p = 0; p < parts.Length; p++)
+                        {
+                            int secInt;
+                            if (int.TryParse(parts[p].Trim(), out secInt) && secInt >= 0 && secInt <= 8)
+                                s.HudOrder.Add((HudSection)secInt);
+                        }
+                        s.NormalizeHudOrder();
+                    }
+                }
+                s.NormalizeHudOrder();
+
+                if (!hasMultiTrayKeys)
+                {
+                    s.TrayShowHighest = (s.TrayMode == TrayDisplayMode.Highest);
+                    s.TrayShowCpu = (s.TrayMode == TrayDisplayMode.Cpu);
+                    s.TrayShowGpu = (s.TrayMode == TrayDisplayMode.Gpu);
+                    s.TrayShowRam = false;
+                    s.TrayShowFps = false;
+                }
+                s.EnsureAtLeastOneTrayIcon();
+
+                // Upgrade to v4/v5: preserve user HUD & tray preferences on v4->v5 while activating Vitals Studio
+                bool needsSave = migratedFromLegacy;
+                if (version < 4)
+                {
+                    if (version < 3) s.PollIntervalMs = 100;
+                    s.ApplyHudPreset(0);
+                    needsSave = true;
+                }
+                if (version < 5)
+                {
+                    s.PanelUi = PanelUiStyle.VitalsStudio;
+                    if (s.PanelWidth < 880) s.PanelWidth = 880;
+                    needsSave = true;
+                }
+                s.EnsureAtLeastOneHudMetric();
+                if (needsSave) s.Save();
+            }
+            catch
+            {
+                // Keep safe defaults on any I/O error
+            }
+            s.StartWithWindows = IsStartupEnabled();
+            return s;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                EnsureAtLeastOneHudMetric();
+                EnsureAtLeastOneTrayIcon();
+                if (!Directory.Exists(SettingsDir))
+                    Directory.CreateDirectory(SettingsDir);
+
+                string content =
+                    "Version=5" + Environment.NewLine +
+                    "UiTheme=" + (int)UiTheme + Environment.NewLine +
+                    "TrayStyle=" + (int)TrayStyle + Environment.NewLine +
+                    "PanelUi=" + (int)PanelUi + Environment.NewLine +
+                    "PanelWidth=" + PanelWidth + Environment.NewLine +
+                    "PanelHeight=" + PanelHeight + Environment.NewLine +
+                    "TrayMode=" + (int)TrayMode + Environment.NewLine +
+                    "TrayShowHighest=" + TrayShowHighest + Environment.NewLine +
+                    "TrayShowCpu=" + TrayShowCpu + Environment.NewLine +
+                    "TrayShowGpu=" + TrayShowGpu + Environment.NewLine +
+                    "TrayShowRam=" + TrayShowRam + Environment.NewLine +
+                    "TrayShowFps=" + TrayShowFps + Environment.NewLine +
+                    "TaskbarWidgetEnabled=" + TaskbarWidgetEnabled + Environment.NewLine +
+                    "TaskbarWidgetOffsetX=" + TaskbarWidgetOffsetX + Environment.NewLine +
+                    "HudCorner=" + (int)HudCorner + Environment.NewLine +
+                    (HudCustomX != int.MinValue ? ("HudCustomX=" + HudCustomX + Environment.NewLine) : "") +
+                    (HudCustomY != int.MinValue ? ("HudCustomY=" + HudCustomY + Environment.NewLine) : "") +
+                    "HudLayout=" + (int)HudLayout + Environment.NewLine +
+                    "HudScalePercent=" + HudScalePercent + Environment.NewLine +
+                    "ActiveHudProfile=" + (ActiveHudProfile ?? "") + Environment.NewLine +
+                    "PollIntervalMs=" + PollIntervalMs + Environment.NewLine +
+                    "WarnThresholdC=" + WarnThresholdC + Environment.NewLine +
+                    "AlertsEnabled=" + AlertsEnabled + Environment.NewLine +
+                    "OverlayEnabled=" + OverlayEnabled + Environment.NewLine +
+                    "StartMinimized=" + StartMinimized + Environment.NewLine +
+                    "CloseToTray=" + CloseToTray + Environment.NewLine +
+                    "SkipAdminPrompt=" + SkipAdminPrompt + Environment.NewLine +
+                    "ShowFps=" + ShowFps + Environment.NewLine +
+                    "ShowFps1Percent=" + ShowFps1Percent + Environment.NewLine +
+                    "ShowFrametimeGraph=" + ShowFrametimeGraph + Environment.NewLine +
+                    "ShowFrametimeMs=" + ShowFrametimeMs + Environment.NewLine +
+                    "ShowGpuTemp=" + ShowGpuTemp + Environment.NewLine +
+                    "ShowGpuLoad=" + ShowGpuLoad + Environment.NewLine +
+                    "ShowGpuClock=" + ShowGpuClock + Environment.NewLine +
+                    "ShowGpuWatt=" + ShowGpuWatt + Environment.NewLine +
+                    "ShowGpuFan=" + ShowGpuFan + Environment.NewLine +
+                    "ShowCpuTemp=" + ShowCpuTemp + Environment.NewLine +
+                    "ShowCpuLoad=" + ShowCpuLoad + Environment.NewLine +
+                    "ShowCpuClock=" + ShowCpuClock + Environment.NewLine +
+                    "ShowCpuWatt=" + ShowCpuWatt + Environment.NewLine +
+                    "ShowCpuFan=" + ShowCpuFan + Environment.NewLine +
+                    "ShowVram=" + ShowVram + Environment.NewLine +
+                    "ShowVramClock=" + ShowVramClock + Environment.NewLine +
+                    "ShowRam=" + ShowRam + Environment.NewLine +
+                    "ShowRamTemp=" + ShowRamTemp + Environment.NewLine +
+                    "ShowPchTemp=" + ShowPchTemp + Environment.NewLine +
+                    "ShowGpuName=" + ShowGpuName + Environment.NewLine +
+                    "ShowCpuName=" + ShowCpuName + Environment.NewLine +
+                    "ShowDeviceName=" + ShowDeviceName + Environment.NewLine +
+                    "HudOrder=" + FormatHudOrder() + Environment.NewLine;
+
+                string tmpPath = SettingsPath + ".tmp";
+                File.WriteAllText(tmpPath, content);
+                if (File.Exists(SettingsPath))
+                {
+                    try { File.Replace(tmpPath, SettingsPath, null); }
+                    catch { File.Copy(tmpPath, SettingsPath, true); try { File.Delete(tmpPath); } catch { } }
+                }
+                else
+                {
+                    File.Move(tmpPath, SettingsPath);
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        private string FormatHudOrder()
+        {
+            NormalizeHudOrder();
+            var sb = new StringBuilder(16);
+            for (int i = 0; i < HudOrder.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append((int)HudOrder[i]);
+            }
+            return sb.ToString();
+        }
+
+        public static bool IsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegKey, false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue(AppName);
+                    if (val != null && !string.IsNullOrEmpty(val.ToString()))
+                        return true;
+                    object leg = key.GetValue(LegacyAppName);
+                    return leg != null && !string.IsNullOrEmpty(leg.ToString());
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void MigrateLegacyStartup(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath)) return;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegKey, false))
+                {
+                    if (key == null) return;
+                    object cur = key.GetValue(AppName);
+                    if (cur != null && !string.IsNullOrEmpty(cur.ToString()))
+                        return;
+                    object leg = key.GetValue(LegacyAppName);
+                    if (leg == null || string.IsNullOrEmpty(leg.ToString()))
+                        return;
+                }
+                SetStartupEnabled(true, exePath);
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        public static bool SetStartupEnabled(bool enable, string exePath)
+        {
+            if (enable && string.IsNullOrEmpty(exePath)) return false;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegKey, true))
+                {
+                    if (key == null) return false;
+                    if (key.GetValue(LegacyAppName) != null)
+                        key.DeleteValue(LegacyAppName, false);
+                    if (enable)
+                        key.SetValue(AppName, "\"" + exePath + "\"");
+                    else if (key.GetValue(AppName) != null)
+                        key.DeleteValue(AppName, false);
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    public sealed class HudProfile
+    {
+        public string Name { get; set; }
+        public OverlayLayout HudLayout { get; set; }
+        public OverlayCorner HudCorner { get; set; }
+        public int HudCustomX { get; set; }
+        public int HudCustomY { get; set; }
+        public int HudScalePercent { get; set; }
+        public string HudOrderCsv { get; set; }
+
+        public bool ShowFps { get; set; }
+        public bool ShowFps1Percent { get; set; }
+        public bool ShowFrametimeGraph { get; set; }
+        public bool ShowFrametimeMs { get; set; }
+        public bool ShowGpuTemp { get; set; }
+        public bool ShowGpuLoad { get; set; }
+        public bool ShowGpuClock { get; set; }
+        public bool ShowGpuWatt { get; set; }
+        public bool ShowGpuFan { get; set; }
+        public bool ShowCpuTemp { get; set; }
+        public bool ShowCpuLoad { get; set; }
+        public bool ShowCpuClock { get; set; }
+        public bool ShowCpuWatt { get; set; }
+        public bool ShowCpuFan { get; set; }
+        public bool ShowVram { get; set; }
+        public bool ShowVramClock { get; set; }
+        public bool ShowRam { get; set; }
+        public bool ShowRamTemp { get; set; }
+        public bool ShowPchTemp { get; set; }
+        public bool ShowGpuName { get; set; }
+        public bool ShowCpuName { get; set; }
+        public bool ShowDeviceName { get; set; }
+
+        public HudProfile()
+        {
+            Name = "";
+            HudLayout = OverlayLayout.Strip;
+            HudCorner = OverlayCorner.TopRight;
+            HudCustomX = int.MinValue;
+            HudCustomY = int.MinValue;
+            HudScalePercent = 100;
+            HudOrderCsv = "0,1,6,2,7,3,4,5,8";
+            ShowFps = true;
+        }
+
+        public static HudProfile CaptureFrom(string name, AppSettings s)
+        {
+            s.NormalizeHudOrder();
+            var sb = new StringBuilder(24);
+            for (int i = 0; i < s.HudOrder.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append((int)s.HudOrder[i]);
+            }
+
+            return new HudProfile
+            {
+                Name = HudProfileStore.SanitizeName(name),
+                HudLayout = s.HudLayout,
+                HudCorner = s.HudCorner,
+                HudCustomX = s.HudCustomX,
+                HudCustomY = s.HudCustomY,
+                HudScalePercent = s.HudScalePercent,
+                HudOrderCsv = sb.ToString(),
+                ShowFps = s.ShowFps,
+                ShowFps1Percent = s.ShowFps1Percent,
+                ShowFrametimeGraph = s.ShowFrametimeGraph,
+                ShowFrametimeMs = s.ShowFrametimeMs,
+                ShowGpuTemp = s.ShowGpuTemp,
+                ShowGpuLoad = s.ShowGpuLoad,
+                ShowGpuClock = s.ShowGpuClock,
+                ShowGpuWatt = s.ShowGpuWatt,
+                ShowGpuFan = s.ShowGpuFan,
+                ShowCpuTemp = s.ShowCpuTemp,
+                ShowCpuLoad = s.ShowCpuLoad,
+                ShowCpuClock = s.ShowCpuClock,
+                ShowCpuWatt = s.ShowCpuWatt,
+                ShowCpuFan = s.ShowCpuFan,
+                ShowVram = s.ShowVram,
+                ShowVramClock = s.ShowVramClock,
+                ShowRam = s.ShowRam,
+                ShowRamTemp = s.ShowRamTemp,
+                ShowPchTemp = s.ShowPchTemp,
+                ShowGpuName = s.ShowGpuName,
+                ShowCpuName = s.ShowCpuName,
+                ShowDeviceName = s.ShowDeviceName
+            };
+        }
+
+        public void ApplyTo(AppSettings s)
+        {
+            if (s == null) return;
+            s.HudLayout = HudLayout;
+            s.HudCorner = HudCorner;
+            s.HudCustomX = HudCustomX;
+            s.HudCustomY = HudCustomY;
+            s.HudScalePercent = Math.Max(70, Math.Min(160, HudScalePercent));
+            s.ShowFps = ShowFps;
+            s.ShowFps1Percent = ShowFps1Percent;
+            s.ShowFrametimeGraph = ShowFrametimeGraph;
+            s.ShowFrametimeMs = ShowFrametimeMs;
+            s.ShowGpuTemp = ShowGpuTemp;
+            s.ShowGpuLoad = ShowGpuLoad;
+            s.ShowGpuClock = ShowGpuClock;
+            s.ShowGpuWatt = ShowGpuWatt;
+            s.ShowGpuFan = ShowGpuFan;
+            s.ShowCpuTemp = ShowCpuTemp;
+            s.ShowCpuLoad = ShowCpuLoad;
+            s.ShowCpuClock = ShowCpuClock;
+            s.ShowCpuWatt = ShowCpuWatt;
+            s.ShowCpuFan = ShowCpuFan;
+            s.ShowVram = ShowVram;
+            s.ShowVramClock = ShowVramClock;
+            s.ShowRam = ShowRam;
+            s.ShowRamTemp = ShowRamTemp;
+            s.ShowPchTemp = ShowPchTemp;
+            s.ShowGpuName = ShowGpuName;
+            s.ShowCpuName = ShowCpuName;
+            s.ShowDeviceName = ShowDeviceName;
+
+            if (!string.IsNullOrEmpty(HudOrderCsv))
+            {
+                s.HudOrder.Clear();
+                string[] parts = HudOrderCsv.Split(',');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    int secInt;
+                    if (int.TryParse(parts[i].Trim(), out secInt) && secInt >= 0 && secInt <= 8)
+                        s.HudOrder.Add((HudSection)secInt);
+                }
+            }
+            s.NormalizeHudOrder();
+            s.EnsureAtLeastOneHudMetric();
+            s.ActiveHudProfile = Name ?? "";
+        }
+    }
+
+    public static class HudProfileStore
+    {
+        private static readonly string ProfilesDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitals");
+        private static readonly string ProfilesPath = Path.Combine(ProfilesDir, "hud_profiles.ini");
+
+        public static string SanitizeName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string clean = raw.Replace("[", "").Replace("]", "").Replace("=", "").Replace("\r", "").Replace("\n", "").Trim();
+            if (clean.Length > 22) clean = clean.Substring(0, 22).Trim();
+            return clean;
+        }
+
+        public static List<HudProfile> LoadAll()
+        {
+            var list = new List<HudProfile>();
+            try
+            {
+                if (!File.Exists(ProfilesPath))
+                    return list;
+
+                string[] lines = File.ReadAllLines(ProfilesPath, Encoding.UTF8);
+                HudProfile cur = null;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i].Trim();
+                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";"))
+                        continue;
+
+                    if (line.StartsWith("[") && line.EndsWith("]") && line.Length > 2)
+                    {
+                        string name = SanitizeName(line.Substring(1, line.Length - 2));
+                        if (name.Length > 0)
+                        {
+                            cur = new HudProfile { Name = name };
+                            list.Add(cur);
+                        }
+                        else
+                        {
+                            cur = null;
+                        }
+                        continue;
+                    }
+
+                    if (cur == null) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    int intVal;
+                    bool boolVal;
+
+                    if (key == "HudLayout" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 1)
+                        cur.HudLayout = (OverlayLayout)intVal;
+                    else if (key == "HudCorner" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 5)
+                        cur.HudCorner = (OverlayCorner)intVal;
+                    else if (key == "HudCustomX" && int.TryParse(val, out intVal) && intVal >= -16000 && intVal <= 16000)
+                        cur.HudCustomX = intVal;
+                    else if (key == "HudCustomY" && int.TryParse(val, out intVal) && intVal >= -16000 && intVal <= 16000)
+                        cur.HudCustomY = intVal;
+                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
+                        cur.HudScalePercent = intVal;
+                    else if (key == "HudOrder")
+                        cur.HudOrderCsv = val;
+                    else if (key == "ShowFps" && bool.TryParse(val, out boolVal)) cur.ShowFps = boolVal;
+                    else if (key == "ShowFps1Percent" && bool.TryParse(val, out boolVal)) cur.ShowFps1Percent = boolVal;
+                    else if (key == "ShowFrametimeGraph" && bool.TryParse(val, out boolVal)) cur.ShowFrametimeGraph = boolVal;
+                    else if (key == "ShowFrametimeMs" && bool.TryParse(val, out boolVal)) cur.ShowFrametimeMs = boolVal;
+                    else if (key == "ShowGpuTemp" && bool.TryParse(val, out boolVal)) cur.ShowGpuTemp = boolVal;
+                    else if (key == "ShowGpuLoad" && bool.TryParse(val, out boolVal)) cur.ShowGpuLoad = boolVal;
+                    else if (key == "ShowGpuClock" && bool.TryParse(val, out boolVal)) cur.ShowGpuClock = boolVal;
+                    else if (key == "ShowGpuWatt" && bool.TryParse(val, out boolVal)) cur.ShowGpuWatt = boolVal;
+                    else if (key == "ShowGpuFan" && bool.TryParse(val, out boolVal)) cur.ShowGpuFan = boolVal;
+                    else if (key == "ShowCpuTemp" && bool.TryParse(val, out boolVal)) cur.ShowCpuTemp = boolVal;
+                    else if (key == "ShowCpuLoad" && bool.TryParse(val, out boolVal)) cur.ShowCpuLoad = boolVal;
+                    else if (key == "ShowCpuClock" && bool.TryParse(val, out boolVal)) cur.ShowCpuClock = boolVal;
+                    else if (key == "ShowCpuWatt" && bool.TryParse(val, out boolVal)) cur.ShowCpuWatt = boolVal;
+                    else if (key == "ShowCpuFan" && bool.TryParse(val, out boolVal)) cur.ShowCpuFan = boolVal;
+                    else if (key == "ShowVram" && bool.TryParse(val, out boolVal)) cur.ShowVram = boolVal;
+                    else if (key == "ShowVramClock" && bool.TryParse(val, out boolVal)) cur.ShowVramClock = boolVal;
+                    else if (key == "ShowRam" && bool.TryParse(val, out boolVal)) cur.ShowRam = boolVal;
+                    else if (key == "ShowRamTemp" && bool.TryParse(val, out boolVal)) cur.ShowRamTemp = boolVal;
+                    else if (key == "ShowPchTemp" && bool.TryParse(val, out boolVal)) cur.ShowPchTemp = boolVal;
+                    else if (key == "ShowGpuName" && bool.TryParse(val, out boolVal)) cur.ShowGpuName = boolVal;
+                    else if (key == "ShowCpuName" && bool.TryParse(val, out boolVal)) cur.ShowCpuName = boolVal;
+                    else if (key == "ShowDeviceName" && bool.TryParse(val, out boolVal)) cur.ShowDeviceName = boolVal;
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+            return list;
+        }
+
+        public static void SaveAll(List<HudProfile> profiles)
+        {
+            try
+            {
+                if (!Directory.Exists(ProfilesDir))
+                    Directory.CreateDirectory(ProfilesDir);
+
+                var sb = new StringBuilder();
+                if (profiles != null)
+                {
+                    for (int i = 0; i < profiles.Count; i++)
+                    {
+                        HudProfile p = profiles[i];
+                        string name = SanitizeName(p != null ? p.Name : "");
+                        if (name.Length == 0) continue;
+
+                        sb.Append('[').Append(name).AppendLine("]");
+                        sb.Append("HudLayout=").AppendLine(((int)p.HudLayout).ToString());
+                        sb.Append("HudCorner=").AppendLine(((int)p.HudCorner).ToString());
+                        if (p.HudCustomX != int.MinValue) sb.Append("HudCustomX=").AppendLine(p.HudCustomX.ToString());
+                        if (p.HudCustomY != int.MinValue) sb.Append("HudCustomY=").AppendLine(p.HudCustomY.ToString());
+                        sb.Append("HudScalePercent=").AppendLine(p.HudScalePercent.ToString());
+                        sb.Append("HudOrder=").AppendLine(p.HudOrderCsv ?? "0,1,6,2,7,3,4,5,8");
+                        sb.Append("ShowFps=").AppendLine(p.ShowFps.ToString());
+                        sb.Append("ShowFps1Percent=").AppendLine(p.ShowFps1Percent.ToString());
+                        sb.Append("ShowFrametimeGraph=").AppendLine(p.ShowFrametimeGraph.ToString());
+                        sb.Append("ShowFrametimeMs=").AppendLine(p.ShowFrametimeMs.ToString());
+                        sb.Append("ShowGpuTemp=").AppendLine(p.ShowGpuTemp.ToString());
+                        sb.Append("ShowGpuLoad=").AppendLine(p.ShowGpuLoad.ToString());
+                        sb.Append("ShowGpuClock=").AppendLine(p.ShowGpuClock.ToString());
+                        sb.Append("ShowGpuWatt=").AppendLine(p.ShowGpuWatt.ToString());
+                        sb.Append("ShowGpuFan=").AppendLine(p.ShowGpuFan.ToString());
+                        sb.Append("ShowCpuTemp=").AppendLine(p.ShowCpuTemp.ToString());
+                        sb.Append("ShowCpuLoad=").AppendLine(p.ShowCpuLoad.ToString());
+                        sb.Append("ShowCpuClock=").AppendLine(p.ShowCpuClock.ToString());
+                        sb.Append("ShowCpuWatt=").AppendLine(p.ShowCpuWatt.ToString());
+                        sb.Append("ShowCpuFan=").AppendLine(p.ShowCpuFan.ToString());
+                        sb.Append("ShowVram=").AppendLine(p.ShowVram.ToString());
+                        sb.Append("ShowVramClock=").AppendLine(p.ShowVramClock.ToString());
+                        sb.Append("ShowRam=").AppendLine(p.ShowRam.ToString());
+                        sb.Append("ShowRamTemp=").AppendLine(p.ShowRamTemp.ToString());
+                        sb.Append("ShowPchTemp=").AppendLine(p.ShowPchTemp.ToString());
+                        sb.Append("ShowGpuName=").AppendLine(p.ShowGpuName.ToString());
+                        sb.Append("ShowCpuName=").AppendLine(p.ShowCpuName.ToString());
+                        sb.Append("ShowDeviceName=").AppendLine(p.ShowDeviceName.ToString());
+                        sb.AppendLine();
+                    }
+                }
+                string tmpPath = ProfilesPath + ".tmp";
+                File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
+                if (File.Exists(ProfilesPath))
+                {
+                    try { File.Replace(tmpPath, ProfilesPath, null); }
+                    catch { File.Copy(tmpPath, ProfilesPath, true); try { File.Delete(tmpPath); } catch { } }
+                }
+                else
+                {
+                    File.Move(tmpPath, ProfilesPath);
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        public static List<HudProfile> SaveOrUpdate(HudProfile profile)
+        {
+            var list = LoadAll();
+            string clean = SanitizeName(profile != null ? profile.Name : "");
+            if (clean.Length == 0) return list;
+            profile.Name = clean;
+
+            int existing = -1;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i].Name, clean, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing = i;
+                    break;
+                }
+            }
+            if (existing >= 0) list[existing] = profile;
+            else if (list.Count < 12) list.Add(profile);
+            else return list;
+            SaveAll(list);
+            return list;
+        }
+
+        public static List<HudProfile> Delete(string name)
+        {
+            var list = LoadAll();
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(list[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                    list.RemoveAt(i);
+            }
+            SaveAll(list);
+            return list;
+        }
+    }
+}

@@ -1,0 +1,521 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace TempPulse
+{
+    /// <summary>
+    /// Reads real hardware DDR4/DDR3 (JEDEC JC-42.4 TSOD, 0x18..0x1F) and DDR5 (SPD5118 Hub, 0x50..0x57)
+    /// DIMM temperatures over the motherboard SMBus via official WHQL-signed PawnIO kernel driver
+    /// (SmbusI801.bin / SmbusPIIX4.bin). Coordinates via Global\Access_SMBUS.HTP.Method mutex so
+    /// HWiNFO64, AIDA64, Corsair iCUE, and 3DMark never experience SMBus lock contention.
+    /// </summary>
+    public sealed class PawnIoRamTemp : IDisposable
+    {
+        private const uint DEVICE_TYPE = 41394u << 16;
+        private const uint IOCTL_PIO_LOAD_BINARY = DEVICE_TYPE | (0x821u << 2);
+        private const uint IOCTL_PIO_EXECUTE_FN = DEVICE_TYPE | (0x841u << 2);
+        private const int FN_NAME_LENGTH = 32;
+
+        // PawnIO SMBus xfer constants (matches SmbusI801.p & SmbusPIIX4.p)
+        private const ulong I2C_SMBUS_READ = 1;
+        private const ulong I2C_SMBUS_BYTE_DATA = 2;
+        private const ulong I2C_SMBUS_WORD_DATA = 3;
+
+        private const uint GENERIC_READ = 0x80000000;
+        private const uint GENERIC_WRITE = 0x40000000;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        private sealed class DimmSlot
+        {
+            public byte Address;
+            public bool IsDdr5;
+        }
+
+        private IntPtr _handle = INVALID_HANDLE_VALUE;
+        private bool _isIntel;
+        private bool _isAmd;
+        private bool _scanComplete;
+        private bool _disposed;
+        private long _lastAttachTicks;
+        private long _lastReadTicks;
+        private float _lastMaxTemp = -1f;
+        private int _readFailStreak;
+
+        private Mutex _smbusMutex;
+        private readonly List<DimmSlot> _slots = new List<DimmSlot>(4);
+
+        // Pre-allocated zero-GC buffers: SmbusI801/SmbusPIIX4 require 9 input cells (72B) and 5 output cells (40B)
+        private readonly byte[] _inBuf = new byte[FN_NAME_LENGTH + 72];
+        private readonly byte[] _outBuf = new byte[40];
+
+        public bool HasHardwareSensor { get { return _slots.Count > 0; } }
+        public bool ScanCompleted { get { return _scanComplete; } }
+        public int DetectedSensorCount { get { return _slots.Count; } }
+
+        public PawnIoRamTemp()
+        {
+            byte[] fnBytes = Encoding.ASCII.GetBytes("ioctl_smbus_xfer");
+            Buffer.BlockCopy(fnBytes, 0, _inBuf, 0, fnBytes.Length);
+
+            DetectVendor();
+            InitSmbusMutex();
+            TryInitialize();
+        }
+
+        private void DetectVendor()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+                {
+                    if (key != null)
+                    {
+                        string vendor = (key.GetValue("VendorIdentifier") ?? "").ToString();
+                        _isIntel = vendor.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0;
+                        _isAmd = vendor.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
+                }
+            }
+            catch
+            {
+                _isIntel = true;
+            }
+        }
+
+        private void InitSmbusMutex()
+        {
+            const string mutexName = @"Global\Access_SMBUS.HTP.Method";
+            try
+            {
+                _smbusMutex = Mutex.OpenExisting(mutexName);
+                return;
+            }
+            catch { }
+
+            try
+            {
+                var everyone = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+                var rule = new MutexAccessRule(everyone, MutexRights.FullControl, AccessControlType.Allow);
+                var sec = new MutexSecurity();
+                sec.AddAccessRule(rule);
+                bool createdNew;
+                _smbusMutex = new Mutex(false, mutexName, out createdNew, sec);
+            }
+            catch
+            {
+                try { _smbusMutex = new Mutex(false, mutexName); }
+                catch { _smbusMutex = null; }
+            }
+        }
+
+        private bool AcquireSmbusMutex()
+        {
+            if (_smbusMutex == null) return false;
+            try
+            {
+                return _smbusMutex.WaitOne(80);
+            }
+            catch (AbandonedMutexException)
+            {
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ReleaseSmbusMutex()
+        {
+            if (_smbusMutex == null) return;
+            try { _smbusMutex.ReleaseMutex(); } catch { }
+        }
+
+        public void TryAutoAttach()
+        {
+            if (_disposed || _scanComplete || _handle != INVALID_HANDLE_VALUE) return;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * 5)
+                return;
+            _lastAttachTicks = now;
+            TryInitialize();
+        }
+
+        private void TryInitialize()
+        {
+            if (!_isIntel && !_isAmd) return;
+
+            IntPtr h = CreateFile(
+                @"\\?\GLOBALROOT\Device\PawnIO",
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                IntPtr.Zero);
+
+            if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+                return;
+
+            string resName = _isIntel ? "SmbusI801.bin" : "SmbusPIIX4.bin";
+            byte[] moduleBytes = LoadEmbeddedModule(resName);
+            if (moduleBytes == null || moduleBytes.Length == 0)
+            {
+                CloseHandle(h);
+                return;
+            }
+
+            uint returned;
+            bool loaded = DeviceIoControl(
+                h,
+                IOCTL_PIO_LOAD_BINARY,
+                moduleBytes,
+                (uint)moduleBytes.Length,
+                null,
+                0,
+                out returned,
+                IntPtr.Zero);
+
+            if (!loaded)
+            {
+                CloseHandle(h);
+                return;
+            }
+
+            _handle = h;
+            ScanDimmsOnce();
+        }
+
+        private void ScanDimmsOnce()
+        {
+            if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
+            if (!AcquireSmbusMutex())
+                return; // Busy with HWiNFO/3DMark -> retry safely on next tick
+
+            try
+            {
+                _slots.Clear();
+
+                // 1. Scan DDR5 SPD5118 hubs (7-bit addresses 0x50..0x57)
+                for (byte addr = 0x50; addr <= 0x57; addr++)
+                {
+                    float t;
+                    if (ProbeSpd5118(addr, out t))
+                    {
+                        _slots.Add(new DimmSlot { Address = addr, IsDdr5 = true });
+                        if (t > _lastMaxTemp) _lastMaxTemp = t;
+                    }
+                }
+
+                // 2. Scan DDR4/DDR3 JC-42.4 thermal sensors (7-bit addresses 0x18..0x1F)
+                for (byte addr = 0x18; addr <= 0x1F; addr++)
+                {
+                    float t;
+                    if (ProbeJc42(addr, out t))
+                    {
+                        _slots.Add(new DimmSlot { Address = addr, IsDdr5 = false });
+                        if (t > _lastMaxTemp) _lastMaxTemp = t;
+                    }
+                }
+
+                _scanComplete = true;
+                if (_lastMaxTemp > 0f)
+                    _lastReadTicks = Stopwatch.GetTimestamp();
+            }
+            catch
+            {
+                _slots.Clear();
+                _scanComplete = true;
+            }
+            finally
+            {
+                ReleaseSmbusMutex();
+            }
+
+            // If no physical RAM thermal sensor exists, close handle permanently -> zero SMBus traffic ever again
+            if (_slots.Count == 0 && _handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
+            {
+                try { CloseHandle(_handle); } catch { }
+                _handle = INVALID_HANDLE_VALUE;
+            }
+        }
+
+        public void ResetRateLimit()
+        {
+            _lastReadTicks = 0;
+            _readFailStreak = 0;
+        }
+
+        public bool TryReadMaxTempC(out float maxTempC)
+        {
+            maxTempC = _lastMaxTemp;
+            if (_disposed) return false;
+
+            if (!_scanComplete)
+            {
+                if (_handle != INVALID_HANDLE_VALUE)
+                    ScanDimmsOnce();
+                maxTempC = _lastMaxTemp;
+                if (!_scanComplete)
+                    return _lastMaxTemp > 0f;
+            }
+
+            if (_slots.Count == 0 || _handle == INVALID_HANDLE_VALUE)
+                return false;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_lastReadTicks != 0 && (now - _lastReadTicks) < (Stopwatch.Frequency * 85L / 100L))
+            {
+                maxTempC = _lastMaxTemp;
+                return _lastMaxTemp > 0f;
+            }
+
+            if (!AcquireSmbusMutex())
+            {
+                maxTempC = _lastMaxTemp;
+                return _lastMaxTemp > 0f;
+            }
+
+            try
+            {
+                float best = -1f;
+                for (int i = 0; i < _slots.Count; i++)
+                {
+                    DimmSlot slot = _slots[i];
+                    float t;
+                    bool ok = slot.IsDdr5
+                        ? ReadSpd5118Temp(slot.Address, out t)
+                        : ReadJc42Temp(slot.Address, out t);
+                    if (ok && t > best)
+                        best = t;
+                }
+
+                if (best > 0f)
+                {
+                    _readFailStreak = 0;
+                    _lastMaxTemp = best;
+                    _lastReadTicks = now;
+                    maxTempC = best;
+                    return true;
+                }
+
+                _lastReadTicks = now;
+                _readFailStreak++;
+                if (_readFailStreak >= 3)
+                {
+                    _lastMaxTemp = -1f;
+                    maxTempC = -1f;
+                }
+            }
+            finally
+            {
+                ReleaseSmbusMutex();
+            }
+
+            maxTempC = _lastMaxTemp;
+            return _lastMaxTemp > 0f;
+        }
+
+        private bool ProbeSpd5118(byte addr, out float tempC)
+        {
+            tempC = 0f;
+            byte mr0, mr1, cap, cfg;
+            if (!ReadByteData(addr, 0x00, out mr0) || mr0 != 0x51) return false;
+            if (!ReadByteData(addr, 0x01, out mr1) || mr1 != 0x18) return false;
+            if (!ReadByteData(addr, 0x05, out cap) || (cap & 0x02) == 0) return false;
+            if (!ReadByteData(addr, 0x1A, out cfg) || (cfg & 0x01) != 0) return false;
+
+            return ReadSpd5118Temp(addr, out tempC);
+        }
+
+        private bool ReadSpd5118Temp(byte addr, out float tempC)
+        {
+            tempC = 0f;
+            byte mr49, mr50;
+            if (!ReadByteData(addr, 0x31, out mr49)) return false;
+            if (!ReadByteData(addr, 0x32, out mr50)) return false;
+
+            ushort reg = (ushort)((mr50 << 8) | mr49);
+            int raw = (reg >> 2) & 0x7FF;
+            if ((raw & 0x400) != 0) raw -= 0x800;
+            float t = raw * 0.25f;
+            if (t >= 5.0f && t <= 115.0f)
+            {
+                tempC = t;
+                return true;
+            }
+            return false;
+        }
+
+        private bool ProbeJc42(byte addr, out float tempC)
+        {
+            tempC = 0f;
+            ushort cap, cfg, manId, devId;
+            if (!ReadWordSwapped(addr, 0x00, out cap) || (cap & 0xFF00) != 0) return false;
+            if (!ReadWordSwapped(addr, 0x01, out cfg)) return false;
+            if ((cfg & 0xF800) != 0 || (cfg & 0x0100) != 0) return false;
+            if (!ReadWordSwapped(addr, 0x06, out manId) || manId == 0x0000 || manId == 0xFFFF) return false;
+            if (!ReadWordSwapped(addr, 0x07, out devId) || devId == 0xFFFF) return false;
+
+            return ReadJc42Temp(addr, out tempC);
+        }
+
+        private bool ReadJc42Temp(byte addr, out float tempC)
+        {
+            tempC = 0f;
+            ushort reg;
+            if (!ReadWordSwapped(addr, 0x05, out reg)) return false;
+
+            int raw = reg & 0x1FFF;
+            if ((raw & 0x1000) != 0) raw -= 0x2000;
+            float t = raw * 0.0625f;
+            if (t >= 5.0f && t <= 115.0f)
+            {
+                tempC = t;
+                return true;
+            }
+            return false;
+        }
+
+        private bool ReadByteData(byte addr7, byte cmd, out byte value)
+        {
+            value = 0;
+            uint raw;
+            if (!SmbusXferRead(addr7, cmd, I2C_SMBUS_BYTE_DATA, out raw))
+                return false;
+            value = (byte)(raw & 0xFF);
+            return true;
+        }
+
+        private bool ReadWordSwapped(byte addr7, byte cmd, out ushort value)
+        {
+            value = 0;
+            uint raw;
+            if (!SmbusXferRead(addr7, cmd, I2C_SMBUS_WORD_DATA, out raw))
+                return false;
+            ushort w = (ushort)(raw & 0xFFFF);
+            value = (ushort)(((w & 0xFF) << 8) | ((w >> 8) & 0xFF));
+            return true;
+        }
+
+        private void WriteArg64(int argIndex, ulong value)
+        {
+            int off = FN_NAME_LENGTH + argIndex * 8;
+            for (int i = 0; i < 8; i++)
+                _inBuf[off + i] = (byte)((value >> (i * 8)) & 0xFF);
+        }
+
+        private bool SmbusXferRead(byte addr7, byte cmd, ulong protocol, out uint value)
+        {
+            value = 0;
+            if (_handle == INVALID_HANDLE_VALUE) return false;
+
+            WriteArg64(0, addr7);
+            WriteArg64(1, I2C_SMBUS_READ);
+            WriteArg64(2, cmd);
+            WriteArg64(3, protocol);
+
+            uint returned;
+            bool ok = DeviceIoControl(
+                _handle,
+                IOCTL_PIO_EXECUTE_FN,
+                _inBuf,
+                (uint)_inBuf.Length,
+                _outBuf,
+                (uint)_outBuf.Length,
+                out returned,
+                IntPtr.Zero);
+
+            if (!ok || returned < 4)
+                return false;
+
+            value = (uint)(returned >= 8
+                ? (BitConverter.ToUInt64(_outBuf, 0) & 0xFFFFFFFFUL)
+                : BitConverter.ToUInt32(_outBuf, 0));
+            return true;
+        }
+
+        private static byte[] LoadEmbeddedModule(string suffix)
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                string[] names = asm.GetManifestResourceNames();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (names[i].EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (Stream s = asm.GetManifestResourceStream(names[i]))
+                        {
+                            if (s == null) return null;
+                            byte[] data = new byte[s.Length];
+                            int read = 0;
+                            while (read < data.Length)
+                            {
+                                int n = s.Read(data, read, data.Length - read);
+                                if (n <= 0) break;
+                                read += n;
+                            }
+                            return data;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
+            {
+                try { CloseHandle(_handle); } catch { }
+                _handle = INVALID_HANDLE_VALUE;
+            }
+            if (_smbusMutex != null)
+            {
+                try { _smbusMutex.Close(); } catch { }
+                _smbusMutex = null;
+            }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateFile(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            IntPtr hDevice,
+            uint dwIoControlCode,
+            byte[] lpInBuffer,
+            uint nInBufferSize,
+            byte[] lpOutBuffer,
+            uint nOutBufferSize,
+            out uint lpBytesReturned,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+    }
+}

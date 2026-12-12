@@ -1,0 +1,689 @@
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace TempPulse
+{
+    /// <summary>
+    /// Universal, zero-injection, anti-cheat-safe real-time FPS & Frametime tracker
+    /// using Windows ETW (DXGI + D3D9 + DxgKrnl Base Present/PresentHistory).
+    /// Covers DX8/DX9 (e.g. GTA IV), DX10/11/12, Vulkan/DXVK, and OpenGL.
+    /// Requires Administrator privileges (or Performance Log Users group).
+    /// </summary>
+    public sealed class FpsTracker : IDisposable
+    {
+        private const string SessionName = "TempPulse_ETW_FPS_Session";
+
+        private static readonly Guid DxgiProviderGuid = new Guid("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
+        private static readonly Guid D3d9ProviderGuid = new Guid("783ACA0A-790E-4D7F-8451-AA850511C6B9");
+        private static readonly Guid DxgKrnlProviderGuid = new Guid("802EC45A-1E99-4B83-9920-87C98277BA9D");
+
+        // Verified via wevtutil: DxgKrnl Present(184) & PresentHistory(171) use Base keyword = 0x1
+        private const ulong DxgKrnlBaseKeyword = 0x0000000000000001UL;
+
+        private const uint ERROR_SUCCESS = 0;
+        private const uint ERROR_ACCESS_DENIED = 5;
+        private const uint ERROR_ALREADY_EXISTS = 183;
+
+        private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
+        private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+        private const uint EVENT_TRACE_CONTROL_STOP = 1;
+        private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
+
+        private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
+        private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
+        private const byte TRACE_LEVEL_VERBOSE = 5;
+
+        private readonly uint _ownPid;
+        private readonly object _lock = new object();
+
+        // QPC timestamps of recent frames for FPS calculation (8192 supports up to 10,000+ FPS)
+        private readonly long[] _frameTicks = new long[8192];
+        private int _frameHead;
+        private int _frameCount;
+        private long _lastFrameQpc;
+
+        // Frametime ring buffer (in milliseconds) for live frametime graph
+        public const int FrameTimeHistoryCapacity = 72;
+        private readonly float[] _frameTimesMs = new float[FrameTimeHistoryCapacity];
+        private int _ftHead;
+        private int _ftCount;
+        private float _smoothedFrameTimeMs;
+
+        // Larger frametime ring buffer for accurate 1% Low FPS (zero per-tick allocation)
+        private readonly float[] _lowBuf = new float[512];
+        private readonly float[] _sortScratch = new float[512];
+        private int _lowHead;
+        private int _lowCount;
+
+        private volatile uint _foregroundPid;
+        private long _lastDxgiTick;
+        private long _lastD3d9Tick;
+        private long _lastDxg184Tick;
+
+        private ulong _sessionHandle;
+        private ulong _traceHandle = ulong.MaxValue;
+        private Thread _traceThread;
+        private EventRecordCallback _eventCallback; // Keep rooted for GC safety
+        private volatile bool _disposed;
+
+        public bool IsRunning { get; private set; }
+        public bool RequiresAdmin { get; private set; }
+
+        public FpsTracker()
+        {
+            _ownPid = (uint)Process.GetCurrentProcess().Id;
+            RefreshForegroundPid();
+            StartSession();
+        }
+
+        public int GetCurrentFps()
+        {
+            if (_disposed || !IsRunning)
+                return -1;
+
+            RefreshForegroundPid();
+
+            long nowQpc = Stopwatch.GetTimestamp();
+            long freq = Stopwatch.Frequency;
+            long maxStaleTicks = freq * 22 / 10; // 2.2s grace for ETW flush timer
+            long windowTicks = freq * 8 / 10;    // 0.8s responsive sliding window
+
+            lock (_lock)
+            {
+                if (_frameCount == 0)
+                    return -1;
+
+                int lastIdx = (_frameHead - 1 + _frameTicks.Length) % _frameTicks.Length;
+                long newest = _frameTicks[lastIdx];
+
+                if (nowQpc - newest > maxStaleTicks)
+                    return -1;
+
+                long cutoff = newest - windowTicks;
+                int validCount = 0;
+                long oldest = newest;
+
+                // _frameTicks is monotonically increasing; scan backwards and stop at cutoff
+                for (int i = 0; i < _frameCount; i++)
+                {
+                    int idx = (_frameHead - 1 - i + _frameTicks.Length) % _frameTicks.Length;
+                    long t = _frameTicks[idx];
+                    if (t < cutoff)
+                        break;
+                    if (t <= newest)
+                    {
+                        oldest = t;
+                        validCount++;
+                    }
+                }
+
+                if (validCount < 2)
+                    return -1;
+
+                double spanSec = (double)(newest - oldest) / freq;
+                if (spanSec <= 0.005)
+                    return -1;
+
+                int fps = (int)Math.Round((validCount - 1) / spanSec);
+                if (fps < 1) return 1;
+                if (fps > 9999) return 9999;
+                return fps;
+            }
+        }
+
+        public void CopyFrameTimes(float[] dest, out int count, out float currentMs, out int onePercentLowFps, int currentFps)
+        {
+            count = 0;
+            currentMs = -1f;
+            onePercentLowFps = -1;
+            if (_disposed || !IsRunning || dest == null || dest.Length == 0)
+                return;
+
+            long nowQpc = Stopwatch.GetTimestamp();
+            long maxStaleTicks = Stopwatch.Frequency * 22 / 10;
+
+            int lowN = 0;
+            lock (_lock)
+            {
+                if (_ftCount == 0 || _lastFrameQpc == 0 || (nowQpc - _lastFrameQpc) > maxStaleTicks)
+                    return;
+
+                int toCopy = Math.Min(_ftCount, dest.Length);
+                int start = (_ftHead - toCopy + _frameTimesMs.Length) % _frameTimesMs.Length;
+                for (int i = 0; i < toCopy; i++)
+                {
+                    dest[i] = _frameTimesMs[(start + i) % _frameTimesMs.Length];
+                }
+                count = toCopy;
+                currentMs = _smoothedFrameTimeMs;
+
+                lowN = _lowCount;
+                if (lowN >= 10)
+                {
+                    int lStart = (_lowHead - lowN + _lowBuf.Length) % _lowBuf.Length;
+                    for (int i = 0; i < lowN; i++)
+                    {
+                        _sortScratch[i] = _lowBuf[(lStart + i) % _lowBuf.Length];
+                    }
+                    Array.Sort(_sortScratch, 0, lowN);
+                    int p99Idx = (int)(lowN * 0.99);
+                    if (p99Idx >= lowN) p99Idx = lowN - 1;
+                    float p99Ms = _sortScratch[p99Idx];
+                    if (p99Ms > 0.1f)
+                    {
+                        int low = (int)Math.Round(1000.0 / p99Ms);
+                        if (low < 1) low = 1;
+                        if (currentFps > 0 && low > currentFps) low = currentFps;
+                        onePercentLowFps = low;
+                    }
+                }
+            }
+        }
+
+        private void RefreshForegroundPid()
+        {
+            try
+            {
+                IntPtr hwnd = GetForegroundWindow();
+                if (hwnd == IntPtr.Zero) return;
+
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0 || pid == _ownPid) return;
+
+                if (pid != _foregroundPid)
+                {
+                    lock (_lock)
+                    {
+                        _foregroundPid = pid;
+                        _frameHead = 0;
+                        _frameCount = 0;
+                        _lastFrameQpc = 0;
+                        _ftHead = 0;
+                        _ftCount = 0;
+                        _lowHead = 0;
+                        _lowCount = 0;
+                        _smoothedFrameTimeMs = 0f;
+                        _lastDxgiTick = 0;
+                        _lastD3d9Tick = 0;
+                        _lastDxg184Tick = 0;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore
+            }
+        }
+
+        private void StartSession()
+        {
+            try
+            {
+                StopSessionByName();
+
+                var props = CreateSessionProperties();
+                uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                if (res == ERROR_ALREADY_EXISTS)
+                {
+                    StopSessionByName();
+                    props = CreateSessionProperties();
+                    res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                }
+
+                if (res == ERROR_ACCESS_DENIED)
+                {
+                    RequiresAdmin = true;
+                    IsRunning = false;
+                    return;
+                }
+
+                if (res != ERROR_SUCCESS)
+                {
+                    IsRunning = false;
+                    return;
+                }
+
+                // Enable DXGI (DX10/11/12), D3D9 (GTA IV & DX9 games), and DxgKrnl Base (Vulkan/OpenGL/DXVK/all)
+                Guid dxgi = DxgiProviderGuid;
+                EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
+
+                Guid d3d9 = D3d9ProviderGuid;
+                EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
+
+                Guid dxg = DxgKrnlProviderGuid;
+                EnableTraceEx2(_sessionHandle, ref dxg, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, 0, 0, IntPtr.Zero);
+
+                _eventCallback = OnEventRecord;
+
+                EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
+                logfile.LoggerName = SessionName;
+                logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+                logfile.EventCallback = _eventCallback;
+
+                _traceHandle = OpenTraceW(ref logfile);
+                if (_traceHandle == ulong.MaxValue)
+                {
+                    StopSessionByName();
+                    _sessionHandle = 0;
+                    IsRunning = false;
+                    return;
+                }
+
+                IsRunning = true;
+                _traceThread = new Thread(TraceLoop)
+                {
+                    IsBackground = true,
+                    Name = "TempPulse_ETW_FPS",
+                    Priority = ThreadPriority.BelowNormal
+                };
+                _traceThread.Start();
+            }
+            catch
+            {
+                if (_traceHandle != ulong.MaxValue)
+                {
+                    try { CloseTrace(_traceHandle); } catch { }
+                    _traceHandle = ulong.MaxValue;
+                }
+                if (_sessionHandle != 0)
+                {
+                    StopSessionByName();
+                    _sessionHandle = 0;
+                }
+                IsRunning = false;
+            }
+        }
+
+        private void TraceLoop()
+        {
+            try
+            {
+                ulong[] handles = new ulong[] { _traceHandle };
+                ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch
+            {
+                // Exiting trace loop
+            }
+        }
+
+        private void OnEventRecord(IntPtr eventRecordPtr)
+        {
+            if (_disposed || eventRecordPtr == IntPtr.Zero) return;
+
+            try
+            {
+                // Fast zero-allocation pre-filter on raw EVENT_HEADER offsets (ProcessId @ 12, EventDescriptor.Id @ 40)
+                uint targetPid = _foregroundPid;
+                if (targetPid == 0)
+                    return;
+                uint evPid = unchecked((uint)Marshal.ReadInt32(eventRecordPtr, 12));
+                if (evPid != targetPid)
+                    return;
+                ushort id = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 40));
+                if (id != 42 && id != 55 && id != 1 && id != 184 && id != 171)
+                    return;
+
+                EVENT_HEADER header = Marshal.PtrToStructure<EVENT_HEADER>(eventRecordPtr);
+                Guid prov = header.ProviderId;
+
+                // Verified event IDs:
+                // DXGI: 42 = Present_Start, 55 = PresentMultiplaneOverlay_Start
+                // D3D9: 1 = Present_Start
+                // DxgKrnl (Base 0x1): 184 = Present, 171 = PresentHistory_Start
+                bool isDxgi = prov == DxgiProviderGuid && (id == 42 || id == 55);
+                bool isD3d9 = prov == D3d9ProviderGuid && id == 1;
+                bool isDxg184 = prov == DxgKrnlProviderGuid && id == 184;
+                bool isDxg171 = prov == DxgKrnlProviderGuid && id == 171;
+
+                if (!isDxgi && !isD3d9 && !isDxg184 && !isDxg171)
+                    return;
+
+                long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
+                long freq = Stopwatch.Frequency;
+                long tierTimeout = freq * 2; // 2 seconds
+
+                lock (_lock)
+                {
+                    // Re-verify foreground PID inside lock so a concurrent RefreshForegroundPid()
+                    // cannot have reset our buffers for a new process while we were outside _lock.
+                    if (_foregroundPid == 0 || header.ProcessId != _foregroundPid)
+                        return;
+
+                    // Strict priority hierarchy prevents double-counting while guaranteeing universal coverage:
+                    // Tier 1: DXGI -> Tier 2: D3D9 -> Tier 3: DxgKrnl 184 -> Tier 4: DxgKrnl 171
+                    if (isDxgi)
+                    {
+                        _lastDxgiTick = frameQpc;
+                    }
+                    else if (isD3d9)
+                    {
+                        if (_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout)
+                            return;
+                        _lastD3d9Tick = frameQpc;
+                    }
+                    else if (isDxg184)
+                    {
+                        if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
+                            (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout))
+                            return;
+                        _lastDxg184Tick = frameQpc;
+                    }
+                    else if (isDxg171)
+                    {
+                        if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
+                            (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout) ||
+                            (_lastDxg184Tick != 0 && (frameQpc - _lastDxg184Tick) < tierTimeout))
+                            return;
+                    }
+
+                    // Discard out-of-order ETW timestamps so _lastFrameQpc never moves backwards
+                    if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc)
+                        return;
+
+                    // Record frametime delta in milliseconds
+                    if (_lastFrameQpc > 0)
+                    {
+                        float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
+                        if (dtMs >= 0.15f && dtMs <= 250f)
+                        {
+                            _frameTimesMs[_ftHead] = dtMs;
+                            _ftHead = (_ftHead + 1) % _frameTimesMs.Length;
+                            if (_ftCount < _frameTimesMs.Length) _ftCount++;
+
+                            _lowBuf[_lowHead] = dtMs;
+                            _lowHead = (_lowHead + 1) % _lowBuf.Length;
+                            if (_lowCount < _lowBuf.Length) _lowCount++;
+
+                            _smoothedFrameTimeMs = _smoothedFrameTimeMs <= 0.1f
+                                ? dtMs
+                                : (_smoothedFrameTimeMs * 0.80f + dtMs * 0.20f);
+                        }
+                    }
+                    _lastFrameQpc = frameQpc;
+
+                    _frameTicks[_frameHead] = frameQpc;
+                    _frameHead = (_frameHead + 1) % _frameTicks.Length;
+                    if (_frameCount < _frameTicks.Length)
+                        _frameCount++;
+                }
+            }
+            catch
+            {
+                // Never throw across native ETW callback boundary
+            }
+        }
+
+        private static SessionPropertiesBuffer CreateSessionProperties()
+        {
+            var buf = new SessionPropertiesBuffer();
+            buf.Properties.Wnode.BufferSize = (uint)Marshal.SizeOf(typeof(SessionPropertiesBuffer));
+            buf.Properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+            buf.Properties.Wnode.ClientContext = 1; // QPC clock
+            buf.Properties.BufferSize = 8; // 8 KB low-latency buffers
+            buf.Properties.MinimumBuffers = 2;
+            buf.Properties.MaximumBuffers = 16;
+            buf.Properties.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+            buf.Properties.FlushTimer = 1;
+            buf.Properties.LoggerNameOffset = (uint)Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
+            return buf;
+        }
+
+        private void StopSessionByName()
+        {
+            try
+            {
+                var props = CreateSessionProperties();
+                ControlTraceW(0, SessionName, ref props, EVENT_TRACE_CONTROL_STOP);
+            }
+            catch
+            {
+                // Ignore
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            IsRunning = false;
+
+            // Stop the ETW session FIRST so ProcessTrace unblocks cleanly without waiting for flush timeout
+            if (_sessionHandle != 0)
+            {
+                StopSessionByName();
+                _sessionHandle = 0;
+            }
+
+            if (_traceHandle != ulong.MaxValue)
+            {
+                try { CloseTrace(_traceHandle); } catch { }
+                _traceHandle = ulong.MaxValue;
+            }
+
+            try
+            {
+                if (_traceThread != null && _traceThread.IsAlive)
+                    _traceThread.Join(1000);
+            }
+            catch { }
+        }
+
+        #region Native ETW & User32 P/Invoke (x64)
+
+        [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+        private delegate void EventRecordCallback(IntPtr eventRecord);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WNODE_HEADER
+        {
+            public uint BufferSize;
+            public uint ProviderId;
+            public ulong HistoricalContext;
+            public long TimeStamp;
+            public Guid Guid;
+            public uint ClientContext;
+            public uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EVENT_TRACE_PROPERTIES
+        {
+            public WNODE_HEADER Wnode;
+            public uint BufferSize;
+            public uint MinimumBuffers;
+            public uint MaximumBuffers;
+            public uint MaximumFileSize;
+            public uint LogFileMode;
+            public uint FlushTimer;
+            public uint EnableFlags;
+            public int AgeLimit;
+            public uint NumberOfBuffers;
+            public uint FreeBuffers;
+            public uint EventsLost;
+            public uint BuffersWritten;
+            public uint LogBuffersLost;
+            public uint RealTimeBuffersLost;
+            public IntPtr LoggerThreadId;
+            public uint LogFileNameOffset;
+            public uint LoggerNameOffset;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SessionPropertiesBuffer
+        {
+            public EVENT_TRACE_PROPERTIES Properties;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string LoggerName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EVENT_DESCRIPTOR
+        {
+            public ushort Id;
+            public byte Version;
+            public byte Channel;
+            public byte Level;
+            public byte Opcode;
+            public ushort Task;
+            public ulong Keyword;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EVENT_HEADER
+        {
+            public ushort Size;
+            public ushort HeaderType;
+            public ushort Flags;
+            public ushort EventProperty;
+            public uint ThreadId;
+            public uint ProcessId;
+            public long TimeStamp;
+            public Guid ProviderId;
+            public EVENT_DESCRIPTOR EventDescriptor;
+            public ulong ProcessorTime;
+            public Guid ActivityId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EVENT_TRACE_HEADER
+        {
+            public ushort Size;
+            public ushort FieldTypeFlags;
+            public uint Version;
+            public uint ThreadId;
+            public uint ProcessId;
+            public long TimeStamp;
+            public Guid Guid;
+            public uint KernelTime;
+            public uint UserTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct EVENT_TRACE
+        {
+            public EVENT_TRACE_HEADER Header;
+            public uint InstanceId;
+            public uint ParentInstanceId;
+            public Guid ParentGuid;
+            public IntPtr MofData;
+            public uint MofLength;
+            public uint ClientContext;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SYSTEMTIME
+        {
+            public ushort Year;
+            public ushort Month;
+            public ushort DayOfWeek;
+            public ushort Day;
+            public ushort Hour;
+            public ushort Minute;
+            public ushort Second;
+            public ushort Milliseconds;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct TIME_ZONE_INFORMATION
+        {
+            public int Bias;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string StandardName;
+            public SYSTEMTIME StandardDate;
+            public int StandardBias;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string DaylightName;
+            public SYSTEMTIME DaylightDate;
+            public int DaylightBias;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TRACE_LOGFILE_HEADER
+        {
+            public uint BufferSize;
+            public uint Version;
+            public uint ProviderVersion;
+            public uint NumberOfProcessors;
+            public long EndTime;
+            public uint TimerResolution;
+            public uint MaximumFileSize;
+            public uint LogFileMode;
+            public uint BuffersWritten;
+            public Guid LogInstanceGuid;
+            public IntPtr LoggerName;
+            public IntPtr LogFileName;
+            public TIME_ZONE_INFORMATION TimeZone;
+            public long BootTime;
+            public long PerfFreq;
+            public long StartTime;
+            public uint ReservedFlags;
+            public uint BuffersLost;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct EVENT_TRACE_LOGFILEW
+        {
+            [MarshalAs(UnmanagedType.LPWStr)]
+            public string LogFileName;
+            [MarshalAs(UnmanagedType.LPWStr)]
+            public string LoggerName;
+            public long CurrentTime;
+            public uint BuffersRead;
+            public uint ProcessTraceMode;
+            public EVENT_TRACE CurrentEvent;
+            public TRACE_LOGFILE_HEADER LogfileHeader;
+            public IntPtr BufferCallback;
+            public uint BufferSize;
+            public uint Filled;
+            public uint EventsLost;
+            public EventRecordCallback EventCallback;
+            public uint IsKernelTrace;
+            public IntPtr Context;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint StartTraceW(out ulong sessionHandle, string sessionName, ref SessionPropertiesBuffer properties);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint ControlTraceW(ulong sessionHandle, string sessionName, ref SessionPropertiesBuffer properties, uint controlCode);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint EnableTraceEx2(
+            ulong traceHandle,
+            ref Guid providerId,
+            uint controlCode,
+            byte level,
+            ulong matchAnyKeyword,
+            ulong matchAllKeyword,
+            uint timeout,
+            IntPtr enableParameters);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern ulong OpenTraceW(ref EVENT_TRACE_LOGFILEW logfile);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint ProcessTrace(
+            [In] ulong[] handleArray,
+            uint handleCount,
+            IntPtr startTime,
+            IntPtr endTime);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint CloseTrace(ulong traceHandle);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        #endregion
+    }
+}

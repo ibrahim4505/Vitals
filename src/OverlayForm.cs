@@ -1,0 +1,1657 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace TempPulse
+{
+    /// <summary>
+    /// Per-pixel ARGB hardware-composited (UpdateLayeredWindow) in-game HUD.
+    /// Background is sleek translucent glass (~58% alpha) while all text, numbers,
+    /// and the frametime graph render at 100% solid vibrant alpha with bold fonts.
+    /// Click-through, non-activating, flush-corner seated, and zero-interference with 3DMark/games.
+    /// </summary>
+    public sealed class OverlayForm : Form
+    {
+        private readonly NativeSensorEngine _engine;
+        private readonly AppSettings _settings;
+        private readonly uint _currentPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        private long _lastReSeatTicks;
+        private bool _internalZOrderAdjust;
+
+        // Reusable offscreen premultiplied ARGB surface (recreated only on size change -> zero GC churn)
+        private Bitmap _surface;
+        private int _surfaceW;
+        private int _surfaceH;
+        private readonly Bitmap _measureBmp = new Bitmap(1, 1);
+
+        // Dynamic vector-crisp fonts rebuilt when HudScalePercent (75/100/125/150) changes
+        private int _appliedScalePercent;
+        private float _scale = 1.0f;
+        private Font _fLabel;
+        private Font _fFpsVal;
+        private Font _fVal;
+        private Font _fSubBold;
+        private Font _fTinyBold;
+
+        // Dynamic active Vitals UI theme surface palette
+        private UiThemePalette ActiveTheme { get { return VitalsThemes.Get(_settings.UiTheme); } }
+        private Color BgGlass { get { return ActiveTheme.HudBgGlass; } }
+        private Color BgGraph { get { return ActiveTheme.HudBgGraph; } }
+        private Color BorderGlass { get { return ActiveTheme.HudBorder; } }
+        private Color DividerGlass { get { return ActiveTheme.HudDivider; } }
+
+        // 100% solid (255 alpha) maximum-vibrance foreground colors
+        private Color LabelColor { get { return ActiveTheme.HudLabel; } }
+        private Color ValueColor { get { return ActiveTheme.HudValue; } }
+        private static readonly Color VividGreen = Color.FromArgb(255, 0, 255, 140);
+        private static readonly Color VividYellow = Color.FromArgb(255, 255, 230, 0);
+        private static readonly Color VividOrange = Color.FromArgb(255, 255, 145, 0);
+        private static readonly Color VividRed = Color.FromArgb(255, 255, 59, 59);
+        private static readonly Color WattColor = Color.FromArgb(255, 255, 218, 0);
+        private static readonly Color FanColor = Color.FromArgb(255, 130, 225, 255);
+        private Color ShadowColor { get { return ActiveTheme.HudShadow; } }
+        private readonly StringFormat _noWrapMeasureFmt = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
+
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_NOOWNERZORDER = 0x0200;
+        private const uint SWP_NOSENDCHANGING = 0x0400;
+        private const uint SWP_FRAMECHANGED = 0x0020;
+        private const int SW_SHOWNOACTIVATE = 4;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_LAYERED = 0x00080000;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const uint GW_HWNDPREV = 3;
+        private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+        private const int WM_DISPLAYCHANGE = 0x007E;
+        private const int WM_WINDOWPOSCHANGING = 0x0046;
+        private const int WM_DPICHANGED = 0x02E0;
+        private const int ULW_ALPHA = 0x02;
+        private const byte AC_SRC_OVER = 0x00;
+        private const byte AC_SRC_ALPHA = 0x01;
+
+        private bool _moveMode;
+        private bool _draggingHud;
+        private Point _dragStartMouse;
+        private Point _dragStartHud;
+        private Point _lastPresentedPos;
+        private Action _onMoveModeChanged;
+
+        public bool IsMoveMode { get { return _moveMode; } }
+
+        public OverlayForm(NativeSensorEngine engine, AppSettings settings, Action onMoveModeChanged = null)
+        {
+            _engine = engine;
+            _settings = settings;
+            _onMoveModeChanged = onMoveModeChanged;
+
+            EnsureFonts();
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            StartPosition = FormStartPosition.Manual;
+            Width = 212;
+            Height = 138;
+        }
+
+        public void SetMoveMode(bool enabled)
+        {
+            if (_moveMode == enabled) return;
+            _moveMode = enabled;
+            _draggingHud = false;
+            Capture = false;
+
+            if (_moveMode)
+            {
+                if (!_settings.OverlayEnabled)
+                {
+                    _settings.OverlayEnabled = true;
+                    _settings.Save();
+                }
+                if (!IsHandleCreated) Show();
+                if (!IsWindowVisible(Handle)) ShowWindow(Handle, SW_SHOWNOACTIVATE);
+
+                int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                ex |= (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
+                SetWindowLong(Handle, GWL_EXSTYLE, ex);
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+                Activate();
+                Cursor = Cursors.SizeAll;
+            }
+            else
+            {
+                Cursor = Cursors.Default;
+                if (IsHandleCreated)
+                {
+                    int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                    ex |= (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+                    SetWindowLong(Handle, GWL_EXSTYLE, ex);
+                    SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
+            }
+
+            if (_settings.OverlayEnabled && IsHandleCreated)
+            {
+                RenderAndPosition();
+                EnsureOverlayTopMost(true);
+            }
+            if (_onMoveModeChanged != null) _onMoveModeChanged();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!_moveMode) return;
+            if (e.Button == MouseButtons.Right)
+            {
+                SetMoveMode(false);
+                return;
+            }
+            if (e.Button == MouseButtons.Left)
+            {
+                _draggingHud = true;
+                _dragStartMouse = Cursor.Position;
+                _dragStartHud = _lastPresentedPos;
+                Capture = true;
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!_moveMode || !_draggingHud || _surface == null) return;
+
+            Point cur = Cursor.Position;
+            int nx = _dragStartHud.X + (cur.X - _dragStartMouse.X);
+            int ny = _dragStartHud.Y + (cur.Y - _dragStartMouse.Y);
+
+            Rectangle mon = Screen.FromPoint(cur).Bounds;
+            if (mon.Width <= 0 || mon.Height <= 0)
+                mon = Screen.PrimaryScreen.Bounds;
+            if (nx > mon.Right - _surfaceW) nx = mon.Right - _surfaceW;
+            if (ny > mon.Bottom - _surfaceH) ny = mon.Bottom - _surfaceH;
+            if (nx < mon.Left) nx = mon.Left;
+            if (ny < mon.Top) ny = mon.Top;
+
+            _settings.HudCorner = OverlayCorner.Custom;
+            _settings.HudCustomX = nx;
+            _settings.HudCustomY = ny;
+            _lastPresentedPos = new Point(nx, ny);
+            // Move layered window without re-allocating/uploading HBITMAP on every mouse pixel
+            if (IsHandleCreated)
+            {
+                SetWindowPos(Handle, IntPtr.Zero, nx, ny, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_draggingHud && e.Button == MouseButtons.Left)
+            {
+                _draggingHud = false;
+                Capture = false;
+                _settings.Save();
+                if (_onMoveModeChanged != null) _onMoveModeChanged();
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (_draggingHud && !Capture)
+            {
+                _draggingHud = false;
+                _settings.Save();
+                if (_onMoveModeChanged != null) _onMoveModeChanged();
+            }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (_moveMode && e.KeyCode == Keys.Escape)
+            {
+                SetMoveMode(false);
+            }
+        }
+
+        private int S(int px)
+        {
+            return Math.Max(1, (int)Math.Round(px * _scale));
+        }
+
+        private int S0(int px)
+        {
+            return (int)Math.Round(px * _scale);
+        }
+
+        private void EnsureFonts()
+        {
+            int targetScale = _settings.HudScalePercent;
+            if (targetScale < 70) targetScale = 70;
+            if (targetScale > 160) targetScale = 160;
+
+            if (_appliedScalePercent == targetScale && _fLabel != null)
+                return;
+
+            DisposeFonts();
+            _appliedScalePercent = targetScale;
+            _scale = targetScale / 100f;
+
+            _fLabel = new Font("Segoe UI", 12.0f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fFpsVal = new Font("Segoe UI", 17.0f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fVal = new Font("Segoe UI", 13.8f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fSubBold = new Font("Segoe UI", 13.0f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fTinyBold = new Font("Segoe UI", 11.5f * _scale, FontStyle.Bold, GraphicsUnit.Pixel);
+        }
+
+        private void DisposeFonts()
+        {
+            if (_fLabel != null) { _fLabel.Dispose(); _fLabel = null; }
+            if (_fFpsVal != null) { _fFpsVal.Dispose(); _fFpsVal = null; }
+            if (_fVal != null) { _fVal.Dispose(); _fVal = null; }
+            if (_fSubBold != null) { _fSubBold.Dispose(); _fSubBold = null; }
+            if (_fTinyBold != null) { _fTinyBold.Dispose(); _fTinyBold = null; }
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000; // WS_EX_LAYERED (required for UpdateLayeredWindow)
+                cp.ExStyle |= 0x00000020; // WS_EX_TRANSPARENT (click-through)
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW (hide from Alt+Tab)
+                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE (never steal focus)
+                cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+                return cp;
+            }
+        }
+
+        public void SetOverlayVisible(bool visible)
+        {
+            if (visible)
+            {
+                if (!Visible)
+                {
+                    Show();
+                }
+                if (!IsWindowVisible(Handle))
+                {
+                    ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                }
+                RenderAndPosition();
+                EnsureOverlayTopMost(true);
+            }
+            else
+            {
+                if (_moveMode)
+                {
+                    SetMoveMode(false);
+                }
+                if (Visible)
+                {
+                    Hide();
+                }
+            }
+        }
+
+        public void OnDisplayChanged()
+        {
+            if (_settings.OverlayEnabled && IsHandleCreated)
+            {
+                RenderAndPosition();
+                EnsureOverlayTopMost(true);
+            }
+        }
+
+        public void RefreshData()
+        {
+            if (!_settings.OverlayEnabled)
+            {
+                if (Visible) Hide();
+                return;
+            }
+
+            if (!IsHandleCreated)
+            {
+                Show();
+            }
+
+            if (!IsWindowVisible(Handle))
+            {
+                int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                int desired = _moveMode
+                    ? ((ex | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE))
+                    : (ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+                if (ex != desired)
+                {
+                    SetWindowLong(Handle, GWL_EXSTYLE, desired);
+                }
+                ShowWindow(Handle, SW_SHOWNOACTIVATE);
+            }
+
+            RenderAndPosition();
+            EnsureOverlayTopMost(false);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_WINDOWPOSCHANGING && !_internalZOrderAdjust && _settings.OverlayEnabled && IsHandleCreated && m.LParam != IntPtr.Zero)
+            {
+                try
+                {
+                    WINDOWPOS wp = (WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(WINDOWPOS));
+                    if ((wp.flags & SWP_NOZORDER) == 0 && wp.hwndInsertAfter != HWND_TOPMOST && wp.hwndInsertAfter != IntPtr.Zero)
+                    {
+                        bool isOwnWindow = false;
+                        if (wp.hwndInsertAfter != HWND_NOTOPMOST && wp.hwndInsertAfter.ToInt64() > 0)
+                        {
+                            uint insertPid;
+                            GetWindowThreadProcessId(wp.hwndInsertAfter, out insertPid);
+                            isOwnWindow = (insertPid == _currentPid);
+                        }
+                        if (!isOwnWindow)
+                        {
+                            wp.hwndInsertAfter = HWND_TOPMOST;
+                            Marshal.StructureToPtr(wp, m.LParam, false);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            base.WndProc(ref m);
+
+            if ((m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DPICHANGED) && _settings.OverlayEnabled && IsHandleCreated)
+            {
+                RenderAndPosition();
+                EnsureOverlayTopMost(true);
+            }
+        }
+
+        private bool IsCoveredByExternalWindow()
+        {
+            IntPtr cur = Handle;
+            for (int i = 0; i < 24; i++)
+            {
+                cur = GetWindow(cur, GW_HWNDPREV);
+                if (cur == IntPtr.Zero) return false;
+                if (!IsWindowVisible(cur)) continue;
+
+                uint pid;
+                GetWindowThreadProcessId(cur, out pid);
+                if (pid == 0 || pid == _currentPid) continue;
+
+                RECT rc;
+                if (GetWindowRect(cur, out rc))
+                {
+                    if ((rc.Right - rc.Left) > 0 && (rc.Bottom - rc.Top) > 0)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnsureOverlayTopMost(bool force)
+        {
+            if (!IsHandleCreated) return;
+            try
+            {
+                bool lostTopMost = (GetWindowLong(Handle, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0;
+                bool covered = IsCoveredByExternalWindow();
+                if (!force && !lostTopMost && !covered)
+                    return;
+
+                SetWindowPos(
+                    Handle,
+                    HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+
+                if (IsCoveredByExternalWindow())
+                {
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (_lastReSeatTicks == 0 || (now - _lastReSeatTicks) >= System.Diagnostics.Stopwatch.Frequency / 2)
+                    {
+                        _lastReSeatTicks = now;
+                        _internalZOrderAdjust = true;
+                        try
+                        {
+                            SetWindowPos(
+                                Handle,
+                                HWND_NOTOPMOST,
+                                0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+                            SetWindowPos(
+                                Handle,
+                                HWND_TOPMOST,
+                                0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+                        }
+                        finally
+                        {
+                            _internalZOrderAdjust = false;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        private void RenderAndPosition()
+        {
+            if (!IsHandleCreated) return;
+
+            EnsureFonts();
+            _settings.EnsureAtLeastOneHudMetric();
+            bool isStrip = _settings.HudLayout == OverlayLayout.Strip;
+            int targetW;
+            int targetH;
+
+            if (isStrip)
+            {
+                targetH = S(30);
+                targetW = MeasureStripWidth();
+            }
+            else
+            {
+                ComputeBoxSize(out targetW, out targetH);
+            }
+
+            EnsureSurface(targetW, targetH);
+
+            using (Graphics g = Graphics.FromImage(_surface))
+            {
+                g.CompositingMode = CompositingMode.SourceOver;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+
+                // Translucent dark glass background + subtle 1px border
+                using (SolidBrush bg = new SolidBrush(BgGlass))
+                    g.FillRectangle(bg, 0, 0, targetW, targetH);
+                using (Pen border = new Pen(BorderGlass, 1f))
+                    g.DrawRectangle(border, 0, 0, targetW - 1, targetH - 1);
+
+                if (isStrip)
+                    PaintStripMode(g, targetW, targetH);
+                else
+                    PaintBoxMode(g, targetW, targetH);
+
+                // Clear visual indicator while unlocked in Free-Drag Move Mode
+                if (_moveMode)
+                {
+                    using (Pen movePen = new Pen(ActiveTheme.Accent, 2f))
+                    {
+                        movePen.DashStyle = DashStyle.Dash;
+                        g.DrawRectangle(movePen, 1, 1, targetW - 3, targetH - 3);
+                    }
+                }
+            }
+
+            Point pos = _draggingHud ? _lastPresentedPos : ComputeCornerPosition(targetW, targetH);
+            _lastPresentedPos = pos;
+            PresentLayeredBitmap(_surface, pos.X, pos.Y, targetW, targetH);
+        }
+
+        private void EnsureSurface(int w, int h)
+        {
+            if (_surface != null && _surfaceW == w && _surfaceH == h)
+                return;
+
+            if (_surface != null)
+            {
+                _surface.Dispose();
+                _surface = null;
+            }
+            _surface = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            _surfaceW = w;
+            _surfaceH = h;
+        }
+
+        private static void GetPrimaryMonitorBounds(out Rectangle bounds, out Rectangle workArea)
+        {
+            try
+            {
+                IntPtr hMon = MonitorFromPoint(new POINT { x = 0, y = 0 }, MONITOR_DEFAULTTOPRIMARY);
+                if (hMon != IntPtr.Zero)
+                {
+                    MONITORINFO mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        bounds = Rectangle.FromLTRB(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right, mi.rcMonitor.Bottom);
+                        workArea = Rectangle.FromLTRB(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right, mi.rcWork.Bottom);
+                        if (bounds.Width > 0 && bounds.Height > 0)
+                            return;
+                    }
+                }
+            }
+            catch { }
+
+            int sw = GetSystemMetrics(0);
+            int sh = GetSystemMetrics(1);
+            if (sw > 0 && sh > 0)
+            {
+                bounds = new Rectangle(0, 0, sw, sh);
+                workArea = bounds;
+                return;
+            }
+
+            bounds = Screen.PrimaryScreen.Bounds;
+            workArea = Screen.PrimaryScreen.WorkingArea;
+        }
+
+        private Point ComputeCornerPosition(int w, int h)
+        {
+            if (_settings.HudCorner == OverlayCorner.Custom &&
+                _settings.HudCustomX != int.MinValue &&
+                _settings.HudCustomY != int.MinValue)
+            {
+                int cx = _settings.HudCustomX;
+                int cy = _settings.HudCustomY;
+                Rectangle mon = Screen.FromPoint(new Point(cx, cy)).Bounds;
+                if (mon.Width <= 0 || mon.Height <= 0)
+                    mon = Screen.PrimaryScreen.Bounds;
+                if (cx > mon.Right - w) cx = mon.Right - w;
+                if (cy > mon.Bottom - h) cy = mon.Bottom - h;
+                if (cx < mon.Left) cx = mon.Left;
+                if (cy < mon.Top) cy = mon.Top;
+                return new Point(cx, cy);
+            }
+
+            Rectangle bounds;
+            Rectangle wa;
+            GetPrimaryMonitorBounds(out bounds, out wa);
+            int x;
+            int y;
+
+            switch (_settings.HudCorner)
+            {
+                case OverlayCorner.TopLeft:
+                    x = bounds.Left;
+                    y = bounds.Top;
+                    break;
+                case OverlayCorner.TopCenter:
+                    x = bounds.Left + (bounds.Width - w) / 2;
+                    y = bounds.Top;
+                    break;
+                case OverlayCorner.BottomRight:
+                    x = wa.Right - w;
+                    y = wa.Bottom - h;
+                    break;
+                case OverlayCorner.BottomLeft:
+                    x = wa.Left;
+                    y = wa.Bottom - h;
+                    break;
+                default: // TopRight — flush to corner
+                    x = bounds.Right - w;
+                    y = bounds.Top;
+                    break;
+            }
+            if (x > bounds.Right - w) x = bounds.Right - w;
+            if (y > bounds.Bottom - h) y = bounds.Bottom - h;
+            if (x < bounds.Left) x = bounds.Left;
+            if (y < bounds.Top) y = bounds.Top;
+            return new Point(x, y);
+        }
+
+        private int MeasureStripWidth()
+        {
+            // Zero-allocation exact width measurement so there is ZERO empty gap on either side
+            using (Graphics g = Graphics.FromImage(_measureBmp))
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                return LayoutStrip(g, false);
+            }
+        }
+
+        private void PaintStripMode(Graphics g, int w, int h)
+        {
+            LayoutStrip(g, true);
+        }
+
+        private int LayoutStrip(Graphics g, bool draw)
+        {
+            var snap = _engine.Snapshot;
+            int warn = _settings.WarnThresholdC;
+            int x = S(9);
+            int ty = S(6);
+            bool hasSection = false;
+
+            _settings.NormalizeHudOrder();
+            for (int sIdx = 0; sIdx < _settings.HudOrder.Count; sIdx++)
+            {
+                switch (_settings.HudOrder[sIdx])
+                {
+                    case HudSection.Perf:
+                        {
+                            bool hasPerf = _settings.ShowFps || _settings.ShowFps1Percent ||
+                                           _settings.ShowFrametimeGraph || _settings.ShowFrametimeMs;
+                            if (!hasPerf) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            string fpsText;
+                            Color fpsColor;
+                            GetFpsDisplay(snap, out fpsText, out fpsColor);
+                            bool hasPerfItem = false;
+
+                            if (_settings.ShowFps)
+                            {
+                                x = InlineToken(g, "FPS", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                                x = InlineFixedLeftToken(g, fpsText, _fVal, fpsColor, x, ty, S(38), S(4), draw);
+                                hasPerfItem = true;
+                            }
+
+                            if (_settings.ShowFps1Percent)
+                            {
+                                if (hasPerfItem) x = StripSubDivider(g, x, draw);
+                                bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
+                                string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
+                                Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
+                                x = InlineToken(g, "%1 FPS", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                                x = InlineFixedLeftToken(g, lowText, _fVal, lowCol, x, ty, S(36), S(4), draw);
+                                hasPerfItem = true;
+                            }
+
+                            if (_settings.ShowFrametimeGraph)
+                            {
+                                if (hasPerfItem) x = StripSubDivider(g, x, draw);
+                                Rectangle graphRect = new Rectangle(x, S(6), S(116), S(18));
+                                if (draw)
+                                    DrawFrametimeGraph(g, graphRect, snap, fpsColor);
+                                x = graphRect.Right + S(6);
+                                hasPerfItem = true;
+                            }
+
+                            if (_settings.ShowFrametimeMs)
+                            {
+                                if (hasPerfItem && !_settings.ShowFrametimeGraph) x = StripSubDivider(g, x, draw);
+                                bool hasMs = snap.Fps >= 0 && snap.FrameTimeMs > 0f;
+                                string stripMs = hasMs ? string.Format("{0:0.0}ms", snap.FrameTimeMs) : "--ms";
+                                Color stripMsColor = hasMs ? ValueColor : LabelColor;
+                                x = InlineFixedLeftToken(g, stripMs, _fSubBold, stripMsColor, x, ty + S0(1), S(50), S(4), draw);
+                            }
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Gpu:
+                        {
+                            bool hasGpuMetrics = _settings.ShowGpuTemp || _settings.ShowGpuLoad ||
+                                                 _settings.ShowGpuClock || _settings.ShowGpuWatt;
+                            if (!hasGpuMetrics && !_settings.ShowGpuName) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            string gLbl = (_settings.ShowGpuName && !string.IsNullOrEmpty(snap.GpuShortName)) ? snap.GpuShortName : "GPU";
+                            x = InlineToken(g, gLbl, _fLabel, LabelColor, x, ty + S0(1), hasGpuMetrics ? S(5) : S(4), draw);
+
+                            if (_settings.ShowGpuTemp)
+                            {
+                                string gt = snap.Gpu.Available ? string.Format("{0:0}°", snap.Gpu.CurrentC) : "--";
+                                Color gc = snap.Gpu.Available ? GetVividTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
+                                x = InlineFixedLeftToken(g, gt, _fVal, gc, x, ty, S(34), S(5), draw);
+                            }
+                            if (_settings.ShowGpuLoad)
+                            {
+                                string gl = snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--";
+                                Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
+                                x = InlineFixedLeftToken(g, gl, _fSubBold, glc, x, ty + S0(1), S(38), S(5), draw);
+                            }
+                            if (_settings.ShowGpuClock)
+                            {
+                                string gclk = snap.GpuClockAvailable ? (snap.GpuClockMhz + "MHz") : "--";
+                                Color gclkc = snap.GpuClockAvailable ? ValueColor : LabelColor;
+                                x = InlineFixedLeftToken(g, gclk, _fSubBold, gclkc, x, ty + S0(1), S(64), S(5), draw);
+                            }
+                            if (_settings.ShowGpuWatt)
+                            {
+                                string gw = snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--";
+                                Color gwc = snap.GpuPowerAvailable ? WattColor : LabelColor;
+                                x = InlineFixedLeftToken(g, gw, _fVal, gwc, x, ty, S(42), S(4), draw);
+                            }
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.GpuFan:
+                        {
+                            if (!_settings.ShowGpuFan) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            x = InlineToken(g, "GPU FAN", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            string gFan = FormatFanText(snap.GpuFanAvailable, snap.GpuFanRpm, snap.GpuFanPercent);
+                            Color gFanCol = snap.GpuFanAvailable ? FanColor : LabelColor;
+                            x = InlineFixedLeftToken(g, gFan, _fSubBold, gFanCol, x, ty + S0(1), S(62), S(4), draw);
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Cpu:
+                        {
+                            bool hasCpuMetrics = _settings.ShowCpuTemp || _settings.ShowCpuLoad ||
+                                                 _settings.ShowCpuClock || _settings.ShowCpuWatt;
+                            if (!hasCpuMetrics && !_settings.ShowCpuName) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            string cLbl = (_settings.ShowCpuName && !string.IsNullOrEmpty(snap.CpuShortName)) ? snap.CpuShortName : "CPU";
+                            x = InlineToken(g, cLbl, _fLabel, LabelColor, x, ty + S0(1), hasCpuMetrics ? S(5) : S(4), draw);
+
+                            if (_settings.ShowCpuTemp)
+                            {
+                                string ct = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
+                                Color cc = snap.Cpu.Available ? GetVividTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
+                                x = InlineFixedLeftToken(g, ct, _fVal, cc, x, ty, S(34), S(5), draw);
+                            }
+                            if (_settings.ShowCpuLoad)
+                            {
+                                x = InlineFixedLeftToken(g, string.Format("%{0:0}", snap.CpuLoadPercent), _fSubBold, ValueColor, x, ty + S0(1), S(38), S(5), draw);
+                            }
+                            if (_settings.ShowCpuClock)
+                            {
+                                string cclk = snap.CpuClockAvailable ? (snap.CpuClockMhz + "MHz") : "--";
+                                Color cclkc = snap.CpuClockAvailable ? ValueColor : LabelColor;
+                                x = InlineFixedLeftToken(g, cclk, _fSubBold, cclkc, x, ty + S0(1), S(64), S(5), draw);
+                            }
+                            if (_settings.ShowCpuWatt)
+                            {
+                                string cw = snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--";
+                                Color cwc = snap.CpuPowerAvailable ? WattColor : LabelColor;
+                                x = InlineFixedLeftToken(g, cw, _fVal, cwc, x, ty, S(42), S(4), draw);
+                            }
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.CpuFan:
+                        {
+                            if (!_settings.ShowCpuFan) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            x = InlineToken(g, "CPU FAN", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            string cFan = FormatFanText(snap.CpuFanAvailable, snap.CpuFanRpm, -1);
+                            Color cFanCol = snap.CpuFanAvailable ? FanColor : LabelColor;
+                            x = InlineFixedLeftToken(g, cFan, _fSubBold, cFanCol, x, ty + S0(1), S(62), S(4), draw);
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Vram:
+                        {
+                            if (!_settings.ShowVram && !_settings.ShowVramClock) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            x = InlineToken(g, "VRAM", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            if (_settings.ShowVram)
+                            {
+                                string vr = snap.VramAvailable
+                                    ? string.Format("{0:0.0}/{1:0.0}G", snap.VramUsedGb, snap.VramTotalGb)
+                                    : "--";
+                                Color vrColor = snap.VramAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
+                                x = InlineFixedLeftToken(g, vr, _fVal, vrColor, x, ty, S(72), _settings.ShowVramClock ? S(5) : S(4), draw);
+                            }
+                            if (_settings.ShowVramClock)
+                            {
+                                string vclk = snap.VramClockAvailable ? (snap.VramClockMhz + "MHz") : "--";
+                                Color vclkc = snap.VramClockAvailable ? ValueColor : LabelColor;
+                                x = InlineFixedLeftToken(g, vclk, _fSubBold, vclkc, x, ty + S0(1), S(68), S(4), draw);
+                            }
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Ram:
+                        {
+                            if (!_settings.ShowRam && !_settings.ShowRamTemp) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            x = InlineToken(g, "RAM", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            if (_settings.ShowRamTemp)
+                            {
+                                string rt = snap.RamTempAvailable ? string.Format("{0:0}°", snap.RamTempC) : "--";
+                                Color rtc = snap.RamTempAvailable ? GetVividRamTempColor(snap.RamTempC) : LabelColor;
+                                x = InlineFixedLeftToken(g, rt, _fVal, rtc, x, ty, S(34), S(5), draw);
+                            }
+                            if (_settings.ShowRam)
+                            {
+                                string rm = snap.RamTotalGb > 0.1f
+                                    ? string.Format("{0:0.0}/{1:0.0}G", snap.RamUsedGb, snap.RamTotalGb)
+                                    : "--";
+                                Color rmColor = snap.RamTotalGb > 0.1f ? GetMemoryUsageColor(snap.RamPercent) : LabelColor;
+                                x = InlineFixedLeftToken(g, rm, _fVal, rmColor, x, ty, S(74), S(4), draw);
+                            }
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Pch:
+                        {
+                            if (!_settings.ShowPchTemp) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            x = InlineToken(g, "PCH", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            string pt = snap.PchTempAvailable ? string.Format("{0:0}°", snap.PchTempC) : "--";
+                            Color ptc = snap.PchTempAvailable ? GetVividPchTempColor(snap.PchTempC) : LabelColor;
+                            x = InlineFixedLeftToken(g, pt, _fVal, ptc, x, ty, S(34), S(4), draw);
+
+                            hasSection = true;
+                            break;
+                        }
+
+                    case HudSection.Device:
+                        {
+                            if (!_settings.ShowDeviceName) break;
+
+                            if (hasSection) x = StripDivider(g, x + S(2), draw);
+                            string devText = !string.IsNullOrEmpty(snap.DeviceShortName) ? snap.DeviceShortName : "PC";
+                            x = InlineToken(g, devText, _fLabel, Color.FromArgb(255, 255, 175, 95), x, ty + S0(1), S(4), draw);
+
+                            hasSection = true;
+                            break;
+                        }
+                }
+            }
+
+            return Math.Max(S(70), x + S(6));
+        }
+
+        private int MeasureTokenWidth(string text, Font font)
+        {
+            using (Graphics g = Graphics.FromImage(_measureBmp))
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
+                return (int)Math.Ceiling(sz.Width);
+            }
+        }
+
+        private void ComputeBoxSize(out int w, out int h)
+        {
+            var snap = _engine.Snapshot;
+            _settings.NormalizeHudOrder();
+
+            int needW = S(120);
+            if (_settings.ShowFps && _settings.ShowFps1Percent)
+                needW = Math.Max(needW, S(224));
+            else if (_settings.ShowFps1Percent)
+                needW = Math.Max(needW, S(146));
+
+            if (_settings.ShowFrametimeGraph && _settings.ShowFrametimeMs)
+                needW = Math.Max(needW, S(214));
+            else if (_settings.ShowFrametimeGraph)
+                needW = Math.Max(needW, S(174));
+            else if (_settings.ShowFrametimeMs)
+                needW = Math.Max(needW, S(156));
+
+            if (_settings.ShowVram && _settings.ShowVramClock)
+                needW = Math.Max(needW, S(240));
+            else if (_settings.ShowVram)
+                needW = Math.Max(needW, S(206));
+            else if (_settings.ShowVramClock)
+                needW = Math.Max(needW, S(146));
+
+            if (_settings.ShowRam && _settings.ShowRamTemp)
+                needW = Math.Max(needW, S(224));
+            else if (_settings.ShowRam)
+                needW = Math.Max(needW, S(206));
+
+            if (_settings.ShowDeviceName)
+            {
+                string devText = !string.IsNullOrEmpty(snap.DeviceShortName) ? snap.DeviceShortName : "PC";
+                needW = Math.Max(needW, S(22) + MeasureTokenWidth(devText, _fLabel));
+            }
+            if (_settings.ShowGpuFan || _settings.ShowCpuFan)
+            {
+                needW = Math.Max(needW, S(162));
+            }
+
+            bool hasGpuRow = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
+            bool hasCpuRow = _settings.ShowCpuTemp || _settings.ShowCpuLoad || _settings.ShowCpuClock || _settings.ShowCpuWatt || _settings.ShowCpuName;
+
+            int gpuLabelPad = (_settings.ShowGpuName && !string.IsNullOrEmpty(snap.GpuShortName))
+                ? (S(18) + MeasureTokenWidth(snap.GpuShortName, _fLabel))
+                : S(54);
+            int cpuLabelPad = (_settings.ShowCpuName && !string.IsNullOrEmpty(snap.CpuShortName))
+                ? (S(18) + MeasureTokenWidth(snap.CpuShortName, _fLabel))
+                : S(54);
+
+            int gpuW = gpuLabelPad +
+                       (_settings.ShowGpuTemp ? S(46) : 0) +
+                       (_settings.ShowGpuLoad ? S(44) : 0) +
+                       (_settings.ShowGpuClock ? S(70) : 0) +
+                       (_settings.ShowGpuWatt ? S(48) : 0) + S(9);
+            int cpuW = cpuLabelPad +
+                       (_settings.ShowCpuTemp ? S(46) : 0) +
+                       (_settings.ShowCpuLoad ? S(44) : 0) +
+                       (_settings.ShowCpuClock ? S(70) : 0) +
+                       (_settings.ShowCpuWatt ? S(48) : 0) + S(9);
+
+            if (hasGpuRow) needW = Math.Max(needW, gpuW);
+            if (hasCpuRow) needW = Math.Max(needW, cpuW);
+            w = needW;
+
+            int y = S(7);
+            bool hasPrev = false;
+            bool prevWasPerf = false;
+
+            for (int i = 0; i < _settings.HudOrder.Count; i++)
+            {
+                HudSection sec = _settings.HudOrder[i];
+                if (!_settings.IsSectionActive(sec)) continue;
+
+                if (hasPrev && (prevWasPerf || sec == HudSection.Perf))
+                    y += S(7);
+
+                switch (sec)
+                {
+                    case HudSection.Perf:
+                        if (_settings.ShowFps || _settings.ShowFps1Percent) y += S(23);
+                        if (_settings.ShowFrametimeGraph || _settings.ShowFrametimeMs) y += S(22);
+                        prevWasPerf = true;
+                        break;
+                    case HudSection.Gpu:
+                    case HudSection.GpuFan:
+                    case HudSection.Cpu:
+                    case HudSection.CpuFan:
+                    case HudSection.Vram:
+                    case HudSection.Ram:
+                    case HudSection.Pch:
+                        y += S(21);
+                        prevWasPerf = false;
+                        break;
+                    case HudSection.Device:
+                        y += S(20);
+                        prevWasPerf = false;
+                        break;
+                }
+                hasPrev = true;
+            }
+
+            h = Math.Max(S(32), y + S(6));
+        }
+
+        private void PaintBoxMode(Graphics g, int w, int h)
+        {
+            var snap = _engine.Snapshot;
+            int warn = _settings.WarnThresholdC;
+            _settings.NormalizeHudOrder();
+
+            string fpsText;
+            Color fpsColor;
+            GetFpsDisplay(snap, out fpsText, out fpsColor);
+
+            int y = S(7);
+            bool hasPrev = false;
+            bool prevWasPerf = false;
+
+            for (int i = 0; i < _settings.HudOrder.Count; i++)
+            {
+                HudSection sec = _settings.HudOrder[i];
+                if (!_settings.IsSectionActive(sec)) continue;
+
+                if (hasPrev && (prevWasPerf || sec == HudSection.Perf))
+                {
+                    using (Pen div = new Pen(DividerGlass, 1f))
+                        g.DrawLine(div, S(9), y + S(2), w - S(9), y + S(2));
+                    y += S(7);
+                }
+
+                switch (sec)
+                {
+                    case HudSection.Perf:
+                        {
+                            bool hasFpsRow = _settings.ShowFps || _settings.ShowFps1Percent;
+                            bool hasGraphRow = _settings.ShowFrametimeGraph || _settings.ShowFrametimeMs;
+
+                            if (hasFpsRow)
+                            {
+                                if (_settings.ShowFps)
+                                {
+                                    DrawShadowText(g, "FPS", _fLabel, LabelColor, S(9), y + S(3));
+                                    DrawRightShadowText(g, fpsText, snap.Fps >= 0 ? _fFpsVal : _fSubBold, fpsColor, w - S(88), y, S(79), S(26));
+
+                                    if (_settings.ShowFps1Percent)
+                                    {
+                                        bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
+                                        string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
+                                        Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
+                                        DrawShadowText(g, "%1 FPS", _fLabel, LabelColor, S(54), y + S(3));
+                                        DrawShadowText(g, lowText, _fVal, lowCol, S(102), y + S(2));
+                                    }
+                                }
+                                else
+                                {
+                                    bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
+                                    string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
+                                    Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
+                                    DrawShadowText(g, "%1 FPS", _fLabel, LabelColor, S(9), y + S(3));
+                                    DrawRightShadowText(g, lowText, hasLow ? _fFpsVal : _fSubBold, lowCol, w - S(88), y, S(79), S(26));
+                                }
+                                y += S(23);
+                            }
+
+                            if (hasGraphRow)
+                            {
+                                if (_settings.ShowFrametimeGraph && _settings.ShowFrametimeMs)
+                                {
+                                    Rectangle graphRect = new Rectangle(S(9), y, w - S(70), S(18));
+                                    DrawFrametimeGraph(g, graphRect, snap, fpsColor);
+                                    bool hasMs = snap.Fps >= 0 && snap.FrameTimeMs > 0f;
+                                    string boxMs = hasMs ? string.Format("{0:0.0}ms", snap.FrameTimeMs) : "--ms";
+                                    Color boxMsColor = hasMs ? ValueColor : LabelColor;
+                                    DrawRightShadowText(g, boxMs, _fTinyBold, boxMsColor, w - S(58), y + S(2), S(49), S(22));
+                                }
+                                else if (_settings.ShowFrametimeGraph)
+                                {
+                                    Rectangle graphRect = new Rectangle(S(9), y, w - S(18), S(18));
+                                    DrawFrametimeGraph(g, graphRect, snap, fpsColor);
+                                }
+                                else
+                                {
+                                    DrawShadowText(g, "FRAMETIME", _fLabel, LabelColor, S(9), y + S(2));
+                                    bool hasMs = snap.Fps >= 0 && snap.FrameTimeMs > 0f;
+                                    string boxMs = hasMs ? string.Format("{0:0.0}ms", snap.FrameTimeMs) : "--ms";
+                                    Color boxMsColor = hasMs ? ValueColor : LabelColor;
+                                    DrawRightShadowText(g, boxMs, _fSubBold, boxMsColor, w - S(70), y + S0(1), S(61), S(22));
+                                }
+                                y += S(22);
+                            }
+
+                            prevWasPerf = true;
+                            break;
+                        }
+
+                    case HudSection.Gpu:
+                        {
+                            string gLbl = (_settings.ShowGpuName && !string.IsNullOrEmpty(snap.GpuShortName)) ? snap.GpuShortName : "GPU";
+                            DrawShadowText(g, gLbl, _fLabel, LabelColor, S(9), y + S0(1));
+                            int rx = w - S(9);
+
+                            if (_settings.ShowGpuWatt)
+                            {
+                                string gWatt = snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--";
+                                Color gwc = snap.GpuPowerAvailable ? WattColor : LabelColor;
+                                DrawRightShadowText(g, gWatt, _fVal, gwc, rx - S(44), y, S(44), S(24));
+                                rx -= S(48);
+                            }
+                            if (_settings.ShowGpuClock)
+                            {
+                                string gClk = snap.GpuClockAvailable ? (snap.GpuClockMhz + "MHz") : "--";
+                                Color gclkc = snap.GpuClockAvailable ? ValueColor : LabelColor;
+                                DrawRightShadowText(g, gClk, _fSubBold, gclkc, rx - S(66), y + S0(1), S(66), S(24));
+                                rx -= S(70);
+                            }
+                            if (_settings.ShowGpuLoad)
+                            {
+                                string gLoad = snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--";
+                                Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
+                                DrawRightShadowText(g, gLoad, _fSubBold, glc, rx - S(40), y + S0(1), S(40), S(24));
+                                rx -= S(44);
+                            }
+                            if (_settings.ShowGpuTemp)
+                            {
+                                string gt = snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--";
+                                Color gc = snap.Gpu.Available ? GetVividTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
+                                DrawRightShadowText(g, gt, _fVal, gc, rx - S(42), y, S(42), S(24));
+                            }
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.GpuFan:
+                        {
+                            DrawShadowText(g, "GPU FAN", _fLabel, LabelColor, S(9), y + S0(1));
+                            string gFan = FormatFanText(snap.GpuFanAvailable, snap.GpuFanRpm, snap.GpuFanPercent);
+                            Color gFanCol = snap.GpuFanAvailable ? FanColor : LabelColor;
+                            DrawRightShadowText(g, gFan, _fSubBold, gFanCol, w - S(9) - S(72), y + S0(1), S(72), S(24));
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.Cpu:
+                        {
+                            string cLbl = (_settings.ShowCpuName && !string.IsNullOrEmpty(snap.CpuShortName)) ? snap.CpuShortName : "CPU";
+                            DrawShadowText(g, cLbl, _fLabel, LabelColor, S(9), y + S0(1));
+                            int rx = w - S(9);
+
+                            if (_settings.ShowCpuWatt)
+                            {
+                                string cWatt = snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--";
+                                Color cwc = snap.CpuPowerAvailable ? WattColor : LabelColor;
+                                DrawRightShadowText(g, cWatt, _fVal, cwc, rx - S(44), y, S(44), S(24));
+                                rx -= S(48);
+                            }
+                            if (_settings.ShowCpuClock)
+                            {
+                                string cClk = snap.CpuClockAvailable ? (snap.CpuClockMhz + "MHz") : "--";
+                                Color cclkc = snap.CpuClockAvailable ? ValueColor : LabelColor;
+                                DrawRightShadowText(g, cClk, _fSubBold, cclkc, rx - S(66), y + S0(1), S(66), S(24));
+                                rx -= S(70);
+                            }
+                            if (_settings.ShowCpuLoad)
+                            {
+                                DrawRightShadowText(g, string.Format("%{0:0}", snap.CpuLoadPercent), _fSubBold, ValueColor, rx - S(40), y + S0(1), S(40), S(24));
+                                rx -= S(44);
+                            }
+                            if (_settings.ShowCpuTemp)
+                            {
+                                string ct = snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--";
+                                Color cc = snap.Cpu.Available ? GetVividTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
+                                DrawRightShadowText(g, ct, _fVal, cc, rx - S(42), y, S(42), S(24));
+                            }
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.CpuFan:
+                        {
+                            DrawShadowText(g, "CPU FAN", _fLabel, LabelColor, S(9), y + S0(1));
+                            string cFan = FormatFanText(snap.CpuFanAvailable, snap.CpuFanRpm, -1);
+                            Color cFanCol = snap.CpuFanAvailable ? FanColor : LabelColor;
+                            DrawRightShadowText(g, cFan, _fSubBold, cFanCol, w - S(9) - S(72), y + S0(1), S(72), S(24));
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.Vram:
+                        {
+                            DrawShadowText(g, "VRAM", _fLabel, LabelColor, S(9), y + S0(1));
+                            int rx = w - S(9);
+
+                            if (_settings.ShowVramClock)
+                            {
+                                string vClk = snap.VramClockAvailable ? (snap.VramClockMhz + "MHz") : "--";
+                                Color vclkc = snap.VramClockAvailable ? ValueColor : LabelColor;
+                                DrawRightShadowText(g, vClk, _fSubBold, vclkc, rx - S(68), y + S0(1), S(68), S(24));
+                                rx -= S(72);
+                            }
+                            if (_settings.ShowVram)
+                            {
+                                string vramText = snap.VramAvailable
+                                    ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb)
+                                    : "--";
+                                Color vramCol = snap.VramAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
+                                if (_settings.ShowVramClock)
+                                    DrawRightShadowText(g, vramText, _fSubBold, vramCol, rx - S(102), y + S0(1), S(102), S(24));
+                                else
+                                    DrawRightShadowText(g, vramText, _fSubBold, vramCol, S(56), y + S0(1), w - S(65), S(24));
+                            }
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.Ram:
+                        {
+                            DrawShadowText(g, "RAM", _fLabel, LabelColor, S(9), y + S0(1));
+                            int rx = w - S(9);
+                            if (_settings.ShowRam)
+                            {
+                                string ramText = snap.RamTotalGb > 0.1f
+                                    ? string.Format("{0:0.0} / {1:0.0} GB", snap.RamUsedGb, snap.RamTotalGb)
+                                    : "--";
+                                Color ramCol = snap.RamTotalGb > 0.1f ? GetMemoryUsageColor(snap.RamPercent) : LabelColor;
+                                if (_settings.ShowRamTemp)
+                                {
+                                    DrawRightShadowText(g, ramText, _fSubBold, ramCol, rx - S(108), y + S0(1), S(108), S(24));
+                                    rx -= S(114);
+                                }
+                                else
+                                {
+                                    DrawRightShadowText(g, ramText, _fSubBold, ramCol, S(56), y + S0(1), w - S(65), S(24));
+                                }
+                            }
+                            if (_settings.ShowRamTemp)
+                            {
+                                string rTemp = snap.RamTempAvailable ? string.Format("{0:0}°C", snap.RamTempC) : "--";
+                                Color rTempCol = snap.RamTempAvailable ? GetVividRamTempColor(snap.RamTempC) : LabelColor;
+                                DrawRightShadowText(g, rTemp, _fVal, rTempCol, rx - S(42), y, S(42), S(24));
+                            }
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.Pch:
+                        {
+                            DrawShadowText(g, "PCH", _fLabel, LabelColor, S(9), y + S0(1));
+                            string pTemp = snap.PchTempAvailable ? string.Format("{0:0}°C", snap.PchTempC) : "--";
+                            Color pTempCol = snap.PchTempAvailable ? GetVividPchTempColor(snap.PchTempC) : LabelColor;
+                            DrawRightShadowText(g, pTemp, _fVal, pTempCol, w - S(9) - S(42), y, S(42), S(24));
+                            y += S(21);
+                            prevWasPerf = false;
+                            break;
+                        }
+
+                    case HudSection.Device:
+                        {
+                            string devText = !string.IsNullOrEmpty(snap.DeviceShortName) ? snap.DeviceShortName : "PC";
+                            DrawShadowText(g, devText, _fLabel, Color.FromArgb(255, 255, 175, 95), S(9), y + S0(1));
+                            y += S(20);
+                            prevWasPerf = false;
+                            break;
+                        }
+                }
+
+                hasPrev = true;
+            }
+        }
+
+        private int InlineToken(Graphics g, string text, Font font, Color color, int x, int y, int padAfter, bool draw)
+        {
+            if (draw)
+            {
+                DrawShadowText(g, text, font, color, x, y);
+            }
+            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
+            return x + (int)Math.Ceiling(sz.Width) + padAfter;
+        }
+
+        private int InlineFixedLeftToken(Graphics g, string text, Font font, Color color, int x, int y, int fixedWidth, int padAfter, bool draw)
+        {
+            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
+            int textW = (int)Math.Ceiling(sz.Width);
+            int w = Math.Max(fixedWidth, textW);
+            if (draw)
+            {
+                DrawShadowText(g, text, font, color, x, y);
+            }
+            return x + w + padAfter;
+        }
+
+        private int InlineFixedToken(Graphics g, string text, Font font, Color color, int x, int y, int fixedWidth, int padAfter, bool draw)
+        {
+            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
+            int textW = (int)Math.Ceiling(sz.Width);
+            int w = Math.Max(fixedWidth, textW);
+            if (draw)
+            {
+                DrawShadowText(g, text, font, color, x + (w - textW), y);
+            }
+            return x + w + padAfter;
+        }
+
+        private int StripDivider(Graphics g, int x, bool draw)
+        {
+            if (draw)
+            {
+                using (Pen p = new Pen(DividerGlass, 1f))
+                    g.DrawLine(p, x, S(6), x, S(23));
+            }
+            return x + S(8);
+        }
+
+        private int StripSubDivider(Graphics g, int x, bool draw)
+        {
+            if (draw)
+            {
+                using (Pen p = new Pen(Color.FromArgb(100, 86, 104, 136), 1f))
+                    g.DrawLine(p, x, S(8), x, S(21));
+            }
+            return x + S(7);
+        }
+
+        private void DrawShadowText(Graphics g, string text, Font font, Color color, int x, int y)
+        {
+            using (SolidBrush sb = new SolidBrush(ShadowColor))
+            {
+                g.DrawString(text, font, sb, x + 1, y + 1, StringFormat.GenericTypographic);
+                g.DrawString(text, font, sb, x, y + 1, StringFormat.GenericTypographic);
+            }
+            using (SolidBrush fb = new SolidBrush(color))
+                g.DrawString(text, font, fb, x, y, StringFormat.GenericTypographic);
+        }
+
+        private void DrawRightShadowText(Graphics g, string text, Font font, Color color, int x, int y, int width, int height)
+        {
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Far,
+                FormatFlags = StringFormatFlags.NoWrap
+            })
+            {
+                using (SolidBrush sb = new SolidBrush(ShadowColor))
+                {
+                    g.DrawString(text, font, sb, new RectangleF(x + 1, y + 1, width, height), sf);
+                    g.DrawString(text, font, sb, new RectangleF(x, y + 1, width, height), sf);
+                }
+                using (SolidBrush fb = new SolidBrush(color))
+                    g.DrawString(text, font, fb, new RectangleF(x, y, width, height), sf);
+            }
+        }
+
+        private static string FormatFanText(bool available, int rpm, int pct)
+        {
+            if (!available) return "--";
+            if (rpm >= 0) return rpm + "RPM";
+            if (pct >= 0) return "F%" + pct;
+            return "--";
+        }
+
+        private Color GetMemoryUsageColor(float percent)
+        {
+            if (percent >= 90f) return VividRed;
+            if (percent >= 75f) return VividYellow;
+            return ValueColor;
+        }
+
+        private Color GetVividTempColor(float tempC, int warnThresholdC)
+        {
+            if (tempC < 0f) return LabelColor;
+            if (tempC >= warnThresholdC) return VividRed;
+            if (tempC >= warnThresholdC - 13) return VividOrange;
+            if (tempC >= 55f) return VividYellow;
+            return VividGreen;
+        }
+
+        private Color GetVividRamTempColor(float tempC)
+        {
+            if (tempC < 0f) return LabelColor;
+            if (tempC >= 65f) return VividRed;
+            if (tempC >= 55f) return VividOrange;
+            if (tempC >= 45f) return VividYellow;
+            return VividGreen;
+        }
+
+        private Color GetVividPchTempColor(float tempC)
+        {
+            if (tempC < 0f) return LabelColor;
+            if (tempC >= 85f) return VividRed;
+            if (tempC >= 75f) return VividOrange;
+            if (tempC >= 65f) return VividYellow;
+            return VividGreen;
+        }
+
+        private static Color GetFpsColor(int fps)
+        {
+            if (fps >= 60) return VividGreen;
+            if (fps >= 30) return VividYellow;
+            return VividRed;
+        }
+
+        private void GetFpsDisplay(SystemSnapshot snap, out string fpsText, out Color fpsColor)
+        {
+            if (snap.Fps >= 0)
+            {
+                fpsText = snap.Fps.ToString();
+                fpsColor = GetFpsColor(snap.Fps);
+            }
+            else if (snap.FpsRequiresAdmin)
+            {
+                fpsText = "Yönetici";
+                fpsColor = VividYellow;
+            }
+            else
+            {
+                fpsText = "--";
+                fpsColor = LabelColor;
+            }
+        }
+
+        private void DrawFrametimeGraph(Graphics g, Rectangle rect, SystemSnapshot snap, Color lineColor)
+        {
+            using (SolidBrush bg = new SolidBrush(BgGraph))
+                g.FillRectangle(bg, rect);
+
+            int midY = rect.Y + rect.Height / 2;
+            using (Pen guide = new Pen(Color.FromArgb(80, 74, 96, 128), 1f))
+                g.DrawLine(guide, rect.X, midY, rect.Right, midY);
+
+            float[] data = snap.FrameTimeHistory;
+            int n = (data != null) ? Math.Min(snap.FrameTimeHistoryCount, data.Length) : 0;
+            if (n < 2 || data == null || snap.Fps < 0)
+            {
+                using (Pen idlePen = new Pen(Color.FromArgb(170, 120, 145, 178), 1.5f))
+                    g.DrawLine(idlePen, rect.X + 2, midY, rect.Right - 2, midY);
+                return;
+            }
+
+            float[] copy = new float[n];
+            lock (snap.FrameTimeLock)
+            {
+                n = Math.Min(snap.FrameTimeHistoryCount, data.Length);
+                if (n < 2) return;
+                Array.Copy(data, 0, copy, 0, n);
+            }
+
+            float maxMs = 33.3f;
+            for (int i = 0; i < n; i++)
+            {
+                float v = copy[i];
+                if (!float.IsNaN(v) && !float.IsInfinity(v) && v > maxMs) maxMs = v;
+            }
+            if (maxMs > 66.7f) maxMs = 66.7f;
+
+            PointF[] pts = new PointF[n];
+            for (int i = 0; i < n; i++)
+            {
+                float val = copy[i];
+                if (float.IsNaN(val) || float.IsInfinity(val) || val < 0f) val = 0f;
+                if (val > maxMs) val = maxMs;
+                float norm = val / maxMs;
+                float px = rect.X + 1 + (float)i / (n - 1) * (rect.Width - 2);
+                float py = rect.Bottom - 2 - norm * (rect.Height - 4);
+                pts[i] = new PointF(px, py);
+            }
+
+            using (Pen pen = new Pen(lineColor, Math.Max(1.2f, 1.8f * _scale)))
+            {
+                g.DrawLines(pen, pts);
+            }
+        }
+
+        private void PresentLayeredBitmap(Bitmap bitmap, int x, int y, int width, int height)
+        {
+            IntPtr screenDc = IntPtr.Zero;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hBitmap = IntPtr.Zero;
+            IntPtr oldBitmap = IntPtr.Zero;
+
+            try
+            {
+                screenDc = GetDC(IntPtr.Zero);
+                memDc = CreateCompatibleDC(screenDc);
+                hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+                oldBitmap = SelectObject(memDc, hBitmap);
+
+                SIZE size = new SIZE { cx = width, cy = height };
+                POINT pointSource = new POINT { x = 0, y = 0 };
+                POINT topPos = new POINT { x = x, y = y };
+                BLENDFUNCTION blend = new BLENDFUNCTION
+                {
+                    BlendOp = AC_SRC_OVER,
+                    BlendFlags = 0,
+                    SourceConstantAlpha = 255,
+                    AlphaFormat = AC_SRC_ALPHA
+                };
+
+                bool updated = UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
+                if (!updated && IsHandleCreated)
+                {
+                    int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                    if ((ex & WS_EX_LAYERED) == 0)
+                    {
+                        SetWindowLong(Handle, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                        UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
+                    }
+                }
+            }
+            finally
+            {
+                if (oldBitmap != IntPtr.Zero && memDc != IntPtr.Zero)
+                    SelectObject(memDc, oldBitmap);
+                if (hBitmap != IntPtr.Zero)
+                    DeleteObject(hBitmap);
+                if (memDc != IntPtr.Zero)
+                    DeleteDC(memDc);
+                if (screenDc != IntPtr.Zero)
+                    ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_surface != null) { _surface.Dispose(); _surface = null; }
+                _measureBmp.Dispose();
+                _noWrapMeasureFmt.Dispose();
+                DisposeFonts();
+            }
+            base.Dispose(disposing);
+        }
+
+        #region Win32 Layered Window P/Invoke
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int x;
+            public int y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SIZE
+        {
+            public int cx;
+            public int cy;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UpdateLayeredWindow(
+            IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObject);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPOS
+        {
+            public IntPtr hwnd;
+            public IntPtr hwndInsertAfter;
+            public int x;
+            public int y;
+            public int cx;
+            public int cy;
+            public uint flags;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(
+            IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        #endregion
+    }
+}

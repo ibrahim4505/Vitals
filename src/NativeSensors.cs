@@ -1,0 +1,4087 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+
+namespace TempPulse
+{
+    public sealed class TempHistory
+    {
+        private readonly object _sync = new object();
+        private readonly float[] _buffer;
+        private int _head;
+        private int _count;
+
+        public TempHistory(int capacity = 60)
+        {
+            _buffer = new float[capacity];
+        }
+
+        public int Count { get { lock (_sync) return _count; } }
+        public int Capacity { get { return _buffer.Length; } }
+
+        public void Push(float value)
+        {
+            lock (_sync)
+            {
+                _buffer[_head] = value;
+                _head = (_head + 1) % _buffer.Length;
+                if (_count < _buffer.Length) _count++;
+            }
+        }
+
+        public float GetAt(int index)
+        {
+            lock (_sync)
+            {
+                if (index < 0 || index >= _count) return 0f;
+                int start = (_head - _count + _buffer.Length) % _buffer.Length;
+                return _buffer[(start + index) % _buffer.Length];
+            }
+        }
+
+        public int CopyTo(float[] dest)
+        {
+            if (dest == null || dest.Length == 0) return 0;
+            lock (_sync)
+            {
+                int n = Math.Min(_count, dest.Length);
+                int start = (_head - n + _buffer.Length) % _buffer.Length;
+                for (int i = 0; i < n; i++)
+                    dest[i] = _buffer[(start + i) % _buffer.Length];
+                return n;
+            }
+        }
+
+        public void Clear()
+        {
+            lock (_sync)
+            {
+                _head = 0;
+                _count = 0;
+            }
+        }
+    }
+
+    public sealed class RunningStats
+    {
+        private readonly object _sync = new object();
+        private double _sum;
+        private long _count;
+        private float _current;
+        private float _min = float.MaxValue;
+        private float _max = float.MinValue;
+
+        public float Current { get { lock (_sync) return _current; } }
+        public float Min { get { lock (_sync) return _min; } }
+        public float Max { get { lock (_sync) return _max; } }
+        public bool HasStats { get { lock (_sync) return _count > 0; } }
+        public float Avg { get { lock (_sync) return _count > 0 ? (float)(_sum / _count) : _current; } }
+
+        public RunningStats()
+        {
+        }
+
+        public void Record(float val)
+        {
+            if (float.IsNaN(val) || float.IsInfinity(val) || val < 0.05f || val > 1500f)
+                return;
+            lock (_sync)
+            {
+                _current = val;
+                if (val < _min) _min = val;
+                if (val > _max) _max = val;
+                _sum += val;
+                _count++;
+            }
+        }
+
+        public void Reset()
+        {
+            lock (_sync)
+            {
+                if (_count > 0)
+                {
+                    _min = _current;
+                    _max = _current;
+                    _sum = _current;
+                    _count = 1;
+                }
+                else
+                {
+                    _min = float.MaxValue;
+                    _max = float.MinValue;
+                    _sum = 0.0;
+                    _count = 0;
+                }
+            }
+        }
+    }
+
+    public sealed class SensorMetric
+    {
+        private readonly object _sync = new object();
+        private double _tempSum;
+        private long _tempCount;
+        private float _currentC;
+        private float _minC = float.MaxValue;
+        private float _maxC = float.MinValue;
+        private bool _available;
+        private string _subtitle;
+        private string _unavailableReason;
+        private float _diskUsedGb;
+        private float _diskTotalGb;
+        private float _diskUsedPercent;
+        private bool _hasDiskCapacity;
+
+        public string Id { get; set; }
+        public string Category { get; set; }   // "CPU", "GPU", "SSD"
+        public string Name { get; set; }
+        public float CurrentC { get { lock (_sync) return _currentC; } set { lock (_sync) _currentC = value; } }
+        public float MinC { get { lock (_sync) return _minC; } set { lock (_sync) _minC = value; } }
+        public float MaxC { get { lock (_sync) return _maxC; } set { lock (_sync) _maxC = value; } }
+        public float AvgC { get { lock (_sync) return _tempCount > 0 ? (float)(_tempSum / _tempCount) : _currentC; } }
+        public bool HasStats { get { lock (_sync) return _tempCount > 0; } }
+        public bool Available { get { lock (_sync) return _available; } set { lock (_sync) _available = value; } }
+        public string Subtitle { get { lock (_sync) return _subtitle; } set { lock (_sync) _subtitle = value; } }
+        public string UnavailableReason { get { lock (_sync) return _unavailableReason; } set { lock (_sync) _unavailableReason = value; } }
+        public string DriveLetters { get; set; }
+        public float DiskUsedGb { get { lock (_sync) return _diskUsedGb; } }
+        public float DiskTotalGb { get { lock (_sync) return _diskTotalGb; } }
+        public float DiskUsedPercent { get { lock (_sync) return _diskUsedPercent; } }
+        public bool HasDiskCapacity { get { lock (_sync) return _hasDiskCapacity; } }
+        public TempHistory History { get; private set; }
+
+        public void UpdateDiskCapacity(float usedGb, float totalGb, float usedPercent)
+        {
+            lock (_sync)
+            {
+                _diskUsedGb = usedGb;
+                _diskTotalGb = totalGb;
+                _diskUsedPercent = usedPercent;
+                _hasDiskCapacity = true;
+            }
+        }
+
+        public void ClearDiskCapacity()
+        {
+            lock (_sync)
+            {
+                _diskUsedGb = 0f;
+                _diskTotalGb = 0f;
+                _diskUsedPercent = 0f;
+                _hasDiskCapacity = false;
+            }
+        }
+
+        public SensorMetric(string id, string category, string name)
+        {
+            Id = id;
+            Category = category;
+            Name = name;
+            History = new TempHistory(60);
+        }
+
+        public void UpdateTemp(float tempC, string subtitle)
+        {
+            if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+                return;
+            lock (_sync)
+            {
+                _available = true;
+                _unavailableReason = null;
+                _currentC = tempC;
+                if (tempC < _minC) _minC = tempC;
+                if (tempC > _maxC) _maxC = tempC;
+                _tempSum += tempC;
+                _tempCount++;
+                _subtitle = subtitle;
+            }
+            History.Push(tempC);
+        }
+
+        public void SetUnavailable(string reason)
+        {
+            lock (_sync)
+            {
+                _available = false;
+                _unavailableReason = reason;
+            }
+        }
+
+        public void ResetMinMax()
+        {
+            lock (_sync)
+            {
+                if (_available)
+                {
+                    _minC = _currentC;
+                    _maxC = _currentC;
+                    _tempSum = _currentC;
+                    _tempCount = 1;
+                }
+                else
+                {
+                    _minC = float.MaxValue;
+                    _maxC = float.MinValue;
+                    _tempSum = 0.0;
+                    _tempCount = 0;
+                }
+            }
+        }
+    }
+
+    public sealed class SystemSnapshot
+    {
+        public string DeviceName { get; set; }
+        public string DeviceShortName { get; set; }
+        public string CpuShortName { get; set; }
+        public string GpuShortName { get; set; }
+        public bool IsDesktop { get; set; }
+        public bool IsIntegratedGpu { get; set; }
+
+        public SensorMetric Cpu { get; set; }
+        public SensorMetric Gpu { get; set; }
+        public List<SensorMetric> Drives { get; set; }
+        public float CpuLoadPercent { get; set; }
+        public int CpuClockMhz { get; set; }
+        public bool CpuClockAvailable { get; set; }
+        public float CpuPowerWatts { get; set; }
+        public bool CpuPowerAvailable { get; set; }
+        public bool CpuPowerEstimated { get; set; }
+        public RunningStats CpuPowerStats { get; set; }
+
+        // GPU detailed metrics
+        public float GpuLoadPercent { get; set; }
+        public bool GpuLoadAvailable { get; set; }
+        public int GpuClockMhz { get; set; }
+        public bool GpuClockAvailable { get; set; }
+        public float GpuPowerWatts { get; set; }
+        public bool GpuPowerAvailable { get; set; }
+        public RunningStats GpuPowerStats { get; set; }
+        public int VramClockMhz { get; set; }
+        public bool VramClockAvailable { get; set; }
+        public float VramUsedGb { get; set; }
+        public float VramTotalGb { get; set; }
+        public float VramPercent { get; set; }
+        public bool VramAvailable { get; set; }
+
+        // Motherboard / PCH temperature
+        public float PchTempC { get; set; }
+        public bool PchTempAvailable { get; set; }
+
+        // RAM metrics
+        public float RamUsedGb { get; set; }
+        public float RamTotalGb { get; set; }
+        public float RamPercent { get; set; }
+        public float RamTempC { get; set; }
+        public bool RamTempAvailable { get; set; }
+        public string RamType { get; set; }
+        public int RamSpeedMhz { get; set; }
+        public string RamSpecLabel { get; set; }
+
+        // Fan Speed metrics (RPM / %)
+        public int CpuFanRpm { get; set; }
+        public bool CpuFanAvailable { get; set; }
+        public int GpuFanRpm { get; set; }
+        public int GpuFanPercent { get; set; }
+        public bool GpuFanAvailable { get; set; }
+
+        // FPS & Frametime metrics (updated by FpsTracker)
+        public int Fps { get; set; }
+        public int FpsOnePercentLow { get; set; }
+        public float FrameTimeMs { get; set; }
+        public float[] FrameTimeHistory { get; set; }
+        public int FrameTimeHistoryCount { get; set; }
+        public bool FpsRequiresAdmin { get; set; }
+
+        public bool IsAdmin { get; set; }
+        public bool PawnIoActive { get; set; }
+        public bool PawnIoInstalled { get; set; }
+    }
+
+    public sealed class NativeSensorEngine : IDisposable
+    {
+        private readonly object _pollDisposeLock = new object();
+        private volatile bool _disposed;
+        private volatile bool _resumePending;
+        private readonly bool _isAdmin;
+        private long _lastDriverCheckTicks;
+        private bool _cachedPawnIoInstalled;
+
+        // CPU, RAM, PCH & Fan hardware readers
+        private readonly PawnIoRapl _pawnIo;
+        private readonly PawnIoRamTemp _ramTempReader;
+        private readonly PawnIoPchTemp _pchTempReader;
+        private readonly AsusAcpiFanReader _asusFanReader;
+        private readonly PawnIoSuperIoFan _superIoFan;
+        private readonly PawnIoLaptopEcFan _laptopEcFan;
+        private readonly NvApiFanReader _nvApiFan;
+        private readonly UniversalFanReader _universalFan;
+        private long _lastRamTempPollTicks;
+        private long _lastHwInfoRamProbeTicks;
+        private long _lastPchTempPollTicks;
+        private long _lastHwInfoPchProbeTicks;
+        private long _lastHwInfoVramClkProbeTicks;
+        private long _lastFanPollTicks;
+        private long _lastHwInfoFanProbeTicks;
+        private long _lastAcpiTempTicks;
+        private long _acpiTempFailUntilTicks;
+        private float _lastAcpiTempC = -1f;
+        private bool _nvmlFanV2Unsupported;
+        private bool _nvmlFanUnsupported;
+        private int _nvmlFanFailStreak;
+        private int _nvmlFanPercent = -1;
+        private bool _nvmlGpuSleeping;
+        private long _lastNvmlReinitTicks;
+        private int _adlFanRpm = -1;
+        private int _adlFanPercent = -1;
+        private int _igclFanRpm = -1;
+        private string _cpuName = "İşlemci (CPU)";
+        private PerformanceCounter _thermalCounter;
+        private PerformanceCounter _powerMeterCounter;
+        private PerformanceCounter _cpuPerfCounter;
+        private bool _thermalCounterTried;
+        private ulong _prevIdle;
+        private ulong _prevKernel;
+        private ulong _prevUser;
+        private bool _hasPrevCpuTimes;
+        private float _cpuTdpWatts = 45f;
+        private float _cpuIdleWatts = 3.8f;
+        private int _cpuBaseMhz;
+        private float _rawCpuLoad;
+        private float _smoothedCpuLoad = -1f;
+        private float _smoothedCpuWatts = -1f;
+        private long _lastHwInfoProbeTicks;
+        private long _lastAfterburnerProbeTicks;
+        private readonly byte[] _hwInfoNameBuf = new byte[128];
+        private readonly byte[] _mahmNameBuf = new byte[260];
+
+        // NVIDIA NVML, AMD ADL2 & Intel IGCL
+        private bool _nvmlInitialized;
+        private bool _nvmlWasActive;
+        private IntPtr _nvmlDevice = IntPtr.Zero;
+        private AmdAdlReader _amdAdl;
+        private IntelIgclReader _intelIgcl;
+        private string _gpuName = "GPU";
+        private int _nvmlFailStreak;
+        private int _nvmlUtilFailStreak;
+        private int _nvmlPowerFailStreak;
+        private int _nvmlClockFailStreak;
+        private int _nvmlMemClockFailStreak;
+        private int _nvmlMemInfoFailStreak;
+        private readonly float[] _gpuPowerHist = new float[3];
+        private int _gpuPowerHistCount;
+        private int _gpuPowerHistIdx;
+        private float _smoothedGpuWatts = -1f;
+
+        // Device / chassis identity
+        private string _deviceName = "PC";
+        private string _deviceShortName = "PC";
+        private string _boardVendor = "";
+        private bool _isDesktop;
+        private bool _isIntegratedGpu;
+        private long _lastHwInfoCpuTempProbeTicks;
+        private long _lastHwInfoGpuProbeTicks;
+
+        // AMD / Intel GPU Fallback (Windows 10/11 native GPU Performance Counters)
+        private bool _gpuFallbackActive;
+        private float _gpuFallbackTotalVramGb;
+        private PerformanceCounter _gpuVramUsedCounter;
+        private readonly List<PerformanceCounter> _gpu3dLoadCounters = new List<PerformanceCounter>();
+        private long _lastGpuCounterRefreshTicks;
+
+        // Drives
+        private readonly List<DriveInfoInternal> _driveList = new List<DriveInfoInternal>();
+        private long _lastDrivePollTicks;
+
+        // Metrics (reused objects -> zero GC churn)
+        public SystemSnapshot Snapshot { get; private set; }
+
+        private sealed class DriveInfoInternal
+        {
+            public int Index;
+            public string Name;
+            public SensorMetric Metric;
+            public List<string> LogicalRoots = new List<string>();
+        }
+
+        public NativeSensorEngine()
+        {
+            _isAdmin = CheckIsAdmin();
+            _pawnIo = new PawnIoRapl();
+            _ramTempReader = new PawnIoRamTemp();
+            _pchTempReader = new PawnIoPchTemp();
+            _asusFanReader = new AsusAcpiFanReader();
+            _superIoFan = new PawnIoSuperIoFan();
+            Snapshot = new SystemSnapshot
+            {
+                IsAdmin = _isAdmin,
+                Drives = new List<SensorMetric>(),
+                CpuPowerStats = new RunningStats(),
+                GpuPowerStats = new RunningStats(),
+                RamSpecLabel = "RAM · PCH",
+                CpuFanRpm = -1,
+                GpuFanRpm = -1,
+                GpuFanPercent = -1,
+                Fps = -1,
+                FpsOnePercentLow = -1,
+                FrameTimeMs = -1f,
+                FrameTimeHistory = new float[FpsTracker.FrameTimeHistoryCapacity]
+            };
+
+            DetectDeviceName();
+            DetectCpuName();
+            DetectCpuTdpProfile();
+            DetectRamSpec();
+            Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
+
+            InitThermalCounter();
+            InitPowerMeterCounter();
+            InitCpuPerfCounter();
+            InitNvml();
+            if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
+            {
+                _amdAdl = new AmdAdlReader();
+                _intelIgcl = new IntelIgclReader();
+                // Prefer discrete Intel Arc dGPU over integrated AMD Radeon APU (e.g. Ryzen + Arc desktop)
+                if (_intelIgcl.IsActive && _intelIgcl.IsDiscrete && (!_amdAdl.IsActive || !_amdAdl.IsDiscrete))
+                {
+                    try { _amdAdl.Dispose(); } catch { }
+                    _amdAdl = null;
+                }
+                else if (_amdAdl.IsActive)
+                {
+                    try { _intelIgcl.Dispose(); } catch { }
+                    _intelIgcl = null;
+                }
+                InitGenericGpuFallback();
+            }
+            else
+            {
+                _nvApiFan = new NvApiFanReader();
+            }
+            _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
+            _laptopEcFan = new PawnIoLaptopEcFan(_isDesktop || _asusFanReader.IsAvailable, _deviceName, _boardVendor);
+            Snapshot.Gpu = new SensorMetric("gpu", "GPU", _gpuName);
+
+            Snapshot.DeviceName = _deviceName;
+            Snapshot.DeviceShortName = _deviceShortName;
+            Snapshot.CpuShortName = FormatShortCpuName(_cpuName);
+            Snapshot.GpuShortName = FormatShortGpuName(_gpuName);
+            Snapshot.IsDesktop = _isDesktop;
+            Snapshot.IsIntegratedGpu = _isIntegratedGpu;
+
+            DetectDrives();
+
+            // Prime CPU load baseline
+            ReadCpuLoadPercent();
+        }
+
+        public void Poll()
+        {
+            if (_disposed) return;
+
+            lock (_pollDisposeLock)
+            {
+                if (_disposed) return;
+
+                if (_resumePending)
+                {
+                    _resumePending = false;
+                    ApplySystemResumeLocked();
+                }
+
+                _pawnIo.TryAutoAttach();
+                if (_superIoFan != null)
+                    _superIoFan.TryAutoAttach();
+                if (_laptopEcFan != null)
+                    _laptopEcFan.TryAutoAttach();
+                Snapshot.PawnIoActive = _pawnIo.IsActive;
+                if (_pawnIo.IsActive)
+                {
+                    _cachedPawnIoInstalled = true;
+                }
+                else
+                {
+                    long drvNow = Stopwatch.GetTimestamp();
+                    if (_lastDriverCheckTicks == 0 || (drvNow - _lastDriverCheckTicks) >= Stopwatch.Frequency * 5)
+                    {
+                        _lastDriverCheckTicks = drvNow;
+                        _cachedPawnIoInstalled = PawnIoRapl.IsDriverInstalled();
+                    }
+                }
+                Snapshot.PawnIoInstalled = _cachedPawnIoInstalled;
+
+                // 1. CPU Load, RAM & PCH
+                Snapshot.CpuLoadPercent = ReadCpuLoadPercent();
+                ReadRamUsage();
+                PollRamTemperature();
+                PollPchTemperature();
+
+                // 2. GPU first so CPU Dynamic Boost knows GPU power draw
+                PollNvml();
+                if (Snapshot.GpuPowerAvailable)
+                    Snapshot.GpuPowerStats.Record(Snapshot.GpuPowerWatts);
+
+                // 2b. CPU & GPU Fan Speeds (rate-limited >= 1s)
+                PollFanSpeeds();
+
+                // 3. CPU Clock & Power (HWiNFO SM2 -> MSI Afterburner MAHM -> Power Meter -> Calibrated Model)
+                ReadCpuClockAndPower();
+                if (Snapshot.CpuPowerAvailable)
+                    Snapshot.CpuPowerStats.Record(Snapshot.CpuPowerWatts);
+
+                // 4. CPU Temperature
+                float cpuTemp;
+                if (ReadCpuTemperature(out cpuTemp))
+                {
+                    string sub = string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
+                        Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent);
+                    Snapshot.Cpu.UpdateTemp(cpuTemp, sub);
+                }
+                else
+                {
+                    Snapshot.Cpu.SetUnavailable("Termal sensör okunamadı");
+                }
+
+                // 5. SSD / NVMe Temperatures (poll at most once every 10 seconds to keep main loop <1ms)
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (_lastDrivePollTicks == 0 || (nowTicks - _lastDrivePollTicks) >= Stopwatch.Frequency * 10)
+                {
+                    _lastDrivePollTicks = nowTicks;
+                    PollDrives();
+                }
+            }
+        }
+
+        public void ResetMinMax()
+        {
+            Snapshot.Cpu.ResetMinMax();
+            Snapshot.Gpu.ResetMinMax();
+            if (Snapshot.CpuPowerStats != null) Snapshot.CpuPowerStats.Reset();
+            if (Snapshot.GpuPowerStats != null) Snapshot.GpuPowerStats.Reset();
+            for (int i = 0; i < Snapshot.Drives.Count; i++)
+                Snapshot.Drives[i].ResetMinMax();
+        }
+
+        private void DetectRamSpec()
+        {
+            string detectedType = null;
+            int detectedSpeed = 0;
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("SELECT SMBIOSMemoryType, MemoryType, ConfiguredClockSpeed, Speed FROM Win32_PhysicalMemory"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            int smbios = 0;
+                            int memType = 0;
+                            int cfgSpd = 0;
+                            int spd = 0;
+                            try { smbios = Convert.ToInt32(obj["SMBIOSMemoryType"]); } catch { }
+                            try { memType = Convert.ToInt32(obj["MemoryType"]); } catch { }
+                            try { cfgSpd = Convert.ToInt32(obj["ConfiguredClockSpeed"]); } catch { }
+                            try { spd = Convert.ToInt32(obj["Speed"]); } catch { }
+
+                            int effSpd = (cfgSpd >= 400 && cfgSpd <= 16000) ? cfgSpd : ((spd >= 400 && spd <= 16000) ? spd : 0);
+                            if (effSpd > detectedSpeed) detectedSpeed = effSpd;
+
+                            string t = MapSmbiosRamType(smbios);
+                            if (string.IsNullOrEmpty(t)) t = MapSmbiosRamType(memType);
+                            if (!string.IsNullOrEmpty(t)) detectedType = t;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            Snapshot.RamType = detectedType ?? "";
+            Snapshot.RamSpeedMhz = detectedSpeed;
+            if (!string.IsNullOrEmpty(detectedType) && detectedSpeed > 0)
+                Snapshot.RamSpecLabel = detectedType + " · " + detectedSpeed + " MT/s";
+            else if (detectedSpeed > 0)
+                Snapshot.RamSpecLabel = detectedSpeed + " MT/s";
+            else if (!string.IsNullOrEmpty(detectedType))
+                Snapshot.RamSpecLabel = detectedType + " · PCH";
+            else
+                Snapshot.RamSpecLabel = "RAM · PCH";
+        }
+
+        private static string MapSmbiosRamType(int code)
+        {
+            switch (code)
+            {
+                case 20: return "DDR";
+                case 21: return "DDR2";
+                case 24: return "DDR3";
+                case 26: return "DDR4";
+                case 27: return "LPDDR";
+                case 28: return "LPDDR2";
+                case 29: return "LPDDR3";
+                case 30: return "LPDDR4";
+                case 34: return "DDR5";
+                case 35: return "LPDDR5";
+                default: return null;
+            }
+        }
+
+        public void OnSystemResume()
+        {
+            _resumePending = true;
+        }
+
+        private void ApplySystemResumeLocked()
+        {
+            _nvmlFailStreak = 0;
+            _nvmlUtilFailStreak = 0;
+            _nvmlPowerFailStreak = 0;
+            _nvmlClockFailStreak = 0;
+            _nvmlMemClockFailStreak = 0;
+            _nvmlMemInfoFailStreak = 0;
+            _nvmlFanUnsupported = false;
+            _nvmlFanFailStreak = 0;
+            _nvmlGpuSleeping = false;
+            _gpuPowerHistCount = 0;
+            _gpuPowerHistIdx = 0;
+            _smoothedGpuWatts = -1f;
+            _lastFanPollTicks = 0;
+            _lastPchTempPollTicks = 0;
+            _lastRamTempPollTicks = 0;
+            _lastDrivePollTicks = 0;
+            _lastAcpiTempTicks = 0;
+            _acpiTempFailUntilTicks = 0;
+            _lastGpuCounterRefreshTicks = 0;
+            _lastNvmlReinitTicks = 0;
+            if (_nvApiFan != null) _nvApiFan.ResetOnResume();
+            if (_intelIgcl != null) _intelIgcl.ResetOnResume();
+            if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
+            if (_superIoFan != null) _superIoFan.ResetRateLimit();
+            if (_laptopEcFan != null) _laptopEcFan.ResetRateLimit();
+            if (_universalFan != null) _universalFan.ResetRateLimit();
+            if (_asusFanReader != null) _asusFanReader.ResetRateLimit();
+            if (_pchTempReader != null) _pchTempReader.ResetRateLimit();
+            if (_ramTempReader != null) _ramTempReader.ResetRateLimit();
+        }
+
+        public float GetPrimaryTemperature(TrayDisplayMode mode, out string label)
+        {
+            bool cpuOk = Snapshot.Cpu.Available;
+            bool gpuOk = Snapshot.Gpu.Available;
+
+            if (mode == TrayDisplayMode.Cpu && cpuOk)
+            {
+                label = "CPU";
+                return Snapshot.Cpu.CurrentC;
+            }
+            if (mode == TrayDisplayMode.Gpu && gpuOk)
+            {
+                label = "GPU";
+                return Snapshot.Gpu.CurrentC;
+            }
+
+            // Highest mode (or fallback)
+            float best = -1f;
+            label = "SYS";
+            if (cpuOk && Snapshot.Cpu.CurrentC > best)
+            {
+                best = Snapshot.Cpu.CurrentC;
+                label = "CPU";
+            }
+            if (gpuOk && Snapshot.Gpu.CurrentC > best)
+            {
+                best = Snapshot.Gpu.CurrentC;
+                label = "GPU";
+            }
+            for (int i = 0; i < Snapshot.Drives.Count; i++)
+            {
+                var d = Snapshot.Drives[i];
+                if (d.Available && d.CurrentC > best)
+                {
+                    best = d.CurrentC;
+                    label = "SSD";
+                }
+            }
+            return best;
+        }
+
+        private static bool CheckIsAdmin()
+        {
+            try
+            {
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    var principal = new WindowsPrincipal(id);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void DetectDeviceName()
+        {
+            string csVendor = "";
+            string csModel = "";
+            int pcType = 0;
+            string bbVendor = "";
+            string bbProduct = "";
+
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("SELECT Manufacturer, Model, PCSystemType FROM Win32_ComputerSystem"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            csVendor = CleanVendorName((obj["Manufacturer"] ?? "").ToString());
+                            csModel = (obj["Model"] ?? "").ToString().Trim();
+                            try { pcType = Convert.ToInt32(obj["PCSystemType"]); } catch { }
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var searcher = new ManagementObjectSearcher("SELECT Manufacturer, Product FROM Win32_BaseBoard"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            bbVendor = CleanVendorName((obj["Manufacturer"] ?? "").ToString());
+                            bbProduct = (obj["Product"] ?? "").ToString().Trim();
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
+            _boardVendor = bbVendor ?? "";
+
+            string chosen = "";
+            if (!IsPlaceholderHardwareString(csModel))
+            {
+                string cleanModel = CleanDuplicatedModelSuffix(csModel);
+                if (!string.IsNullOrEmpty(csVendor) &&
+                    cleanModel.IndexOf(csVendor, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    chosen = csVendor + " " + cleanModel;
+                }
+                else
+                {
+                    chosen = cleanModel;
+                }
+            }
+            else if (!IsPlaceholderHardwareString(bbProduct))
+            {
+                string cleanBoard = CleanDuplicatedModelSuffix(bbProduct);
+                if (!string.IsNullOrEmpty(bbVendor) &&
+                    cleanBoard.IndexOf(bbVendor, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    chosen = bbVendor + " " + cleanBoard;
+                }
+                else
+                {
+                    chosen = cleanBoard;
+                }
+                if (pcType == 0) _isDesktop = true;
+            }
+            else
+            {
+                chosen = Environment.MachineName;
+            }
+
+            while (chosen.Contains("  ")) chosen = chosen.Replace("  ", " ");
+            _deviceName = chosen.Trim();
+            if (string.IsNullOrEmpty(_deviceName)) _deviceName = "PC";
+
+            _deviceShortName = FormatShortDeviceName(_deviceName);
+        }
+
+        private static string CleanVendorName(string v)
+        {
+            if (string.IsNullOrEmpty(v)) return "";
+            string s = v.Trim();
+            if (s.IndexOf("ASUSTeK", StringComparison.OrdinalIgnoreCase) >= 0) return "ASUS";
+            if (s.IndexOf("Micro-Star", StringComparison.OrdinalIgnoreCase) >= 0) return "MSI";
+            if (s.IndexOf("Gigabyte", StringComparison.OrdinalIgnoreCase) >= 0) return "Gigabyte";
+            if (s.IndexOf("ASRock", StringComparison.OrdinalIgnoreCase) >= 0) return "ASRock";
+            if (s.IndexOf("Hewlett-Packard", StringComparison.OrdinalIgnoreCase) >= 0) return "HP";
+            if (s.IndexOf("Dell", StringComparison.OrdinalIgnoreCase) >= 0) return "Dell";
+            if (s.IndexOf("LENOVO", StringComparison.OrdinalIgnoreCase) >= 0) return "Lenovo";
+            if (s.IndexOf("Acer", StringComparison.OrdinalIgnoreCase) >= 0) return "Acer";
+            if (IsPlaceholderHardwareString(s)) return "";
+            return s;
+        }
+
+        private static bool IsPlaceholderHardwareString(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return true;
+            string t = s.Trim();
+            if (t.Length == 0) return true;
+            return t.IndexOf("System Product Name", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("System Manufacturer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("To be filled", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("Default string", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.IndexOf("All Series", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   t.Equals("None", StringComparison.OrdinalIgnoreCase) ||
+                   t.Equals("O.E.M.", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string CleanDuplicatedModelSuffix(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            int us = s.IndexOf('_');
+            if (us > 3 && us < s.Length - 1)
+            {
+                string left = s.Substring(0, us).Trim();
+                string right = s.Substring(us + 1).Trim();
+                if (left.EndsWith(right, StringComparison.OrdinalIgnoreCase))
+                    return left;
+            }
+            return s.Trim();
+        }
+
+        private static string FormatShortDeviceName(string full)
+        {
+            if (string.IsNullOrEmpty(full)) return "PC";
+            string s = full.Trim();
+            if (s.Length <= 36) return s;
+            int lastSpace = s.LastIndexOf(' ');
+            if (lastSpace > 14 && lastSpace <= 36)
+                return s.Substring(0, lastSpace).Trim();
+            return s.Substring(0, 36).Trim();
+        }
+
+        public static string FormatShortCpuName(string full)
+        {
+            if (string.IsNullOrEmpty(full)) return "CPU";
+            string s = full.Replace("(R)", "").Replace("(TM)", "").Replace("CPU", "").Trim();
+            string[] prefixes = { "14th Gen ", "13th Gen ", "12th Gen ", "11th Gen ", "10th Gen ", "Intel Core ", "Intel ", "AMD " };
+            for (int i = 0; i < prefixes.Length; i++)
+            {
+                int idx = s.IndexOf(prefixes[i], StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0) s = s.Remove(idx, prefixes[i].Length);
+            }
+            string[] suffixes =
+            {
+                "32-Core Processor", "24-Core Processor", "16-Core Processor",
+                "12-Core Processor", "8-Core Processor", "6-Core Processor", "4-Core Processor",
+                "with Radeon Vega Mobile Gfx", "with Radeon 780M Graphics", "with Radeon 680M Graphics",
+                "with Radeon Graphics", "Processor"
+            };
+            for (int i = 0; i < suffixes.Length; i++)
+            {
+                int idx = s.IndexOf(suffixes[i], StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0) s = s.Remove(idx, suffixes[i].Length);
+            }
+            int at = s.IndexOf('@');
+            if (at > 0) s = s.Substring(0, at);
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+            s = s.Trim();
+            if (s.Length == 0) return "CPU";
+            return s.Length > 18 ? s.Substring(0, 18).Trim() : s;
+        }
+
+        public static string FormatShortGpuName(string full)
+        {
+            if (string.IsNullOrEmpty(full)) return "GPU";
+            string s = full.Replace("(R)", "").Replace("(TM)", "").Trim();
+            string[] strip = { "NVIDIA ", "GeForce ", "AMD ", "Radeon ", "Laptop GPU" };
+            for (int i = 0; i < strip.Length; i++)
+            {
+                int idx = s.IndexOf(strip[i], StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    string candidate = s.Remove(idx, strip[i].Length).Trim();
+                    if (candidate.Length >= 4) s = candidate;
+                }
+            }
+            int gfxIdx = s.IndexOf("Graphics", StringComparison.OrdinalIgnoreCase);
+            if (gfxIdx > 0)
+            {
+                string before = s.Substring(0, gfxIdx).Trim();
+                if (before.Length >= 5 &&
+                    (before.IndexOf("UHD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     before.IndexOf("Iris", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     before.IndexOf("HD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     before.IndexOf("Arc", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    s = before;
+                }
+            }
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+            s = s.Trim();
+            if (s.Length == 0) return "GPU";
+            return s.Length > 16 ? s.Substring(0, 16).Trim() : s;
+        }
+
+        private void DetectCpuName()
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("ProcessorNameString");
+                        if (val != null)
+                        {
+                            string raw = val.ToString().Trim();
+                            raw = raw.Replace("(R)", "").Replace("(TM)", "").Replace("CPU ", "");
+                            int atIdx = raw.IndexOf('@');
+                            if (atIdx > 0) raw = raw.Substring(0, atIdx).Trim();
+                            while (raw.Contains("  ")) raw = raw.Replace("  ", " ");
+                            if (raw.Length > 0) _cpuName = raw;
+                        }
+                        object mhzVal = key.GetValue("~MHz");
+                        if (mhzVal != null)
+                        {
+                            int mhz;
+                            if (int.TryParse(mhzVal.ToString(), out mhz) && mhz > 500 && mhz < 8000)
+                                _cpuBaseMhz = mhz;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Keep default
+            }
+        }
+
+        private void DetectCpuTdpProfile()
+        {
+            string up = (_cpuName ?? "").ToUpperInvariant();
+            // Extract actual CPU model token (e.g. "I5-11400H", "I9-13900K", "7700X", "7840HS", "258V")
+            // so words like "11TH", "12TH", "13TH", "14TH", "WITH", or "8-CORE PROCESSOR" never trigger false matches.
+            string[] tokens = up.Split(new[] { ' ', '\t', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
+            bool tokHx = false, tokHs = false, tokH = false, tokP = false, tokU = false, tokV = false;
+            bool tokK = false, tokX3d = false, tokX = false;
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tk = tokens[i];
+                if (tk.EndsWith("TH") || tk.EndsWith("-CORE") || tk == "CORE" || tk == "GEN" || tk == "WITH")
+                    continue;
+                bool hasDigit = false;
+                for (int c = 0; c < tk.Length; c++)
+                {
+                    if (tk[c] >= '0' && tk[c] <= '9') { hasDigit = true; break; }
+                }
+                if (!hasDigit) continue;
+
+                if (tk.EndsWith("HX")) tokHx = true;
+                else if (tk.EndsWith("HS")) tokHs = true;
+                else if (tk.EndsWith("HK") || tk.EndsWith("H")) tokH = true;
+                else if (tk.EndsWith("P")) tokP = true;
+                else if (tk.EndsWith("U") || tk.EndsWith("G7") || tk.EndsWith("G4") || tk.EndsWith("G1")) tokU = true;
+                else if (tk.EndsWith("V")) tokV = true;
+                else if (tk.EndsWith("X3D")) tokX3d = true;
+                else if (tk.EndsWith("KF") || tk.EndsWith("KS") || tk.EndsWith("K")) tokK = true;
+                else if (tk.EndsWith("X")) tokX = true;
+            }
+
+            if (tokHx)
+            {
+                _cpuTdpWatts = 55f; _cpuIdleWatts = 5.0f;
+            }
+            else if (tokHs || tokH)
+            {
+                _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
+            }
+            else if (tokP)
+            {
+                _cpuTdpWatts = 28f; _cpuIdleWatts = 4.5f;
+            }
+            else if (tokU)
+            {
+                _cpuTdpWatts = 15f; _cpuIdleWatts = 3.5f;
+            }
+            else if (up.Contains("ULTRA") && tokV)
+            {
+                _cpuTdpWatts = 17f; _cpuIdleWatts = 3.2f;
+            }
+            else if (up.Contains("RYZEN 9") || up.Contains("I9-") || up.Contains("ULTRA 9"))
+            {
+                _cpuTdpWatts = 150f; _cpuIdleWatts = 18f;
+            }
+            else if (tokK || tokX3d || tokX)
+            {
+                _cpuTdpWatts = 115f; _cpuIdleWatts = 14f;
+            }
+            else
+            {
+                _cpuTdpWatts = 65f; _cpuIdleWatts = 9f;
+            }
+        }
+
+        private void InitPowerMeterCounter()
+        {
+            try
+            {
+                // Try English "Power Meter" first (works on non-English Windows via PDH), fallback to Turkish
+                string[] categories = { "Power Meter", "Güç Ölçer" };
+                string[] counters = { "Power", "Güç" };
+                for (int i = 0; i < categories.Length; i++)
+                {
+                    if (!PerformanceCounterCategory.Exists(categories[i])) continue;
+                    var cat = new PerformanceCounterCategory(categories[i]);
+                    string[] insts = cat.GetInstanceNames();
+                    if (insts != null && insts.Length > 0)
+                    {
+                        string chosen = insts[0];
+                        for (int j = 0; j < insts.Length; j++)
+                        {
+                            if (insts[j].Equals("_Total", StringComparison.OrdinalIgnoreCase))
+                            {
+                                chosen = insts[j];
+                                break;
+                            }
+                        }
+                        PerformanceCounter pc = null;
+                        try
+                        {
+                            pc = new PerformanceCounter(categories[i], counters[i], chosen, true);
+                            float v = pc.NextValue();
+                            if (v > 0f)
+                            {
+                                _powerMeterCounter = pc;
+                                return;
+                            }
+                            pc.Dispose();
+                        }
+                        catch
+                        {
+                            if (pc != null) { try { pc.Dispose(); } catch { } }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                _powerMeterCounter = null;
+            }
+        }
+
+        private void InitCpuPerfCounter()
+        {
+            PerformanceCounter pc = null;
+            try
+            {
+                // English PDH counter name works on all Windows locales (gives real Turbo Boost %, e.g. 135%)
+                pc = new PerformanceCounter("Processor Information", "% Processor Performance", "_Total", true);
+                pc.NextValue();
+                _cpuPerfCounter = pc;
+            }
+            catch
+            {
+                if (pc != null) { try { pc.Dispose(); } catch { } }
+                _cpuPerfCounter = null;
+            }
+        }
+
+        private bool TryReadHwInfoCpuPower(out float watts)
+        {
+            watts = 0f;
+            // Probe HWiNFO shared memory only if available (read-only, zero lock/driver interference)
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoProbeTicks != 0 && (now - _lastHwInfoProbeTicks) < Stopwatch.Frequency * 3)
+            {
+                // Throttle failed probes to once every 3s
+                return false;
+            }
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig != 0x53695748) // "HWiS"
+                    {
+                        _lastHwInfoProbeTicks = now;
+                        return false;
+                    }
+
+                    uint offReadings = acc.ReadUInt32(32);
+                    uint szReading = acc.ReadUInt32(36);
+                    uint numReadings = acc.ReadUInt32(40);
+                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
+                    {
+                        _lastHwInfoProbeTicks = now;
+                        return false;
+                    }
+
+                    for (uint i = 0; i < numReadings; i++)
+                    {
+                        long baseOff = offReadings + (long)i * szReading;
+                        int type = acc.ReadInt32(baseOff); // 5 = SENSOR_TYPE_POWER
+                        if (type != 5) continue;
+
+                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                        int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                        if (len < 0) len = 128;
+                        string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                        if (label.IndexOf("CPU Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("PPT", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            double val = acc.ReadDouble(baseOff + 284);
+                            if (val > 0.5 && val < 500.0)
+                            {
+                                _lastHwInfoProbeTicks = 0; // Active! Keep reading every tick
+                                watts = (float)val;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // HWiNFO not running or Shared Memory disabled
+            }
+
+            _lastHwInfoProbeTicks = now;
+            return false;
+        }
+
+        private bool TryReadAfterburnerCpuPower(out float watts)
+        {
+            watts = 0f;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastAfterburnerProbeTicks != 0 && (now - _lastAfterburnerProbeTicks) < Stopwatch.Frequency * 3)
+                return false;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig != 0x4D41484D) // "MAHM"
+                    {
+                        _lastAfterburnerProbeTicks = now;
+                        return false;
+                    }
+
+                    uint headerSize = acc.ReadUInt32(8);
+                    uint entryCount = acc.ReadUInt32(12);
+                    uint entrySize = acc.ReadUInt32(16);
+                    if (headerSize < 24 || entrySize < 1304 || entryCount == 0 || entryCount > 2048)
+                    {
+                        _lastAfterburnerProbeTicks = now;
+                        return false;
+                    }
+
+                    for (uint i = 0; i < entryCount; i++)
+                    {
+                        long baseOff = headerSize + (long)i * entrySize;
+                        acc.ReadArray(baseOff, _mahmNameBuf, 0, 260);
+                        int len = Array.IndexOf<byte>(_mahmNameBuf, 0);
+                        if (len < 0) len = 260;
+                        string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
+
+                        if (name.Equals("CPU power", StringComparison.OrdinalIgnoreCase) ||
+                            name.IndexOf("CPU package power", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            // MAHM_SHARED_MEMORY_ENTRY: 5 x char[260] = 1300 bytes, followed by float data @ +1300
+                            float val = acc.ReadSingle(baseOff + 1300);
+                            if (!float.IsNaN(val) && !float.IsInfinity(val) && val > 0.5f && val < 500f)
+                            {
+                                _lastAfterburnerProbeTicks = 0; // Active! Keep reading every tick
+                                watts = val;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // MSI Afterburner not running
+            }
+
+            _lastAfterburnerProbeTicks = now;
+            return false;
+        }
+
+        private static bool TryReadNtPowerMhz(out int mhz)
+        {
+            mhz = 0;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                int count = Math.Max(1, Environment.ProcessorCount);
+                int structSize = Marshal.SizeOf(typeof(PROCESSOR_POWER_INFORMATION));
+                int bufSize = count * structSize;
+                buf = Marshal.AllocHGlobal(bufSize);
+                if (CallNtPowerInformation(11, IntPtr.Zero, 0, buf, (uint)bufSize) != 0)
+                    return false;
+
+                int maxMhz = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr ptr = new IntPtr(buf.ToInt64() + (long)i * structSize);
+                    PROCESSOR_POWER_INFORMATION info = (PROCESSOR_POWER_INFORMATION)Marshal.PtrToStructure(
+                        ptr, typeof(PROCESSOR_POWER_INFORMATION));
+                    if (info.CurrentMhz > 200 && info.CurrentMhz < 8000 && (int)info.CurrentMhz > maxMhz)
+                        maxMhz = (int)info.CurrentMhz;
+                }
+                if (maxMhz > 0)
+                {
+                    mhz = maxMhz;
+                    return true;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+            }
+            return false;
+        }
+
+        private void ReadCpuClockAndPower()
+        {
+            // Always read live Turbo Boost % (% Processor Performance) for exact real-time CPU Clock MHz
+            double perfRatio = 1.0;
+            bool hasPerf = false;
+            if (_cpuPerfCounter != null)
+            {
+                try
+                {
+                    float perfPct = _cpuPerfCounter.NextValue();
+                    if (perfPct > 10f && perfPct < 600f)
+                    {
+                        perfRatio = perfPct / 100.0;
+                        hasPerf = true;
+                    }
+                }
+                catch
+                {
+                    perfRatio = 1.0;
+                }
+            }
+
+            if (hasPerf && _cpuBaseMhz > 0)
+            {
+                int calcMhz = (int)Math.Round(_cpuBaseMhz * perfRatio);
+                if (calcMhz >= 200 && calcMhz <= 9000)
+                {
+                    Snapshot.CpuClockMhz = calcMhz;
+                    Snapshot.CpuClockAvailable = true;
+                }
+            }
+            else
+            {
+                int ntMhz;
+                if (TryReadNtPowerMhz(out ntMhz))
+                {
+                    Snapshot.CpuClockMhz = ntMhz;
+                    Snapshot.CpuClockAvailable = true;
+                    if (_cpuBaseMhz > 0)
+                        perfRatio = (double)ntMhz / _cpuBaseMhz;
+                }
+                else if (_cpuBaseMhz > 0)
+                {
+                    Snapshot.CpuClockMhz = _cpuBaseMhz;
+                    Snapshot.CpuClockAvailable = true;
+                }
+            }
+
+            // 1. Exact hardware RAPL via PawnIO (Intel MSR 0x611 / AMD MSR 0xC001029B)
+            float hwWatts;
+            if (_pawnIo != null && _pawnIo.TryReadPackageWatts(out hwWatts))
+            {
+                Snapshot.CpuPowerWatts = hwWatts;
+                Snapshot.CpuPowerAvailable = true;
+                Snapshot.CpuPowerEstimated = false;
+                return;
+            }
+
+            // 2. Exact hardware RAPL from HWiNFO64 Shared Memory (if enabled in HWiNFO)
+            if (TryReadHwInfoCpuPower(out hwWatts))
+            {
+                Snapshot.CpuPowerWatts = hwWatts;
+                Snapshot.CpuPowerAvailable = true;
+                Snapshot.CpuPowerEstimated = false;
+                return;
+            }
+
+            // 3. Exact hardware RAPL from MSI Afterburner Shared Memory (if Afterburner is open)
+            if (TryReadAfterburnerCpuPower(out hwWatts))
+            {
+                Snapshot.CpuPowerWatts = hwWatts;
+                Snapshot.CpuPowerAvailable = true;
+                Snapshot.CpuPowerEstimated = false;
+                return;
+            }
+
+            // 4. Hardware Windows Power Meter if active (> 0 mW)
+            if (_powerMeterCounter != null)
+            {
+                try
+                {
+                    float mw = _powerMeterCounter.NextValue();
+                    if (mw > 100f && mw < 500000f)
+                    {
+                        Snapshot.CpuPowerWatts = mw / 1000f;
+                        Snapshot.CpuPowerAvailable = true;
+                        Snapshot.CpuPowerEstimated = false;
+                        return;
+                    }
+                }
+                catch
+                {
+                    // Fall through
+                }
+            }
+
+            // 5. Standalone calibrated Turbo % + GPU Dynamic Boost model (zero Ring-0 driver required)
+            double loadNorm = Math.Max(0.0, Math.Min(1.0, _rawCpuLoad / 100.0));
+            double idleW = _cpuIdleWatts * (0.75 + 0.25 * Math.Min(perfRatio, 1.30));
+            double perfScale = Math.Max(0.45, Math.Min(1.45, perfRatio / 1.25));
+
+            double gpuShareFactor = 1.0;
+            if (!_isDesktop && _cpuTdpWatts <= 55f && Snapshot.GpuPowerAvailable && Snapshot.GpuPowerWatts >= 45f)
+            {
+                double t = Math.Min(1.0, (Snapshot.GpuPowerWatts - 45.0) / 40.0);
+                gpuShareFactor = 1.0 - 0.18 * t;
+            }
+
+            double dynamicW = _cpuTdpWatts * loadNorm * perfScale * gpuShareFactor;
+            double maxCap = _cpuTdpWatts * 1.85;
+            float rawWatts = (float)Math.Min(maxCap, idleW + dynamicW);
+
+            if (_smoothedCpuWatts < 0f)
+                _smoothedCpuWatts = rawWatts;
+            else
+                _smoothedCpuWatts = _smoothedCpuWatts * 0.65f + rawWatts * 0.35f;
+
+            Snapshot.CpuPowerWatts = _smoothedCpuWatts;
+            Snapshot.CpuPowerAvailable = true;
+            Snapshot.CpuPowerEstimated = true;
+        }
+
+        private void InitThermalCounter()
+        {
+            if (_thermalCounterTried) return;
+            _thermalCounterTried = true;
+            try
+            {
+                var cat = new PerformanceCounterCategory("Thermal Zone Information");
+                string[] instances = cat.GetInstanceNames();
+                if (instances != null && instances.Length > 0)
+                {
+                    // Probe all thermal zones and pick the hottest realistic zone (avoids stuck 27.8C dummy TZ00)
+                    string chosen = instances[0];
+                    float bestScore = -1f;
+                    for (int i = 0; i < instances.Length; i++)
+                    {
+                        try
+                        {
+                            using (var probe = new PerformanceCounter("Thermal Zone Information", "Temperature", instances[i], true))
+                            {
+                                float k = probe.NextValue();
+                                if (k > 200f && k < 420f)
+                                {
+                                    float c = k - 273.15f;
+                                    // Penalize classic static ACPI dummy values (~27.8C) so real CPU zone wins
+                                    bool looksDummy = Math.Abs(c - 27.85f) < 0.35f;
+                                    string up = instances[i].ToUpperInvariant();
+                                    float bonus = (up.Contains("CPU") || up.Contains("THRM")) ? 8f : 0f;
+                                    float score = (looksDummy ? (c - 30f) : c) + bonus;
+                                    if (c >= 15f && c <= 115f && score > bestScore)
+                                    {
+                                        bestScore = score;
+                                        chosen = instances[i];
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    PerformanceCounter tc = null;
+                    try
+                    {
+                        tc = new PerformanceCounter("Thermal Zone Information", "Temperature", chosen, true);
+                        tc.NextValue();
+                        _thermalCounter = tc;
+                    }
+                    catch
+                    {
+                        if (tc != null) { try { tc.Dispose(); } catch { } }
+                        _thermalCounter = null;
+                    }
+                }
+            }
+            catch
+            {
+                _thermalCounter = null;
+            }
+        }
+
+        private bool ReadCpuTemperature(out float tempC)
+        {
+            tempC = 0f;
+
+            // Priority 1: Direct Intel Package Digital Thermal Sensor via PawnIO MSR 0x1B1
+            if (_pawnIo != null && _pawnIo.TryReadIntelPackageTempC(out tempC))
+                return true;
+
+            // Priority 2: Direct AMD Ryzen Package Temperature via PawnIO SMN 0x00059800
+            if (_pawnIo != null && _pawnIo.TryReadAmdPackageTempC(out tempC))
+                return true;
+
+            // Priority 3: Desktop/AMD HWiNFO SM2 or MSI Afterburner Shared Memory
+            if (TryReadFallbackCpuTemp(out tempC))
+                return true;
+
+            // Priority 4: Windows Thermal Zone PerformanceCounter (works without Admin on many systems)
+            if (_thermalCounter != null)
+            {
+                try
+                {
+                    float kelvin = _thermalCounter.NextValue();
+                    if (kelvin > 200f && kelvin < 420f)
+                    {
+                        float c = kelvin - 273.15f;
+                        if (c >= 2f && c <= 135f)
+                        {
+                            tempC = c;
+                            return true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Fall through
+                }
+            }
+
+            // Admin fallback: MSAcpi_ThermalZoneTemperature (rate-limited to >=1s, 30s backoff on failure)
+            if (_isAdmin)
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (_acpiTempFailUntilTicks != 0 && now < _acpiTempFailUntilTicks)
+                    return false;
+
+                if (_lastAcpiTempTicks != 0 && (now - _lastAcpiTempTicks) < Stopwatch.Frequency)
+                {
+                    if (_lastAcpiTempC > 0f)
+                    {
+                        tempC = _lastAcpiTempC;
+                        return true;
+                    }
+                    return false;
+                }
+
+                _lastAcpiTempTicks = now;
+                try
+                {
+                    using (var searcher = new ManagementObjectSearcher(
+                        @"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                    using (var results = searcher.Get())
+                    {
+                        float maxT = -1f;
+                        foreach (ManagementObject obj in results)
+                        {
+                            using (obj)
+                            {
+                                double raw = Convert.ToDouble(obj["CurrentTemperature"]);
+                                float c = (float)((raw - 2732.0) / 10.0);
+                                if (c > 0f && c < 130f && c > maxT) maxT = c;
+                            }
+                        }
+                        if (maxT > 0f)
+                        {
+                            _lastAcpiTempC = maxT;
+                            tempC = maxT;
+                            return true;
+                        }
+                    }
+                    _acpiTempFailUntilTicks = now + Stopwatch.Frequency * 30;
+                }
+                catch
+                {
+                    _acpiTempFailUntilTicks = now + Stopwatch.Frequency * 30;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryReadFallbackCpuTemp(out float tempC)
+        {
+            tempC = 0f;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoCpuTempProbeTicks != 0 && (now - _lastHwInfoCpuTempProbeTicks) < Stopwatch.Frequency * 3)
+                return false;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.ReadUInt32(0) == 0x53695748)
+                    {
+                        uint offReadings = acc.ReadUInt32(32);
+                        uint szReading = acc.ReadUInt32(36);
+                        uint numReadings = acc.ReadUInt32(40);
+                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        {
+                            float best = -1f;
+                            for (uint i = 0; i < numReadings; i++)
+                            {
+                                long baseOff = offReadings + (long)i * szReading;
+                                if (acc.ReadInt32(baseOff) != 1) continue; // SENSOR_TYPE_TEMP
+                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                if (len < 0) len = 128;
+                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                                if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                                if (label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    label.IndexOf("Tctl/Tdie", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    label.IndexOf("CPU (Tdie)", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    label.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    double val = acc.ReadDouble(baseOff + 284);
+                                    if (val > 5.0 && val < 130.0 && (float)val > best)
+                                        best = (float)val;
+                                }
+                            }
+                            if (best > 0f)
+                            {
+                                _lastHwInfoCpuTempProbeTicks = 0;
+                                tempC = best;
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.ReadUInt32(0) == 0x4D41484D)
+                    {
+                        uint headerSize = acc.ReadUInt32(8);
+                        uint entryCount = acc.ReadUInt32(12);
+                        uint entrySize = acc.ReadUInt32(16);
+                        if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                        {
+                            for (uint i = 0; i < entryCount; i++)
+                            {
+                                long baseOff = headerSize + (long)i * entrySize;
+                                acc.ReadArray(baseOff, _mahmNameBuf, 0, 260);
+                                int len = Array.IndexOf<byte>(_mahmNameBuf, 0);
+                                if (len < 0) len = 260;
+                                string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
+
+                                if (name.Equals("CPU temperature", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    float val = acc.ReadSingle(baseOff + 1300);
+                                    if (!float.IsNaN(val) && !float.IsInfinity(val) && val > 5f && val < 130f)
+                                    {
+                                        _lastHwInfoCpuTempProbeTicks = 0;
+                                        tempC = val;
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            _lastHwInfoCpuTempProbeTicks = now;
+            return false;
+        }
+
+        private float ReadCpuLoadPercent()
+        {
+            FILETIME idle, kernel, user;
+            if (!GetSystemTimes(out idle, out kernel, out user))
+                return Snapshot.CpuLoadPercent;
+
+            ulong idleT = FileTimeToUInt64(idle);
+            ulong kernelT = FileTimeToUInt64(kernel);
+            ulong userT = FileTimeToUInt64(user);
+
+            if (!_hasPrevCpuTimes)
+            {
+                _prevIdle = idleT;
+                _prevKernel = kernelT;
+                _prevUser = userT;
+                _hasPrevCpuTimes = true;
+                return 0f;
+            }
+
+            if (idleT < _prevIdle || kernelT < _prevKernel || userT < _prevUser)
+            {
+                _prevIdle = idleT;
+                _prevKernel = kernelT;
+                _prevUser = userT;
+                return Snapshot.CpuLoadPercent;
+            }
+
+            ulong idleDiff = idleT - _prevIdle;
+            ulong kernelDiff = kernelT - _prevKernel;
+            ulong userDiff = userT - _prevUser;
+
+            _prevIdle = idleT;
+            _prevKernel = kernelT;
+            _prevUser = userT;
+
+            ulong total = kernelDiff + userDiff;
+            if (total == 0) return Snapshot.CpuLoadPercent;
+
+            float busy = (idleDiff >= total) ? 0f : (float)(total - idleDiff) * 100f / (float)total;
+            if (busy < 0f) busy = 0f;
+            if (busy > 100f) busy = 100f;
+            _rawCpuLoad = busy;
+
+            // Light EMA smoothing so 100ms CPU% feels snappy without single-tick spikes
+            if (_smoothedCpuLoad < 0f)
+                _smoothedCpuLoad = busy;
+            else
+                _smoothedCpuLoad = _smoothedCpuLoad * 0.55f + busy * 0.45f;
+
+            return _smoothedCpuLoad;
+        }
+
+        private void ReadRamUsage()
+        {
+            MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
+            mem.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+            if (GlobalMemoryStatusEx(ref mem))
+            {
+                double totalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+                ulong usedBytes = mem.ullTotalPhys > mem.ullAvailPhys ? (mem.ullTotalPhys - mem.ullAvailPhys) : 0UL;
+                double usedGb = usedBytes / (1024.0 * 1024.0 * 1024.0);
+                Snapshot.RamTotalGb = (float)totalGb;
+                Snapshot.RamUsedGb = (float)usedGb;
+                Snapshot.RamPercent = mem.dwMemoryLoad;
+            }
+        }
+
+        private void PollRamTemperature()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_lastRamTempPollTicks != 0 && (now - _lastRamTempPollTicks) < Stopwatch.Frequency)
+                return;
+            _lastRamTempPollTicks = now;
+
+            if (_ramTempReader != null)
+                _ramTempReader.TryAutoAttach();
+
+            float ramTemp;
+            if (_ramTempReader != null && _ramTempReader.TryReadMaxTempC(out ramTemp))
+            {
+                Snapshot.RamTempC = ramTemp;
+                Snapshot.RamTempAvailable = true;
+                return;
+            }
+
+            if (TryReadHwInfoRamTemp(out ramTemp))
+            {
+                Snapshot.RamTempC = ramTemp;
+                Snapshot.RamTempAvailable = true;
+                return;
+            }
+
+            Snapshot.RamTempC = 0f;
+            Snapshot.RamTempAvailable = false;
+        }
+
+        private bool TryReadHwInfoRamTemp(out float tempC)
+        {
+            tempC = 0f;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoRamProbeTicks != 0 && (now - _lastHwInfoRamProbeTicks) < Stopwatch.Frequency * 3)
+                return false;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig != 0x53695748)
+                    {
+                        _lastHwInfoRamProbeTicks = now;
+                        return false;
+                    }
+
+                    uint offReadings = acc.ReadUInt32(32);
+                    uint szReading = acc.ReadUInt32(36);
+                    uint numReadings = acc.ReadUInt32(40);
+                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
+                    {
+                        _lastHwInfoRamProbeTicks = now;
+                        return false;
+                    }
+
+                    float best = -1f;
+                    for (uint i = 0; i < numReadings; i++)
+                    {
+                        long baseOff = offReadings + (long)i * szReading;
+                        int type = acc.ReadInt32(baseOff); // 1 = SENSOR_TYPE_TEMP
+                        if (type != 1) continue;
+
+                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                        int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                        if (len < 0) len = 128;
+                        string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                        if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("VRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("GDDR", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("HBM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Junction", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
+
+                        if (label.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("SPD Hub", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("SPD5118", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("TSOD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("RAM Temp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Memory Temp", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            double val = acc.ReadDouble(baseOff + 284);
+                            if (val >= 5.0 && val <= 115.0 && (float)val > best)
+                                best = (float)val;
+                        }
+                    }
+
+                    if (best > 0f)
+                    {
+                        _lastHwInfoRamProbeTicks = 0;
+                        tempC = best;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // HWiNFO not running or Shared Memory disabled
+            }
+
+            _lastHwInfoRamProbeTicks = now;
+            return false;
+        }
+
+        private void PollPchTemperature()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_lastPchTempPollTicks != 0 && (now - _lastPchTempPollTicks) < Stopwatch.Frequency)
+                return;
+            _lastPchTempPollTicks = now;
+
+            if (_pchTempReader != null)
+                _pchTempReader.TryAutoAttach();
+
+            float pchTemp;
+            if (_pchTempReader != null && _pchTempReader.TryReadTempC(out pchTemp))
+            {
+                Snapshot.PchTempC = pchTemp;
+                Snapshot.PchTempAvailable = true;
+                return;
+            }
+
+            if (_superIoFan != null && _superIoFan.TryReadMotherboardTempC(out pchTemp))
+            {
+                Snapshot.PchTempC = pchTemp;
+                Snapshot.PchTempAvailable = true;
+                return;
+            }
+
+            if (TryReadHwInfoPchTemp(out pchTemp))
+            {
+                Snapshot.PchTempC = pchTemp;
+                Snapshot.PchTempAvailable = true;
+                return;
+            }
+
+            Snapshot.PchTempC = 0f;
+            Snapshot.PchTempAvailable = false;
+        }
+
+        private bool TryReadHwInfoPchTemp(out float tempC)
+        {
+            tempC = 0f;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoPchProbeTicks != 0 && (now - _lastHwInfoPchProbeTicks) < Stopwatch.Frequency * 3)
+                return false;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig != 0x53695748)
+                    {
+                        _lastHwInfoPchProbeTicks = now;
+                        return false;
+                    }
+
+                    uint offReadings = acc.ReadUInt32(32);
+                    uint szReading = acc.ReadUInt32(36);
+                    uint numReadings = acc.ReadUInt32(40);
+                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
+                    {
+                        _lastHwInfoPchProbeTicks = now;
+                        return false;
+                    }
+
+                    float best = -1f;
+                    for (uint i = 0; i < numReadings; i++)
+                    {
+                        long baseOff = offReadings + (long)i * szReading;
+                        int type = acc.ReadInt32(baseOff); // 1 = SENSOR_TYPE_TEMP
+                        if (type != 1) continue;
+
+                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                        int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                        if (len < 0) len = 128;
+                        string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                        if (label.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("VRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Drive", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("SSD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("NVMe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Battery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Adapter", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Ambient", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
+
+                        if (label.IndexOf("PCH", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Chipset", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("Motherboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            label.IndexOf("System", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            double val = acc.ReadDouble(baseOff + 284);
+                            if (val >= 10.0 && val <= 125.0 && (float)val > best)
+                                best = (float)val;
+                        }
+                    }
+
+                    if (best > 0f)
+                    {
+                        _lastHwInfoPchProbeTicks = 0;
+                        tempC = best;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // HWiNFO not running or Shared Memory disabled
+            }
+
+            _lastHwInfoPchProbeTicks = now;
+            return false;
+        }
+
+        private bool TryReadFallbackVramClock(out int clockMhz)
+        {
+            clockMhz = 0;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoVramClkProbeTicks != 0 && (now - _lastHwInfoVramClkProbeTicks) < Stopwatch.Frequency * 3)
+                return false;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig == 0x53695748)
+                    {
+                        uint offReadings = acc.ReadUInt32(32);
+                        uint szReading = acc.ReadUInt32(36);
+                        uint numReadings = acc.ReadUInt32(40);
+                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        {
+                            for (uint i = 0; i < numReadings; i++)
+                            {
+                                long baseOff = offReadings + (long)i * szReading;
+                                int type = acc.ReadInt32(baseOff); // 6 = SENSOR_TYPE_CLOCK
+                                if (type != 6) continue;
+
+                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                if (len < 0) len = 128;
+                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                                if (label.IndexOf("GPU Memory Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    label.IndexOf("VRAM Clock", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    double val = acc.ReadDouble(baseOff + 284);
+                                    if (val > 50.0 && val < 25000.0)
+                                    {
+                                        _lastHwInfoVramClkProbeTicks = 0;
+                                        clockMhz = (int)Math.Round(val);
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    uint sig = acc.ReadUInt32(0);
+                    if (sig == 0x4D41484D)
+                    {
+                        uint headerSize = acc.ReadUInt32(8);
+                        uint entryCount = acc.ReadUInt32(12);
+                        uint entrySize = acc.ReadUInt32(16);
+                        if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                        {
+                            for (uint i = 0; i < entryCount; i++)
+                            {
+                                long baseOff = headerSize + (long)i * entrySize;
+                                acc.ReadArray(baseOff, _mahmNameBuf, 0, 260);
+                                int len = Array.IndexOf<byte>(_mahmNameBuf, 0);
+                                if (len < 0) len = 260;
+                                string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
+
+                                if (name.Equals("Memory clock", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    float val = acc.ReadSingle(baseOff + 1300);
+                                    if (!float.IsNaN(val) && !float.IsInfinity(val) && val > 50f && val < 25000f)
+                                    {
+                                        _lastHwInfoVramClkProbeTicks = 0;
+                                        clockMhz = (int)Math.Round(val);
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            _lastHwInfoVramClkProbeTicks = now;
+            return false;
+        }
+
+        #region NVIDIA NVML (Direct P/Invoke - zero subprocesses, <0.05ms)
+
+        private void InitNvml()
+        {
+            try
+            {
+                int res;
+                try
+                {
+                    res = nvmlInit_v2();
+                }
+                catch (DllNotFoundException)
+                {
+                    string nvsmiPath = System.IO.Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                        @"NVIDIA Corporation\NVSMI\nvml.dll");
+                    if (System.IO.File.Exists(nvsmiPath))
+                        LoadLibrary(nvsmiPath);
+                    else
+                        LoadLibrary(@"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll");
+                    res = nvmlInit_v2();
+                }
+
+                if (res != 0) return;
+
+                _nvmlInitialized = true;
+                for (uint idx = 0; idx < 4; idx++)
+                {
+                    IntPtr dev;
+                    if (nvmlDeviceGetHandleByIndex_v2(idx, out dev) == 0 && dev != IntPtr.Zero)
+                    {
+                        _nvmlDevice = dev;
+                        byte[] nameBuf = new byte[96];
+                        if (nvmlDeviceGetName(_nvmlDevice, nameBuf, (uint)nameBuf.Length) == 0)
+                        {
+                            int len = Array.IndexOf<byte>(nameBuf, 0);
+                            if (len < 0) len = nameBuf.Length;
+                            string n = System.Text.Encoding.ASCII.GetString(nameBuf, 0, len).Trim();
+                            if (n.Length > 0) _gpuName = n.Replace("NVIDIA ", "");
+                        }
+                        break;
+                    }
+                }
+
+                if (_nvmlDevice == IntPtr.Zero)
+                {
+                    try { nvmlShutdown(); } catch { }
+                    _nvmlInitialized = false;
+                }
+                else
+                {
+                    _nvmlWasActive = true;
+                    _nvmlFailStreak = 0;
+                    _nvmlUtilFailStreak = 0;
+                    _nvmlPowerFailStreak = 0;
+                    _nvmlClockFailStreak = 0;
+                    _nvmlMemClockFailStreak = 0;
+                    _nvmlMemInfoFailStreak = 0;
+                    _nvmlFanUnsupported = false;
+                    _nvmlFanFailStreak = 0;
+                }
+            }
+            catch
+            {
+                _nvmlInitialized = false;
+                _nvmlDevice = IntPtr.Zero;
+            }
+        }
+
+        private void PollNvml()
+        {
+            if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
+            {
+                Snapshot.GpuLoadAvailable = false;
+                Snapshot.GpuClockAvailable = false;
+                Snapshot.GpuPowerAvailable = false;
+                Snapshot.VramAvailable = false;
+                Snapshot.VramClockAvailable = false;
+                _nvmlFanPercent = -1;
+
+                if (_nvmlWasActive)
+                {
+                    Snapshot.Gpu.SetUnavailable("GPU yeniden bağlanıyor");
+                    long now = Stopwatch.GetTimestamp();
+                    if (_lastNvmlReinitTicks == 0 || (now - _lastNvmlReinitTicks) >= Stopwatch.Frequency * 5)
+                    {
+                        _lastNvmlReinitTicks = now;
+                        try { nvmlShutdown(); } catch { }
+                        _nvmlInitialized = false;
+                        _nvmlDevice = IntPtr.Zero;
+                        InitNvml();
+                    }
+                    return;
+                }
+
+                if (_gpuFallbackActive)
+                {
+                    PollGenericGpuFallback();
+                }
+                else
+                {
+                    Snapshot.Gpu.SetUnavailable("GPU algılanmadı");
+                }
+                return;
+            }
+
+            try
+            {
+                // Non-waking Optimus RTD3/D3Cold check FIRST (0ms, never wakes a sleeping laptop dGPU):
+                // When an NVIDIA laptop dGPU is powered off in D3Cold, GetTemperature returns 0C
+                // and GetPowerState returns NVML_ERROR_UNKNOWN (999) in 0ms. Calling GetClockInfo or
+                // GetPowerUsage while asleep forcibly wakes the dGPU and stalls the loop for ~500ms!
+                uint temp = 0;
+                int rt = nvmlDeviceGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out temp);
+                bool tempValid = (rt == 0 && temp >= 5u && temp <= 130u);
+
+                uint pstate = 0;
+                int rps = 0;
+                if (tempValid)
+                {
+                    try { rps = nvmlDeviceGetPowerState(_nvmlDevice, out pstate); }
+                    catch (EntryPointNotFoundException) { rps = 3; }
+                }
+
+                bool fatalLost = (rt == 15 /* GPU_IS_LOST */ || rt == 1 /* UNINITIALIZED */ ||
+                                  rps == 15 || rps == 1);
+                bool gpuAsleep = !tempValid || (rps != 0 && rps != 3 /* NOT_SUPPORTED */);
+
+                if (gpuAsleep)
+                {
+                    _nvmlGpuSleeping = true;
+                    _nvmlFailStreak++;
+                    if (_nvmlFailStreak >= 2)
+                    {
+                        Snapshot.GpuLoadPercent = 0f;
+                        Snapshot.GpuLoadAvailable = false;
+                        Snapshot.GpuClockMhz = 0;
+                        Snapshot.GpuClockAvailable = false;
+                        Snapshot.GpuPowerWatts = 0f;
+                        Snapshot.GpuPowerAvailable = false;
+                        Snapshot.VramAvailable = false;
+                        Snapshot.VramClockAvailable = false;
+                        _gpuPowerHistCount = 0;
+                        _gpuPowerHistIdx = 0;
+                        _smoothedGpuWatts = -1f;
+                        _nvmlFanPercent = -1;
+                        Snapshot.Gpu.SetUnavailable(fatalLost ? "GPU yeniden bağlanıyor" : "Uyku modunda");
+                    }
+
+                    // Auto-recover cleanly if NVIDIA driver reset (TDR) invalidated the NVML handle
+                    if (fatalLost)
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (_lastNvmlReinitTicks == 0 || (now - _lastNvmlReinitTicks) >= Stopwatch.Frequency * 5)
+                        {
+                            _lastNvmlReinitTicks = now;
+                            try { nvmlShutdown(); } catch { }
+                            _nvmlInitialized = false;
+                            _nvmlDevice = IntPtr.Zero;
+                            InitNvml();
+                        }
+                    }
+                    return;
+                }
+
+                _nvmlGpuSleeping = false;
+                _nvmlFailStreak = 0;
+
+                string sub = "";
+                NvmlUtilization util;
+                if (nvmlDeviceGetUtilizationRates(_nvmlDevice, out util) == 0 && util.gpu <= 100u)
+                {
+                    _nvmlUtilFailStreak = 0;
+                    Snapshot.GpuLoadPercent = util.gpu;
+                    Snapshot.GpuLoadAvailable = true;
+                }
+                else
+                {
+                    _nvmlUtilFailStreak++;
+                    if (_nvmlUtilFailStreak >= 2)
+                    {
+                        Snapshot.GpuLoadPercent = 0f;
+                        Snapshot.GpuLoadAvailable = false;
+                    }
+                }
+                if (Snapshot.GpuLoadAvailable)
+                {
+                    sub = string.Format("Yük: %{0:0}", Snapshot.GpuLoadPercent);
+                }
+
+                uint clockMhz;
+                if (nvmlDeviceGetClockInfo(_nvmlDevice, 0 /* NVML_CLOCK_GRAPHICS */, out clockMhz) == 0 && clockMhz > 0 && clockMhz <= 6000u)
+                {
+                    _nvmlClockFailStreak = 0;
+                    Snapshot.GpuClockMhz = (int)clockMhz;
+                    Snapshot.GpuClockAvailable = true;
+                }
+                else
+                {
+                    _nvmlClockFailStreak++;
+                    if (_nvmlClockFailStreak >= 2)
+                    {
+                        Snapshot.GpuClockMhz = 0;
+                        Snapshot.GpuClockAvailable = false;
+                    }
+                }
+
+                uint memClockMhz;
+                if (nvmlDeviceGetClockInfo(_nvmlDevice, 2 /* NVML_CLOCK_MEM */, out memClockMhz) == 0 && memClockMhz > 0 && memClockMhz <= 30000u)
+                {
+                    _nvmlMemClockFailStreak = 0;
+                    Snapshot.VramClockMhz = (int)memClockMhz;
+                    Snapshot.VramClockAvailable = true;
+                }
+                else
+                {
+                    _nvmlMemClockFailStreak++;
+                    if (_nvmlMemClockFailStreak >= 2)
+                    {
+                        Snapshot.VramClockMhz = 0;
+                        Snapshot.VramClockAvailable = false;
+                    }
+                }
+
+                uint powerMw;
+                if (nvmlDeviceGetPowerUsage(_nvmlDevice, out powerMw) == 0 && powerMw > 0u && powerMw < 1500000u)
+                {
+                    _nvmlPowerFailStreak = 0;
+                    float rawWatts = powerMw / 1000f;
+                    float watts = StabilizeGpuPowerWatts(rawWatts, Snapshot.GpuLoadPercent, Snapshot.GpuLoadAvailable);
+                    Snapshot.GpuPowerWatts = watts;
+                    Snapshot.GpuPowerAvailable = true;
+                    sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
+                }
+                else
+                {
+                    _nvmlPowerFailStreak++;
+                    if (_nvmlPowerFailStreak >= 2)
+                    {
+                        Snapshot.GpuPowerWatts = 0f;
+                        Snapshot.GpuPowerAvailable = false;
+                        _gpuPowerHistCount = 0;
+                        _gpuPowerHistIdx = 0;
+                        _smoothedGpuWatts = -1f;
+                    }
+                }
+
+                if (!_nvmlFanUnsupported)
+                {
+                    uint nvFanPct = 0;
+                    bool gotNvmlFan = false;
+                    if (!_nvmlFanV2Unsupported)
+                    {
+                        try
+                        {
+                            if (nvmlDeviceGetFanSpeed_v2(_nvmlDevice, 0, out nvFanPct) == 0 && nvFanPct <= 100)
+                                gotNvmlFan = true;
+                        }
+                        catch (EntryPointNotFoundException)
+                        {
+                            _nvmlFanV2Unsupported = true;
+                        }
+                        catch { }
+                    }
+                    if (!gotNvmlFan)
+                    {
+                        try
+                        {
+                            if (nvmlDeviceGetFanSpeed(_nvmlDevice, out nvFanPct) == 0 && nvFanPct <= 100)
+                                gotNvmlFan = true;
+                        }
+                        catch { }
+                    }
+                    if (gotNvmlFan)
+                    {
+                        _nvmlFanFailStreak = 0;
+                        _nvmlFanPercent = (int)nvFanPct;
+                    }
+                    else
+                    {
+                        _nvmlFanPercent = -1;
+                        _nvmlFanFailStreak++;
+                        if (_nvmlFanFailStreak >= 3)
+                            _nvmlFanUnsupported = true;
+                    }
+                }
+
+                NvmlMemory mem;
+                if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) == 0 && mem.total > 0)
+                {
+                    _nvmlMemInfoFailStreak = 0;
+                    double usedGb = mem.used / (1024.0 * 1024.0 * 1024.0);
+                    double totalGb = mem.total / (1024.0 * 1024.0 * 1024.0);
+                    Snapshot.VramUsedGb = (float)usedGb;
+                    Snapshot.VramTotalGb = (float)totalGb;
+                    Snapshot.VramPercent = (float)(mem.used * 100.0 / mem.total);
+                    Snapshot.VramAvailable = true;
+                    sub += (sub.Length > 0 ? "  •  " : "") +
+                           string.Format("VRAM: {0:0.0} / {1:0.0} GB", usedGb, totalGb);
+                }
+                else
+                {
+                    _nvmlMemInfoFailStreak++;
+                    if (_nvmlMemInfoFailStreak >= 2)
+                    {
+                        Snapshot.VramAvailable = false;
+                    }
+                }
+
+                Snapshot.Gpu.UpdateTemp((float)temp, sub);
+            }
+            catch
+            {
+                Snapshot.Gpu.SetUnavailable("GPU sensör okuma hatası");
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NvmlUtilization
+        {
+            public uint gpu;
+            public uint memory;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NvmlMemory
+        {
+            public ulong total;
+            public ulong free;
+            public ulong used;
+        }
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlInit_v2();
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlShutdown();
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetName(IntPtr device, byte[] name, uint length);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetPowerState(IntPtr device, out uint pstate);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out NvmlUtilization utilization);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMhz);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMilliwatts);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetFanSpeed(IntPtr device, out uint speedPercent);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetFanSpeed_v2(IntPtr device, uint fan, out uint speedPercent);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr LoadLibrary(string lpFileName);
+
+        #endregion
+
+        #region AMD / Intel Native GPU Fallback (Zero extra drivers)
+
+        private void InitGenericGpuFallback()
+        {
+            try
+            {
+                // Detect primary discrete/integrated GPU name & VRAM from WMI (one-time at startup)
+                using (var searcher = new ManagementObjectSearcher("SELECT Name, AdapterRAM FROM Win32_VideoController"))
+                using (var results = searcher.Get())
+                {
+                    string bestName = null;
+                    ulong bestRam = 0;
+                    bool bestIsDiscrete = false;
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            string name = (obj["Name"] ?? "").ToString().Trim();
+                            if (name.Length == 0 || name.IndexOf("Basic Display", StringComparison.OrdinalIgnoreCase) >= 0)
+                                continue;
+
+                            ulong ram = 0;
+                            try { ram = Convert.ToUInt64(obj["AdapterRAM"]); } catch { }
+                            ulong regVramBytes = TryReadRegistryVramBytes(name);
+                            ulong effRam = regVramBytes > ram ? regVramBytes : ram;
+                            float ramGb = (float)(effRam / (1024.0 * 1024.0 * 1024.0));
+
+                            bool integrated = IsLikelyIntegratedGpu(name, ramGb);
+                            bool isDiscrete = !integrated &&
+                                              (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               name.IndexOf("Arc", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               name.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               name.IndexOf("GTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                               name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                            if (bestName == null ||
+                                (isDiscrete && !bestIsDiscrete) ||
+                                (isDiscrete == bestIsDiscrete && effRam > bestRam))
+                            {
+                                bestName = name;
+                                bestRam = effRam;
+                                bestIsDiscrete = isDiscrete;
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(bestName))
+                    {
+                        _gpuName = bestName.Replace("(R)", "").Replace("(TM)", "").Trim();
+                        if (bestRam > 0)
+                            _gpuFallbackTotalVramGb = (float)(bestRam / (1024.0 * 1024.0 * 1024.0));
+                        _isIntegratedGpu = IsLikelyIntegratedGpu(bestName, _gpuFallbackTotalVramGb);
+                        _gpuFallbackActive = true;
+                    }
+                }
+
+                // Finalize AMD ADL / Intel IGCL discrete/integrated identity BEFORE selecting Dedicated vs Shared VRAM counter
+                if (_amdAdl != null && _amdAdl.IsActive)
+                {
+                    _gpuFallbackActive = true;
+                }
+                if (_intelIgcl != null && _intelIgcl.IsActive)
+                {
+                    if (!string.IsNullOrEmpty(_intelIgcl.DeviceName) &&
+                        (_gpuName == "GPU" || (_intelIgcl.IsDiscrete && _isIntegratedGpu)))
+                    {
+                        _gpuName = _intelIgcl.DeviceName.Replace("(R)", "").Replace("(TM)", "").Trim();
+                        _isIntegratedGpu = !_intelIgcl.IsDiscrete;
+                    }
+                    _gpuFallbackActive = true;
+                }
+
+                // Windows 10/11 native GPU Adapter Memory counter (Dedicated for dGPU, Shared for iGPU)
+                if (PerformanceCounterCategory.Exists("GPU Adapter Memory"))
+                {
+                    var cat = new PerformanceCounterCategory("GPU Adapter Memory");
+                    string[] insts = cat.GetInstanceNames();
+                    if (insts != null && insts.Length > 0)
+                    {
+                        string primaryCounter = _isIntegratedGpu ? "Shared Usage" : "Dedicated Usage";
+                        string secondaryCounter = _isIntegratedGpu ? "Dedicated Usage" : "Shared Usage";
+                        string counterToUse = cat.CounterExists(primaryCounter) ? primaryCounter : secondaryCounter;
+
+                        string chosen = insts[0];
+                        float maxUsed = -1f;
+                        for (int i = 0; i < insts.Length; i++)
+                        {
+                            try
+                            {
+                                using (var probe = new PerformanceCounter("GPU Adapter Memory", counterToUse, insts[i], true))
+                                {
+                                    float v = probe.NextValue();
+                                    if (v > maxUsed) { maxUsed = v; chosen = insts[i]; }
+                                }
+                            }
+                            catch { }
+                        }
+                        _gpuVramUsedCounter = new PerformanceCounter("GPU Adapter Memory", counterToUse, chosen, true);
+                        _gpuVramUsedCounter.NextValue();
+                    }
+                }
+
+                RefreshGenericGpu3dCounters();
+                _lastGpuCounterRefreshTicks = Stopwatch.GetTimestamp();
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        private static bool IsLikelyIntegratedGpu(string name, float dedicatedVramGb)
+        {
+            if (string.IsNullOrEmpty(name)) return dedicatedVramGb < 0.6f;
+            if (name.IndexOf("UHD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Iris", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("HD Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Radeon Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Vega", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("680M", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("780M", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("890M", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            return dedicatedVramGb > 0f && dedicatedVramGb < 0.6f;
+        }
+
+        private static ulong TryReadRegistryVramBytes(string adapterName)
+        {
+            ulong best = 0;
+            try
+            {
+                const string videoClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+                using (var root = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+                using (var cls = root.OpenSubKey(videoClass))
+                {
+                    if (cls == null) return 0;
+                    string[] subNames = cls.GetSubKeyNames();
+                    for (int i = 0; i < subNames.Length; i++)
+                    {
+                        if (!subNames[i].StartsWith("00")) continue;
+                        try
+                        {
+                            using (var sub = cls.OpenSubKey(subNames[i]))
+                            {
+                                if (sub == null) continue;
+                                string desc = (sub.GetValue("DriverDesc") ?? "").ToString();
+                                if (!string.IsNullOrEmpty(adapterName) && !string.IsNullOrEmpty(desc) &&
+                                    desc.IndexOf("Microsoft Basic", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                    (desc.IndexOf(adapterName, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     adapterName.IndexOf(desc, StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    object qw = sub.GetValue("HardwareInformation.qwMemorySize");
+                                    ulong parsed = ParseRegistryQword(qw);
+                                    if (parsed > best) best = parsed;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            return best;
+        }
+
+        private static ulong ParseRegistryQword(object val)
+        {
+            if (val == null) return 0;
+            if (val is long) return unchecked((ulong)(long)val);
+            if (val is ulong) return (ulong)val;
+            if (val is int) return unchecked((uint)(int)val);
+            byte[] bytes = val as byte[];
+            if (bytes != null)
+            {
+                if (bytes.Length >= 8) return BitConverter.ToUInt64(bytes, 0);
+                if (bytes.Length >= 4) return BitConverter.ToUInt32(bytes, 0);
+            }
+            return 0;
+        }
+
+        private void RefreshGenericGpu3dCounters()
+        {
+            for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
+            {
+                try { _gpu3dLoadCounters[i].Dispose(); } catch { }
+            }
+            _gpu3dLoadCounters.Clear();
+
+            try
+            {
+                if (!PerformanceCounterCategory.Exists("GPU Engine")) return;
+                var cat = new PerformanceCounterCategory("GPU Engine");
+                string[] insts = cat.GetInstanceNames();
+                if (insts == null) return;
+
+                for (int i = 0; i < insts.Length && _gpu3dLoadCounters.Count < 48; i++)
+                {
+                    if (insts[i].IndexOf("engtype_3D", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        PerformanceCounter pc = null;
+                        try
+                        {
+                            pc = new PerformanceCounter("GPU Engine", "Utilization Percentage", insts[i], true);
+                            pc.NextValue();
+                            _gpu3dLoadCounters.Add(pc);
+                        }
+                        catch
+                        {
+                            if (pc != null) { try { pc.Dispose(); } catch { } }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore
+            }
+        }
+
+        private void PollGenericGpuFallback()
+        {
+            bool adlTemp = false, adlLoad = false, adlGClk = false, adlVClk = false, adlPower = false;
+            bool adlFanRpmOk = false, adlFanPctOk = false;
+            float adlTempC = 0f, adlLoadPct = 0f, adlPowerW = 0f;
+            int adlGClkMhz = 0, adlVClkMhz = 0, adlFanRpmVal = 0, adlFanPctVal = 0;
+
+            if (_amdAdl != null && _amdAdl.IsActive)
+            {
+                _amdAdl.TryReadTelemetry(
+                    out adlTemp, out adlTempC,
+                    out adlLoad, out adlLoadPct,
+                    out adlGClk, out adlGClkMhz,
+                    out adlVClk, out adlVClkMhz,
+                    out adlPower, out adlPowerW,
+                    out adlFanRpmOk, out adlFanRpmVal,
+                    out adlFanPctOk, out adlFanPctVal);
+            }
+            _adlFanRpm = adlFanRpmOk ? adlFanRpmVal : -1;
+            _adlFanPercent = adlFanPctOk ? adlFanPctVal : -1;
+            _igclFanRpm = -1;
+
+            if (_intelIgcl != null && _intelIgcl.IsActive)
+            {
+                bool igTemp, igLoad, igGClk, igVClk, igPower, igFan;
+                float igTempC, igLoadPct, igPowerW;
+                int igGClkMhz, igVClkMhz, igFanRpm;
+                if (_intelIgcl.TryReadTelemetry(
+                    out igTemp, out igTempC,
+                    out igLoad, out igLoadPct,
+                    out igGClk, out igGClkMhz,
+                    out igVClk, out igVClkMhz,
+                    out igPower, out igPowerW,
+                    out igFan, out igFanRpm))
+                {
+                    if (!adlTemp && igTemp) { adlTemp = true; adlTempC = igTempC; }
+                    if (!adlLoad && igLoad) { adlLoad = true; adlLoadPct = igLoadPct; }
+                    if (!adlGClk && igGClk) { adlGClk = true; adlGClkMhz = igGClkMhz; }
+                    if (!adlVClk && igVClk) { adlVClk = true; adlVClkMhz = igVClkMhz; }
+                    if (!adlPower && igPower) { adlPower = true; adlPowerW = igPowerW; }
+                    if (igFan) _igclFanRpm = igFanRpm;
+                }
+            }
+
+            if (adlLoad)
+            {
+                Snapshot.GpuLoadPercent = adlLoadPct;
+                Snapshot.GpuLoadAvailable = true;
+            }
+            else
+            {
+                long now = Stopwatch.GetTimestamp();
+                bool refreshedNow = false;
+                if (_lastGpuCounterRefreshTicks == 0 || (now - _lastGpuCounterRefreshTicks) >= Stopwatch.Frequency * 15)
+                {
+                    _lastGpuCounterRefreshTicks = now;
+                    RefreshGenericGpu3dCounters();
+                _lastGpuCounterRefreshTicks = Stopwatch.GetTimestamp();
+                    refreshedNow = true;
+                }
+
+                // Skip the immediate 2nd NextValue() on the refresh tick so newly primed counters don't dip GPU load to 0%
+                if (!refreshedNow)
+                {
+                    float totalLoad = 0f;
+                    for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
+                    {
+                        try { totalLoad += _gpu3dLoadCounters[i].NextValue(); } catch { }
+                    }
+                    if (totalLoad > 100f) totalLoad = 100f;
+                    Snapshot.GpuLoadPercent = totalLoad;
+                    Snapshot.GpuLoadAvailable = _gpu3dLoadCounters.Count > 0;
+                }
+            }
+
+            if (_gpuVramUsedCounter != null)
+            {
+                try
+                {
+                    float usedBytes = _gpuVramUsedCounter.NextValue();
+                    if (usedBytes >= 0f)
+                    {
+                        float usedGb = (float)(usedBytes / (1024.0 * 1024.0 * 1024.0));
+                        float totalGb = (_isIntegratedGpu && _gpuFallbackTotalVramGb < 0.6f)
+                            ? (Snapshot.RamTotalGb > 1f ? Math.Max(usedGb, Snapshot.RamTotalGb * 0.5f) : 4f)
+                            : (_gpuFallbackTotalVramGb > usedGb ? _gpuFallbackTotalVramGb : Math.Max(4f, usedGb));
+                        Snapshot.VramUsedGb = usedGb;
+                        Snapshot.VramTotalGb = totalGb;
+                        Snapshot.VramPercent = totalGb > 0f ? Math.Min(100f, usedGb * 100f / totalGb) : 0f;
+                        Snapshot.VramAvailable = true;
+                    }
+                }
+                catch { }
+            }
+
+            // Fill remaining AMD/Intel metrics via ADL2 or HWiNFO/Afterburner shared memory
+            float fbTemp = 0f, fbPower = 0f;
+            int fbGClk = 0, fbVClk = 0;
+            bool hasFbTemp = false, hasFbGClk = false, hasFbVClk = false, hasFbPower = false;
+            if (!adlTemp || !adlGClk || !adlVClk || !adlPower)
+            {
+                TryReadHwInfoOrAfterburnerGpu(out hasFbTemp, out fbTemp, out hasFbGClk, out fbGClk, out hasFbVClk, out fbVClk, out hasFbPower, out fbPower);
+            }
+
+            if (adlGClk) { Snapshot.GpuClockMhz = adlGClkMhz; Snapshot.GpuClockAvailable = true; }
+            else if (hasFbGClk) { Snapshot.GpuClockMhz = fbGClk; Snapshot.GpuClockAvailable = true; }
+            else { Snapshot.GpuClockAvailable = false; }
+
+            if (adlVClk) { Snapshot.VramClockMhz = adlVClkMhz; Snapshot.VramClockAvailable = true; }
+            else if (hasFbVClk) { Snapshot.VramClockMhz = fbVClk; Snapshot.VramClockAvailable = true; }
+            else
+            {
+                int fbMemClk;
+                if (TryReadFallbackVramClock(out fbMemClk)) { Snapshot.VramClockMhz = fbMemClk; Snapshot.VramClockAvailable = true; }
+                else Snapshot.VramClockAvailable = false;
+            }
+
+            if (adlPower) { Snapshot.GpuPowerWatts = StabilizeGpuPowerWatts(adlPowerW, Snapshot.GpuLoadPercent, Snapshot.GpuLoadAvailable); Snapshot.GpuPowerAvailable = true; }
+            else if (hasFbPower) { Snapshot.GpuPowerWatts = StabilizeGpuPowerWatts(fbPower, Snapshot.GpuLoadPercent, Snapshot.GpuLoadAvailable); Snapshot.GpuPowerAvailable = true; }
+            else
+            {
+                Snapshot.GpuPowerAvailable = false;
+                Snapshot.GpuPowerWatts = 0f;
+                _gpuPowerHistCount = 0;
+                _gpuPowerHistIdx = 0;
+                _smoothedGpuWatts = -1f;
+            }
+
+            float finalTemp = adlTemp ? adlTempC : (hasFbTemp ? fbTemp : -1f);
+            if (finalTemp > 0f)
+            {
+                string sub = Snapshot.GpuLoadAvailable ? string.Format("Yük: %{0:0}", Snapshot.GpuLoadPercent) : "";
+                if (Snapshot.GpuPowerAvailable)
+                    sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", Snapshot.GpuPowerWatts);
+                if (Snapshot.VramAvailable)
+                    sub += (sub.Length > 0 ? "  •  " : "") + string.Format("VRAM: {0:0.0} / {1:0.0} GB", Snapshot.VramUsedGb, Snapshot.VramTotalGb);
+                Snapshot.Gpu.UpdateTemp(finalTemp, sub);
+            }
+            else
+            {
+                Snapshot.Gpu.SetUnavailable(_isIntegratedGpu ? "Dahili GPU" : "GPU sensör desteği yok");
+            }
+        }
+
+        private float StabilizeGpuPowerWatts(float rawWatts, float gpuLoadPct, bool hasLoad)
+        {
+            if (rawWatts <= 0f || float.IsNaN(rawWatts) || float.IsInfinity(rawWatts))
+                return _smoothedGpuWatts > 0f ? _smoothedGpuWatts : 0f;
+
+            // Active load (>= 1%), elevated power (>= 14W), or any real step (>= 2W):
+            // track instantaneously so GPU Watt NEVER lags or gets stuck!
+            bool isTrueIdleFloor = hasLoad && gpuLoadPct < 1f && rawWatts < 14f &&
+                                   (_smoothedGpuWatts < 0f || Math.Abs(rawWatts - _smoothedGpuWatts) < 2.0f);
+            if (!isTrueIdleFloor)
+            {
+                _gpuPowerHistCount = 0;
+                _gpuPowerHistIdx = 0;
+                if (_smoothedGpuWatts < 0f || Math.Abs(rawWatts - _smoothedGpuWatts) >= 4.0f)
+                    _smoothedGpuWatts = rawWatts;
+                else
+                    _smoothedGpuWatts = _smoothedGpuWatts * 0.20f + rawWatts * 0.80f;
+                return _smoothedGpuWatts;
+            }
+
+            // True P8 idle floor (0% load, < 14W, tiny < 2W fluctuation):
+            // 3-sample median + tight 0.35W deadband eliminates 1-watt +/- idle bounce without ever locking!
+            _gpuPowerHist[_gpuPowerHistIdx] = rawWatts;
+            _gpuPowerHistIdx = (_gpuPowerHistIdx + 1) % _gpuPowerHist.Length;
+            if (_gpuPowerHistCount < _gpuPowerHist.Length)
+                _gpuPowerHistCount++;
+
+            float target;
+            if (_gpuPowerHistCount < 3)
+            {
+                target = rawWatts;
+            }
+            else
+            {
+                float a = _gpuPowerHist[0], b = _gpuPowerHist[1], c = _gpuPowerHist[2];
+                // Branchless 3-element median
+                if (a > b) { float t = a; a = b; b = t; }
+                if (b > c) { float t = b; b = c; c = t; }
+                if (a > b) { float t = a; a = b; b = t; }
+                target = b;
+            }
+
+            if (_smoothedGpuWatts < 0f)
+            {
+                _smoothedGpuWatts = target;
+            }
+            else
+            {
+                float diff = target - _smoothedGpuWatts;
+                if (Math.Abs(diff) < 0.35f)
+                    return _smoothedGpuWatts;
+                _smoothedGpuWatts += diff * 0.65f;
+            }
+
+            return _smoothedGpuWatts;
+        }
+
+        private void TryReadHwInfoOrAfterburnerGpu(
+            out bool hasTemp, out float tempC,
+            out bool hasClk, out int clkMhz,
+            out bool hasMemClk, out int memClkMhz,
+            out bool hasPower, out float powerW)
+        {
+            hasTemp = false; tempC = 0f;
+            hasClk = false; clkMhz = 0;
+            hasMemClk = false; memClkMhz = 0;
+            hasPower = false; powerW = 0f;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoGpuProbeTicks != 0 && (now - _lastHwInfoGpuProbeTicks) < Stopwatch.Frequency * 3)
+                return;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.ReadUInt32(0) == 0x53695748)
+                    {
+                        uint offReadings = acc.ReadUInt32(32);
+                        uint szReading = acc.ReadUInt32(36);
+                        uint numReadings = acc.ReadUInt32(40);
+                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        {
+                            for (uint i = 0; i < numReadings; i++)
+                            {
+                                long baseOff = offReadings + (long)i * szReading;
+                                int type = acc.ReadInt32(baseOff);
+                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                if (len < 0) len = 128;
+                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+                                double val = acc.ReadDouble(baseOff + 284);
+
+                                if (type == 1 && !hasTemp &&
+                                    (label.IndexOf("GPU Temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     label.IndexOf("GPU Core", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                    val > 5.0 && val < 130.0)
+                                {
+                                    hasTemp = true; tempC = (float)val;
+                                }
+                                else if (type == 6 && !hasClk &&
+                                    (label.IndexOf("GPU Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     label.IndexOf("GPU Core Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                    val > 50.0 && val < 6000.0)
+                                {
+                                    hasClk = true; clkMhz = (int)Math.Round(val);
+                                }
+                                else if (type == 6 && !hasMemClk &&
+                                    (label.IndexOf("GPU Memory Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     label.IndexOf("VRAM Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                    val > 50.0 && val < 25000.0)
+                                {
+                                    hasMemClk = true; memClkMhz = (int)Math.Round(val);
+                                }
+                                else if (type == 5 && !hasPower &&
+                                    (label.IndexOf("GPU Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     label.IndexOf("GPU ASIC Power", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                                    val > 0.5 && val < 1000.0)
+                                {
+                                    hasPower = true; powerW = (float)val;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (hasTemp || hasClk || hasMemClk || hasPower)
+            {
+                _lastHwInfoGpuProbeTicks = 0;
+                return;
+            }
+            _lastHwInfoGpuProbeTicks = now;
+        }
+
+        private void PollFanSpeeds()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_lastFanPollTicks != 0 && (now - _lastFanPollTicks) < Stopwatch.Frequency)
+                return;
+            _lastFanPollTicks = now;
+
+            int cpuRpm = -1;
+            int gpuRpm = -1;
+            int gpuPct = -1;
+
+            // Priority 1: Direct ASUS ATKACPI DSTS fan RPM (ASUS laptops, zero WMI/admin overhead)
+            if (_asusFanReader != null && _asusFanReader.IsAvailable)
+            {
+                bool hasAcpiCpu, hasAcpiGpu;
+                int acpiCpuRpm, acpiGpuRpm;
+                if (_asusFanReader.TryReadFans(out hasAcpiCpu, out acpiCpuRpm, out hasAcpiGpu, out acpiGpuRpm))
+                {
+                    if (hasAcpiCpu && acpiCpuRpm >= 0) cpuRpm = acpiCpuRpm;
+                    if (hasAcpiGpu && acpiGpuRpm >= 0) gpuRpm = acpiGpuRpm;
+                }
+            }
+
+            // Priority 2 (Laptop OEM EC first so TongFang/GameGaraj/MSI/Clevo/Dell EC takes precedence over any VBIOS offset)
+            if (!_isDesktop)
+            {
+                if ((cpuRpm < 0 || gpuRpm < 0) && _universalFan != null)
+                {
+                    bool uniHasCpu, uniHasGpu;
+                    int uniCpuRpm, uniGpuRpm;
+                    if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
+                    {
+                        if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) cpuRpm = uniCpuRpm;
+                        if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) gpuRpm = uniGpuRpm;
+                    }
+                }
+
+                if ((cpuRpm < 0 || gpuRpm < 0) && _laptopEcFan != null && _laptopEcFan.IsActive)
+                {
+                    bool ecHasCpu, ecHasGpu;
+                    int ecCpuRpm, ecGpuRpm;
+                    if (_laptopEcFan.TryReadFans(out ecHasCpu, out ecCpuRpm, out ecHasGpu, out ecGpuRpm))
+                    {
+                        if (cpuRpm < 0 && ecHasCpu && ecCpuRpm >= 0) cpuRpm = ecCpuRpm;
+                        if (gpuRpm < 0 && ecHasGpu && ecGpuRpm >= 0) gpuRpm = ecGpuRpm;
+                    }
+                }
+            }
+
+            // Priority 2/3 (Desktop CPU): Desktop motherboard Super I/O via PawnIO LpcIO.bin (Nuvoton / ITE / Fintek)
+            if (cpuRpm < 0 && _superIoFan != null)
+            {
+                int superIoRpm;
+                if (_superIoFan.TryReadCpuFanRpm(out superIoRpm) && superIoRpm >= 0)
+                    cpuRpm = superIoRpm;
+            }
+
+            // Priority 2/3 (GPU): NVIDIA NVAPI (RPM & %) + AMD ADL2 (RPM & %)
+            // Skip NVAPI if exact GPU RPM is already known from laptop OEM EC/ACPI OR if Optimus dGPU is sleeping (prevents 500ms D3 wakeup stall!)
+            if (gpuRpm < 0 && !_nvmlGpuSleeping && _nvApiFan != null && _nvApiFan.IsActive)
+            {
+                bool nvHasRpm, nvHasPct;
+                int nvRpm, nvPct;
+                if (_nvApiFan.TryReadGpuFan(out nvHasRpm, out nvRpm, out nvHasPct, out nvPct))
+                {
+                    if (gpuRpm < 0 && nvHasRpm && nvRpm >= 0) gpuRpm = nvRpm;
+                    if (gpuPct < 0 && nvHasPct && nvPct >= 0) gpuPct = nvPct;
+                }
+            }
+            if (gpuRpm < 0 && _adlFanRpm >= 0)
+                gpuRpm = _adlFanRpm;
+            if (gpuRpm < 0 && _igclFanRpm >= 0)
+                gpuRpm = _igclFanRpm;
+            if (gpuPct < 0 && _adlFanPercent >= 0)
+                gpuPct = _adlFanPercent;
+
+            // Priority 3 (Desktop WMI/LHM fallback): DellSMM, LHM/FanControl WMI, Win32_Fan
+            if (_isDesktop && (cpuRpm < 0 || gpuRpm < 0) && _universalFan != null)
+            {
+                bool uniHasCpu, uniHasGpu;
+                int uniCpuRpm, uniGpuRpm;
+                if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
+                {
+                    if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) cpuRpm = uniCpuRpm;
+                    if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) gpuRpm = uniGpuRpm;
+                }
+            }
+
+            // Priority 4 (GPU %): NVIDIA NVML fan % fallback
+            if (gpuPct < 0 && _nvmlFanPercent >= 0)
+                gpuPct = _nvmlFanPercent;
+
+            // Priority 5: HWiNFO SM2 / Afterburner MAHM Shared Memory fallback (throttled on miss)
+            if (cpuRpm < 0 || (gpuRpm < 0 && gpuPct < 0))
+            {
+                int fbCpuRpm, fbGpuRpm, fbGpuPct;
+                TryReadFallbackFans(out fbCpuRpm, out fbGpuRpm, out fbGpuPct);
+                if (cpuRpm < 0 && fbCpuRpm >= 0) cpuRpm = fbCpuRpm;
+                if (gpuRpm < 0 && fbGpuRpm >= 0) gpuRpm = fbGpuRpm;
+                if (gpuPct < 0 && fbGpuPct >= 0) gpuPct = fbGpuPct;
+            }
+
+            Snapshot.CpuFanRpm = cpuRpm;
+            Snapshot.CpuFanAvailable = (cpuRpm >= 0);
+            Snapshot.GpuFanRpm = gpuRpm;
+            Snapshot.GpuFanPercent = gpuPct;
+            Snapshot.GpuFanAvailable = (gpuRpm >= 0 || gpuPct >= 0);
+        }
+
+        private void TryReadFallbackFans(out int cpuRpm, out int gpuRpm, out int gpuPct)
+        {
+            cpuRpm = -1;
+            gpuRpm = -1;
+            gpuPct = -1;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_lastHwInfoFanProbeTicks != 0 && (now - _lastHwInfoFanProbeTicks) < Stopwatch.Frequency * 3)
+                return;
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.ReadUInt32(0) == 0x53695748)
+                    {
+                        uint offReadings = acc.ReadUInt32(32);
+                        uint szReading = acc.ReadUInt32(36);
+                        uint numReadings = acc.ReadUInt32(40);
+                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        {
+                            int exactCpuRpm = -1;
+                            int aioRpm = -1;
+                            int sysFanRpm = -1;
+                            int anySpinningRpm = -1;
+
+                            for (uint i = 0; i < numReadings; i++)
+                            {
+                                long baseOff = offReadings + (long)i * szReading;
+                                int type = acc.ReadInt32(baseOff);
+
+                                if (type == 3) // SENSOR_TYPE_FAN
+                                {
+                                    acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                    int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                    if (len < 0) len = 128;
+                                    string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+                                    double val = acc.ReadDouble(baseOff + 284);
+                                    if (double.IsNaN(val) || double.IsInfinity(val) || val < 0.0 || val > 12000.0) continue;
+                                    int rpmVal = (int)Math.Round(val);
+
+                                    if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        if (gpuRpm < 0 || rpmVal > gpuRpm)
+                                            gpuRpm = rpmVal;
+                                    }
+                                    else if (label.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        if (exactCpuRpm < 0 || rpmVal > exactCpuRpm)
+                                            exactCpuRpm = rpmVal;
+                                    }
+                                    else if (label.IndexOf("AIO", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("Pump", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        if (aioRpm < 0 || rpmVal > aioRpm)
+                                            aioRpm = rpmVal;
+                                    }
+                                    else if (label.IndexOf("Fan1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("Fan 1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("OPT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("System 1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("Chassis1", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                             label.IndexOf("Chassis 1", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        if (sysFanRpm < 0 || rpmVal > sysFanRpm)
+                                            sysFanRpm = rpmVal;
+                                    }
+                                    else if (rpmVal > 0 && (anySpinningRpm < 0 || rpmVal > anySpinningRpm))
+                                    {
+                                        anySpinningRpm = rpmVal;
+                                    }
+                                }
+                                else if ((type == 7 || type == 8) && gpuPct < 0)
+                                {
+                                    acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                    int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                    if (len < 0) len = 128;
+                                    string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+                                    if (label.IndexOf("GPU Fan", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                        label.IndexOf("RPM", StringComparison.OrdinalIgnoreCase) < 0)
+                                    {
+                                        double val = acc.ReadDouble(baseOff + 284);
+                                        if (!double.IsNaN(val) && !double.IsInfinity(val) && val >= 0.0 && val <= 100.0)
+                                            gpuPct = (int)Math.Round(val);
+                                    }
+                                }
+                            }
+
+                            if (exactCpuRpm >= 0) cpuRpm = exactCpuRpm;
+                            else if (aioRpm >= 0) cpuRpm = aioRpm;
+                            else if (sysFanRpm >= 0) cpuRpm = sysFanRpm;
+                            else if (anySpinningRpm >= 0) cpuRpm = anySpinningRpm;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (gpuRpm < 0 || gpuPct < 0)
+            {
+                try
+                {
+                    using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
+                    using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                    {
+                        if (acc.ReadUInt32(0) == 0x4D41484D)
+                        {
+                            uint headerSize = acc.ReadUInt32(8);
+                            uint entryCount = acc.ReadUInt32(12);
+                            uint entrySize = acc.ReadUInt32(16);
+                            if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                            {
+                                for (uint i = 0; i < entryCount; i++)
+                                {
+                                    long baseOff = headerSize + (long)i * entrySize;
+                                    acc.ReadArray(baseOff, _mahmNameBuf, 0, 260);
+                                    int len = Array.IndexOf<byte>(_mahmNameBuf, 0);
+                                    if (len < 0) len = 260;
+                                    string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
+
+                                    if (gpuRpm < 0 &&
+                                        (name.Equals("Fan tachometer", StringComparison.OrdinalIgnoreCase) ||
+                                         name.Equals("Fan tachometer 1", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        float val = acc.ReadSingle(baseOff + 1300);
+                                        if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 0f && val <= 12000f)
+                                            gpuRpm = (int)Math.Round(val);
+                                    }
+                                    else if (gpuPct < 0 &&
+                                        (name.Equals("Fan speed", StringComparison.OrdinalIgnoreCase) ||
+                                         name.Equals("Fan speed 1", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        float val = acc.ReadSingle(baseOff + 1300);
+                                        if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 0f && val <= 100f)
+                                            gpuPct = (int)Math.Round(val);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (cpuRpm >= 0 || gpuRpm >= 0 || gpuPct >= 0)
+                _lastHwInfoFanProbeTicks = 0;
+            else
+                _lastHwInfoFanProbeTicks = now;
+        }
+
+        #endregion
+
+        #region NVMe / SSD Native IOCTL Temperature
+
+        private void DetectDrives()
+        {
+            try
+            {
+                // One-time startup map: PhysicalDiskIndex -> Logical drive roots ("C:\", "D:\") via single fast query
+                var diskToRoots = new Dictionary<int, List<string>>();
+                try
+                {
+                    using (var mapS = new ManagementObjectSearcher("SELECT Antecedent, Dependent FROM Win32_LogicalDiskToPartition"))
+                    using (var mapRes = mapS.Get())
+                    {
+                        foreach (ManagementObject rel in mapRes)
+                        {
+                            using (rel)
+                            {
+                                string ant = (rel["Antecedent"] ?? "").ToString();
+                                string dep = (rel["Dependent"] ?? "").ToString();
+
+                                // Antecedent contains: Disk #0, Partition #1
+                                int diskPos = ant.IndexOf("Disk #", StringComparison.OrdinalIgnoreCase);
+                                int depPos = dep.IndexOf("DeviceID=\"", StringComparison.OrdinalIgnoreCase);
+                                if (diskPos < 0 || depPos < 0) continue;
+
+                                int numStart = diskPos + 6;
+                                int numEnd = numStart;
+                                while (numEnd < ant.Length && ant[numEnd] >= '0' && ant[numEnd] <= '9') numEnd++;
+                                int diskIdx;
+                                if (numEnd <= numStart || !int.TryParse(ant.Substring(numStart, numEnd - numStart), out diskIdx))
+                                    continue;
+
+                                int letStart = depPos + 10;
+                                if (letStart + 2 > dep.Length || dep[letStart + 1] != ':') continue;
+                                string root = dep.Substring(letStart, 2) + @"\";
+
+                                List<string> roots;
+                                if (!diskToRoots.TryGetValue(diskIdx, out roots))
+                                {
+                                    roots = new List<string>();
+                                    diskToRoots[diskIdx] = roots;
+                                }
+                                if (!roots.Contains(root))
+                                    roots.Add(root);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                // One-time startup enumeration only (never polled via WMI)
+                using (var searcher = new ManagementObjectSearcher("SELECT Index, Model, MediaType FROM Win32_DiskDrive"))
+                using (var results = searcher.Get())
+                {
+                    foreach (ManagementObject obj in results)
+                    {
+                        using (obj)
+                        {
+                            string mediaType = (obj["MediaType"] ?? "").ToString();
+                            if (mediaType.IndexOf("Removable", StringComparison.OrdinalIgnoreCase) >= 0)
+                                continue; // Skip removable USB flash sticks / SD card readers
+
+                            int idx = Convert.ToInt32(obj["Index"]);
+                            string model = (obj["Model"] ?? ("Disk " + idx)).ToString().Trim();
+                            var metric = new SensorMetric("ssd_" + idx, "SSD", model);
+                            var entry = new DriveInfoInternal { Index = idx, Name = model, Metric = metric };
+
+                            List<string> roots;
+                            if (diskToRoots.TryGetValue(idx, out roots) && roots.Count > 0)
+                            {
+                                roots.Sort(StringComparer.OrdinalIgnoreCase);
+                                entry.LogicalRoots.AddRange(roots);
+                                var sb = new StringBuilder();
+                                for (int r = 0; r < entry.LogicalRoots.Count; r++)
+                                {
+                                    if (r > 0) sb.Append(", ");
+                                    sb.Append(entry.LogicalRoots[r].Substring(0, 2));
+                                }
+                                metric.DriveLetters = sb.ToString();
+                            }
+
+                            _driveList.Add(entry);
+                        }
+                    }
+                }
+
+                // Prefer system drive (C:) first so the primary OS SSD is shown first by default
+                _driveList.Sort((a, b) =>
+                {
+                    bool aSys = a.LogicalRoots.Exists(r => r.StartsWith("C:", StringComparison.OrdinalIgnoreCase));
+                    bool bSys = b.LogicalRoots.Exists(r => r.StartsWith("C:", StringComparison.OrdinalIgnoreCase));
+                    if (aSys != bSys) return aSys ? -1 : 1;
+                    return a.Index.CompareTo(b.Index);
+                });
+
+                for (int i = 0; i < _driveList.Count; i++)
+                    Snapshot.Drives.Add(_driveList[i].Metric);
+            }
+            catch
+            {
+                // Non-fatal
+            }
+        }
+
+        private void PollDrives()
+        {
+            for (int i = 0; i < _driveList.Count; i++)
+            {
+                var d = _driveList[i];
+                float tempC;
+                if (ReadDriveTempIoctl(d.Index, out tempC) || TryReadHwInfoDriveTemp(d.Name, out tempC))
+                {
+                    d.Metric.UpdateTemp(tempC, "NVMe / SMART sensörü");
+                }
+                else
+                {
+                    d.Metric.SetUnavailable(_isAdmin
+                        ? "Sensör desteklenmiyor"
+                        : "SSD sıcaklığı için Yönetici izni gerekir");
+                }
+
+                // Refresh logical volume capacity (0ms native Win32 DriveInfo, zero WMI)
+                if (d.LogicalRoots.Count > 0)
+                {
+                    long totalBytes = 0;
+                    long freeBytes = 0;
+                    for (int r = 0; r < d.LogicalRoots.Count; r++)
+                    {
+                        try
+                        {
+                            var di = new System.IO.DriveInfo(d.LogicalRoots[r]);
+                            if (di.IsReady && di.TotalSize > 0)
+                            {
+                                totalBytes += di.TotalSize;
+                                freeBytes += di.AvailableFreeSpace;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (totalBytes > 0)
+                    {
+                        long usedBytes = Math.Max(0L, totalBytes - freeBytes);
+                        double gb = 1024.0 * 1024.0 * 1024.0;
+                        d.Metric.UpdateDiskCapacity(
+                            (float)(usedBytes / gb),
+                            (float)(totalBytes / gb),
+                            (float)(usedBytes * 100.0 / totalBytes));
+                    }
+                    else
+                    {
+                        d.Metric.ClearDiskCapacity();
+                    }
+                }
+            }
+        }
+
+        private static bool ReadDriveTempIoctl(int physicalDriveIndex, out float tempC)
+        {
+            tempC = 0f;
+            string path = @"\\.\PhysicalDrive" + physicalDriveIndex;
+            IntPtr hDevice = CreateFile(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                0,
+                IntPtr.Zero);
+
+            if (hDevice == IntPtr.Zero || hDevice == INVALID_HANDLE_VALUE)
+            {
+                // Try read-only / metadata-only handle
+                hDevice = CreateFile(
+                    path,
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    IntPtr.Zero,
+                    OPEN_EXISTING,
+                    0,
+                    IntPtr.Zero);
+            }
+
+            if (hDevice != IntPtr.Zero && hDevice != INVALID_HANDLE_VALUE)
+            {
+                try
+                {
+                    // Tier 1: Windows StorageDeviceTemperatureProperty (52) & StorageAdapterTemperatureProperty (51)
+                    // Scan ALL STORAGE_TEMPERATURE_INFO entries (not just [0]) because some NVMe drives put temp in [1]
+                    try
+                    {
+                        uint[] propIds = { 52u, 51u };
+                        byte[] outBuffer = new byte[512];
+                        for (int p = 0; p < propIds.Length; p++)
+                        {
+                            STORAGE_PROPERTY_QUERY query = new STORAGE_PROPERTY_QUERY
+                            {
+                                PropertyId = propIds[p],
+                                QueryType = 0 // PropertyStandardQuery
+                            };
+
+                            uint bytesReturned;
+                            bool ok = DeviceIoControl(
+                                hDevice,
+                                IOCTL_STORAGE_QUERY_PROPERTY,
+                                ref query,
+                                (uint)Marshal.SizeOf(typeof(STORAGE_PROPERTY_QUERY)),
+                                outBuffer,
+                                (uint)outBuffer.Length,
+                                out bytesReturned,
+                                IntPtr.Zero);
+
+                            if (ok && bytesReturned >= 28)
+                            {
+                                ushort infoCount = BitConverter.ToUInt16(outBuffer, 12);
+                                int maxEntries = Math.Min((int)infoCount, 16);
+                                for (int i = 0; i < maxEntries; i++)
+                                {
+                                    int entryOff = 24 + i * 16;
+                                    if (entryOff + 4 > (int)bytesReturned) break;
+                                    short t = BitConverter.ToInt16(outBuffer, entryOff + 2);
+                                    if (t > 0 && t < 120)
+                                    {
+                                        tempC = t;
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+
+                    // Tier 2: Direct NVMe SMART / Health Info Log Page 0x02 via StorageDeviceProtocolSpecificProperty (49/48)
+                    // Works on Crucial E100 / Phison / SMI NVMe SSDs where StorageDeviceTemperatureProperty returns 0
+                    try
+                    {
+                        if (TryReadNvmeHealthLogTemp(hDevice, out tempC))
+                            return true;
+                    }
+                    catch { }
+
+                    // Tier 3a: Native ATA SMART (SMART_RCV_DRIVE_DATA) for SATA SSDs / HDDs
+                    try
+                    {
+                        if (TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out tempC))
+                            return true;
+                    }
+                    catch { }
+
+                    // Tier 3b: Modern Windows 10/11 AHCI IOCTL_ATA_PASS_THROUGH (0x0004D02C) for SATA SSDs
+                    try
+                    {
+                        if (TryReadAtaPassThroughTemp(hDevice, out tempC))
+                            return true;
+                    }
+                    catch { }
+                }
+                finally
+                {
+                    CloseHandle(hDevice);
+                }
+            }
+
+            // Tier 4: Windows Storage WMI (MSFT_StorageReliabilityCounter) — handles Intel VMD / RST / RAID
+            if (TryReadStorageReliabilityTempWmi(physicalDriveIndex, out tempC))
+                return true;
+
+            return false;
+        }
+
+        private static bool TryReadNvmeHealthLogTemp(IntPtr hDevice, out float tempC)
+        {
+            tempC = 0f;
+            // Buffer: STORAGE_PROPERTY_QUERY header (8B) + STORAGE_PROTOCOL_SPECIFIC_DATA (40B) + NVME_HEALTH_INFO_LOG (512B) = 560B
+            uint[] protoProps = { 49u /* StorageDeviceProtocolSpecificProperty */, 48u /* StorageAdapterProtocolSpecificProperty */ };
+            uint[] subVals = { 0xFFFFFFFFu /* NVME_NAMESPACE_ALL */, 0u };
+            byte[] buf = new byte[560];
+
+            for (int p = 0; p < protoProps.Length; p++)
+            {
+                for (int sv = 0; sv < subVals.Length; sv++)
+                {
+                    Array.Clear(buf, 0, buf.Length);
+                    BitConverter.GetBytes(protoProps[p]).CopyTo(buf, 0);   // PropertyId
+                    BitConverter.GetBytes(0u).CopyTo(buf, 4);              // QueryType = PropertyStandardQuery
+                    BitConverter.GetBytes(3u).CopyTo(buf, 8);              // ProtocolType = ProtocolTypeNvme
+                    BitConverter.GetBytes(2u).CopyTo(buf, 12);             // DataType = NVMeDataTypeLogPage
+                    BitConverter.GetBytes(2u).CopyTo(buf, 16);             // ProtocolDataRequestValue = 0x02 (Health Info)
+                    BitConverter.GetBytes(subVals[sv]).CopyTo(buf, 20);    // ProtocolDataRequestSubValue
+                    BitConverter.GetBytes(40u).CopyTo(buf, 24);            // ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
+                    BitConverter.GetBytes(512u).CopyTo(buf, 28);           // ProtocolDataLength = 512
+
+                    uint returned;
+                    if (!DeviceIoControlBytes(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, buf, (uint)buf.Length, buf, (uint)buf.Length, out returned, IntPtr.Zero))
+                        continue;
+                    if (returned < 52)
+                        continue;
+
+                    ulong dataOff = 8UL + (ulong)BitConverter.ToUInt32(buf, 24);
+                    uint dataLen = BitConverter.ToUInt32(buf, 28);
+                    if (dataLen < 3 || dataOff + 3UL > (ulong)returned || dataOff + 3UL > (ulong)buf.Length)
+                        continue;
+
+                    // NVMe Health Info Log bytes 1..2 = Composite Temperature in Kelvin
+                    ushort kelvin = BitConverter.ToUInt16(buf, (int)dataOff + 1);
+                    if (kelvin >= 274 && kelvin <= 395)
+                    {
+                        tempC = kelvin - 273;
+                        return true;
+                    }
+
+                    // Fallback: NVMe Temperature Sensors 1..8 (bytes 200..215, 8 x ushort Kelvin)
+                    for (int s = 0; s < 8; s++)
+                    {
+                        int off = (int)dataOff + 200 + s * 2;
+                        if (off + 2 > (int)returned || off + 2 > buf.Length) break;
+                        ushort sk = BitConverter.ToUInt16(buf, off);
+                        if (sk >= 274 && sk <= 395)
+                        {
+                            tempC = sk - 273;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool TryReadAtaSmartTemp(IntPtr hDevice, int driveIndex, out float tempC)
+        {
+            tempC = 0f;
+            const uint SMART_RCV_DRIVE_DATA = 0x0007C088u;
+            byte[] inBuf = new byte[36];
+            BitConverter.GetBytes(512u).CopyTo(inBuf, 0); // cBufferSize
+            inBuf[4] = 0xD0;                              // READ_ATTRIBUTES
+            inBuf[5] = 1;                                 // bSectorCountReg
+            inBuf[6] = 1;                                 // bSectorNumberReg
+            inBuf[7] = 0x4F;                              // SMART_CYL_LOW
+            inBuf[8] = 0xC2;                              // SMART_CYL_HI
+            inBuf[9] = 0xA0;                              // bDriveHeadReg
+            inBuf[10] = 0xB0;                             // SMART_CMD
+            inBuf[11] = 0;                                // IDEREGS.bReserved
+            inBuf[12] = (byte)(driveIndex & 0xFF);        // SENDCMDINPARAMS.bDriveNumber
+
+            byte[] outBuf = new byte[528];
+            uint returned;
+            if (!DeviceIoControlBytes(hDevice, SMART_RCV_DRIVE_DATA, inBuf, (uint)inBuf.Length, outBuf, (uint)outBuf.Length, out returned, IntPtr.Zero))
+                return false;
+            if (returned < 380)
+                return false;
+
+            int fallbackTemp = -1;
+            // 30 SMART attributes starting at offset 18 (16B header + 2B version), 12 bytes per attribute
+            for (int i = 0; i < 30; i++)
+            {
+                int off = 18 + i * 12;
+                if (off + 7 > (int)returned) break;
+                byte id = outBuf[off];
+                byte rawTemp = outBuf[off + 5];
+                if (id == 0xC2 && rawTemp > 0 && rawTemp < 120) // 194 = Temperature
+                {
+                    tempC = rawTemp;
+                    return true;
+                }
+                if (id == 0xBE && rawTemp > 0 && rawTemp < 120 && fallbackTemp < 0) // 190 = Airflow Temperature
+                {
+                    fallbackTemp = rawTemp;
+                }
+            }
+            if (fallbackTemp > 0)
+            {
+                tempC = fallbackTemp;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC)
+        {
+            tempC = 0f;
+            const uint IOCTL_ATA_PASS_THROUGH = 0x0004D02Cu;
+            // ATA_PASS_THROUGH_EX size/offsets depend on ULONG_PTR width: 48B on x64, 40B on x86
+            bool is64 = IntPtr.Size == 8;
+            int headerLen = is64 ? 48 : 40;
+            int dataBufOffPos = is64 ? 24 : 20;
+            int taskFileOff = is64 ? 40 : 32;
+            byte[] buf = new byte[headerLen + 512];
+            BitConverter.GetBytes((ushort)headerLen).CopyTo(buf, 0); // Length
+            BitConverter.GetBytes((ushort)0x02).CopyTo(buf, 2);      // AtaFlags = ATA_FLAGS_DATA_IN
+            BitConverter.GetBytes(512u).CopyTo(buf, 8);              // DataTransferLength
+            BitConverter.GetBytes(2u).CopyTo(buf, 12);               // TimeOutValue (2s)
+            if (is64) BitConverter.GetBytes((ulong)headerLen).CopyTo(buf, dataBufOffPos);
+            else BitConverter.GetBytes((uint)headerLen).CopyTo(buf, dataBufOffPos);
+            // CurrentTaskFile (8 bytes): Features, SectorCount, SectorNum, CylLow, CylHigh, DeviceHead, Command, Reserved
+            buf[taskFileOff + 0] = 0xD0; // SMART READ DATA
+            buf[taskFileOff + 1] = 1;    // SectorCount
+            buf[taskFileOff + 2] = 1;    // SectorNumber
+            buf[taskFileOff + 3] = 0x4F; // SMART_CYL_LOW
+            buf[taskFileOff + 4] = 0xC2; // SMART_CYL_HI
+            buf[taskFileOff + 5] = 0xA0; // DeviceHead
+            buf[taskFileOff + 6] = 0xB0; // ATA SMART_CMD
+
+            uint returned;
+            if (!DeviceIoControlBytes(hDevice, IOCTL_ATA_PASS_THROUGH, buf, (uint)buf.Length, buf, (uint)buf.Length, out returned, IntPtr.Zero))
+                return false;
+            if (returned < (uint)(headerLen + 362))
+                return false;
+
+            int fallbackTemp = -1;
+            // 30 SMART attributes start at offset headerLen + 2, 12 bytes per attribute
+            for (int i = 0; i < 30; i++)
+            {
+                int off = headerLen + 2 + i * 12;
+                if (off + 7 > (int)returned) break;
+                byte id = buf[off];
+                byte rawTemp = buf[off + 5];
+                if (id == 0xC2 && rawTemp > 0 && rawTemp < 120)
+                {
+                    tempC = rawTemp;
+                    return true;
+                }
+                if (id == 0xBE && rawTemp > 0 && rawTemp < 120 && fallbackTemp < 0) // 190 = Airflow Temperature
+                {
+                    fallbackTemp = rawTemp;
+                }
+            }
+            if (fallbackTemp > 0)
+            {
+                tempC = fallbackTemp;
+                return true;
+            }
+            return false;
+        }
+
+        private bool TryReadHwInfoDriveTemp(string driveModel, out float tempC)
+        {
+            tempC = 0f;
+            if (string.IsNullOrEmpty(driveModel)) return false;
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting("Global\\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.ReadUInt32(0) != 0x53695748) return false;
+                    uint offSensors = acc.ReadUInt32(20);
+                    uint szSensor = acc.ReadUInt32(24);
+                    uint numSensors = acc.ReadUInt32(28);
+                    uint offReadings = acc.ReadUInt32(32);
+                    uint szReading = acc.ReadUInt32(36);
+                    uint numReadings = acc.ReadUInt32(40);
+                    if (szSensor < 136 || szReading < 292 || numSensors == 0 || numSensors > 512 || numReadings == 0 || numReadings > 4096)
+                        return false;
+
+                    // Extract distinctive model keyword (e.g., "CT1000E100SSD8", "NM610", "980")
+                    string[] words = driveModel.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
+                    string keyToken = "";
+                    for (int w = 0; w < words.Length; w++)
+                    {
+                        if (words[w].Length > keyToken.Length &&
+                            !words[w].Equals("NVMe", StringComparison.OrdinalIgnoreCase) &&
+                            !words[w].Equals("SSD", StringComparison.OrdinalIgnoreCase))
+                            keyToken = words[w];
+                    }
+                    if (keyToken.Length < 4) return false;
+
+                    int matchedSensorIdx = -1;
+                    for (uint s = 0; s < numSensors; s++)
+                    {
+                        long sOff = offSensors + (long)s * szSensor;
+                        acc.ReadArray(sOff + 8, _hwInfoNameBuf, 0, 128);
+                        int slen = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                        if (slen < 0) slen = 128;
+                        string sName = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, slen);
+                        if (sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            matchedSensorIdx = (int)s;
+                            break;
+                        }
+                    }
+                    if (matchedSensorIdx < 0) return false;
+
+                    for (uint i = 0; i < numReadings; i++)
+                    {
+                        long baseOff = offReadings + (long)i * szReading;
+                        int type = acc.ReadInt32(baseOff);
+                        if (type != 1) continue; // SENSOR_TYPE_TEMP
+                        uint sensorIdx = acc.ReadUInt32(baseOff + 4);
+                        if ((int)sensorIdx != matchedSensorIdx) continue;
+
+                        double val = acc.ReadDouble(baseOff + 284);
+                        if (!double.IsNaN(val) && !double.IsInfinity(val) && val > 5.0 && val < 115.0)
+                        {
+                            tempC = (float)val;
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryReadStorageReliabilityTempWmi(int physicalDriveIndex, out float tempC)
+        {
+            tempC = 0f;
+            try
+            {
+                string[] queries =
+                {
+                    "ASSOCIATORS OF {MSFT_PhysicalDisk.DeviceId='" + physicalDriveIndex + "'} WHERE ResultClass=MSFT_StorageReliabilityCounter",
+                    "SELECT Temperature FROM MSFT_StorageReliabilityCounter WHERE DeviceId='" + physicalDriveIndex + "'"
+                };
+                for (int q = 0; q < queries.Length; q++)
+                {
+                    try
+                    {
+                        using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", queries[q]))
+                        using (var results = searcher.Get())
+                        {
+                            foreach (ManagementObject obj in results)
+                            {
+                                using (obj)
+                                {
+                                    object tObj = obj["Temperature"];
+                                    if (tObj != null)
+                                    {
+                                        int t = Convert.ToInt32(tObj);
+                                        if (t > 0 && t < 120)
+                                        {
+                                            tempC = t;
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private const uint GENERIC_READ = 0x80000000;
+        private const uint GENERIC_WRITE = 0x40000000;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint OPEN_EXISTING = 3;
+        private const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct STORAGE_PROPERTY_QUERY
+        {
+            public uint PropertyId;
+            public uint QueryType;
+            public uint AdditionalParameters;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern IntPtr CreateFile(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            IntPtr hDevice,
+            uint dwIoControlCode,
+            ref STORAGE_PROPERTY_QUERY lpInBuffer,
+            uint nInBufferSize,
+            byte[] lpOutBuffer,
+            uint nOutBufferSize,
+            out uint lpBytesReturned,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+        private static extern bool DeviceIoControlBytes(
+            IntPtr hDevice,
+            uint dwIoControlCode,
+            byte[] lpInBuffer,
+            uint nInBufferSize,
+            byte[] lpOutBuffer,
+            uint nOutBufferSize,
+            out uint lpBytesReturned,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        #endregion
+
+        #region Kernel32 CPU & RAM P/Invoke
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FILETIME
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        private static ulong FileTimeToUInt64(FILETIME ft)
+        {
+            return ((ulong)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESSOR_POWER_INFORMATION
+        {
+            public uint Number;
+            public uint MaxMhz;
+            public uint CurrentMhz;
+            public uint MhzLimit;
+            public uint MaxIdleState;
+            public uint CurrentIdleState;
+        }
+
+        [DllImport("powrprof.dll")]
+        private static extern uint CallNtPowerInformation(
+            int informationLevel,
+            IntPtr lpInputBuffer,
+            uint nInputBufferSize,
+            IntPtr lpOutputBuffer,
+            uint nOutputBufferSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        #endregion
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            lock (_pollDisposeLock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+
+                if (_pawnIo != null)
+                {
+                    try { _pawnIo.Dispose(); } catch { }
+                }
+
+                if (_ramTempReader != null)
+                {
+                    try { _ramTempReader.Dispose(); } catch { }
+                }
+
+                if (_pchTempReader != null)
+                {
+                    try { _pchTempReader.Dispose(); } catch { }
+                }
+
+                if (_asusFanReader != null)
+                {
+                    try { _asusFanReader.Dispose(); } catch { }
+                }
+
+                if (_superIoFan != null)
+                {
+                    try { _superIoFan.Dispose(); } catch { }
+                }
+
+                if (_laptopEcFan != null)
+                {
+                    try { _laptopEcFan.Dispose(); } catch { }
+                }
+
+                if (_nvApiFan != null)
+                {
+                    try { _nvApiFan.Dispose(); } catch { }
+                }
+
+                if (_universalFan != null)
+                {
+                    try { _universalFan.Dispose(); } catch { }
+                }
+
+                if (_thermalCounter != null)
+                {
+                    try { _thermalCounter.Dispose(); } catch { }
+                    _thermalCounter = null;
+                }
+
+                if (_powerMeterCounter != null)
+                {
+                    try { _powerMeterCounter.Dispose(); } catch { }
+                    _powerMeterCounter = null;
+                }
+
+                if (_cpuPerfCounter != null)
+                {
+                    try { _cpuPerfCounter.Dispose(); } catch { }
+                    _cpuPerfCounter = null;
+                }
+
+                if (_gpuVramUsedCounter != null)
+                {
+                    try { _gpuVramUsedCounter.Dispose(); } catch { }
+                    _gpuVramUsedCounter = null;
+                }
+
+                for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
+                {
+                    try { _gpu3dLoadCounters[i].Dispose(); } catch { }
+                }
+                _gpu3dLoadCounters.Clear();
+
+                if (_nvmlInitialized)
+                {
+                    try { nvmlShutdown(); } catch { }
+                    _nvmlInitialized = false;
+                    _nvmlDevice = IntPtr.Zero;
+                }
+
+                if (_amdAdl != null)
+                {
+                    try { _amdAdl.Dispose(); } catch { }
+                }
+
+                if (_intelIgcl != null)
+                {
+                    try { _intelIgcl.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Safe, zero-dependency Windows native memory optimizer (equivalent to Sysinternals RAMMap / ISLC / Mem Reduct).
+    /// Purges unused Windows Standby List &amp; trims idle process working sets without disrupting active games or apps.
+    /// </summary>
+    public static class RamCleaner
+    {
+        private const int SystemMemoryListInformation = 80;
+        private const int MemoryFlushModifiedList = 3;
+        private const int MemoryPurgeStandbyList = 4;
+        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        private const uint TOKEN_QUERY = 0x0008;
+        private const uint SE_PRIVILEGE_ENABLED = 0x00000002;
+        private const uint PROCESS_SET_QUOTA = 0x0100;
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LUID { public uint LowPart; public int HighPart; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TOKEN_PRIVILEGES
+        {
+            public uint PrivilegeCount;
+            public LUID Luid;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MEMORYSTATUSEX_CLEAN
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX_CLEAN lpBuffer);
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtSetSystemInformation(int infoClass, ref int info, int infoLength);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AdjustTokenPrivileges(IntPtr tokenHandle, [MarshalAs(UnmanagedType.Bool)] bool disableAll, ref TOKEN_PRIVILEGES newState, uint bufferLength, IntPtr prevState, IntPtr returnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("psapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        private static bool TryEnablePrivilege(string privName)
+        {
+            IntPtr token = IntPtr.Zero;
+            try
+            {
+                using (Process cur = Process.GetCurrentProcess())
+                {
+                    if (!OpenProcessToken(cur.Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out token))
+                        return false;
+                }
+                LUID luid;
+                if (!LookupPrivilegeValue(null, privName, out luid))
+                    return false;
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES
+                {
+                    PrivilegeCount = 1,
+                    Luid = luid,
+                    Attributes = SE_PRIVILEGE_ENABLED
+                };
+                return AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { return false; }
+            finally
+            {
+                if (token != IntPtr.Zero) try { CloseHandle(token); } catch { }
+            }
+        }
+
+        private static float GetUsedRamMb()
+        {
+            MEMORYSTATUSEX_CLEAN mem = new MEMORYSTATUSEX_CLEAN { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX_CLEAN)) };
+            if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0) return 0f;
+            ulong used = mem.ullTotalPhys > mem.ullAvailPhys ? (mem.ullTotalPhys - mem.ullAvailPhys) : 0UL;
+            return (float)(used / (1024.0 * 1024.0));
+        }
+
+        public static float CleanRam(out bool standbyPurged)
+        {
+            standbyPurged = false;
+            float beforeMb = GetUsedRamMb();
+
+            try
+            {
+                TryEnablePrivilege("SeProfileSingleProcessPrivilege");
+                TryEnablePrivilege("SeIncreaseQuotaPrivilege");
+
+                // 1. Safely trim accessible non-critical idle user process working sets (skip self & foreground app/game)
+                int selfPid = Process.GetCurrentProcess().Id;
+                int fgPid = -1;
+                try
+                {
+                    IntPtr fgHwnd = GetForegroundWindow();
+                    if (fgHwnd != IntPtr.Zero)
+                    {
+                        uint pidOut;
+                        GetWindowThreadProcessId(fgHwnd, out pidOut);
+                        fgPid = (int)pidOut;
+                    }
+                }
+                catch { }
+
+                Process[] procs = Process.GetProcesses();
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    Process p = procs[i];
+                    try
+                    {
+                        if (p.Id <= 4 || p.Id == selfPid || (fgPid > 0 && p.Id == fgPid)) continue;
+                        string n = p.ProcessName;
+                        if (string.Equals(n, "csrss", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "lsass", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "wininit", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "smss", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "services", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "dwm", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(n, "audiodg", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        IntPtr h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, p.Id);
+                        if (h != IntPtr.Zero)
+                        {
+                            try { EmptyWorkingSet(h); }
+                            finally { CloseHandle(h); }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { p.Dispose(); } catch { }
+                    }
+                }
+
+                // 2. Purge Windows Standby & Modified memory lists (requires Admin; safe no-op otherwise)
+                int cmdFlush = MemoryFlushModifiedList;
+                try { NtSetSystemInformation(SystemMemoryListInformation, ref cmdFlush, sizeof(int)); } catch { }
+
+                int cmdPurge = MemoryPurgeStandbyList;
+                try
+                {
+                    int st = NtSetSystemInformation(SystemMemoryListInformation, ref cmdPurge, sizeof(int));
+                    standbyPurged = (st == 0);
+                }
+                catch { }
+
+                System.Threading.Thread.Sleep(120);
+            }
+            catch { }
+
+            float afterMb = GetUsedRamMb();
+            float freed = beforeMb - afterMb;
+            return freed > 0f ? freed : 0f;
+        }
+    }
+}
