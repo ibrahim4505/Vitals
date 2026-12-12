@@ -203,7 +203,7 @@ namespace TempPulse
                     g.DrawLine(h, 1, y, width - 2, y);
 
                 using (SolidBrush mb = new SolidBrush(t.TextMicro))
-                    g.DrawString("PCH", _fMicro, mb, 16, y + 10);
+                    g.DrawString(snap.ChipLabel, _fMicro, mb, 16, y + 10);
                 using (SolidBrush nb = new SolidBrush(t.TextMuted))
                     g.DrawString(UiText.Get("Anakart / Chipset"), _fSub, nb, 60, y + 9);
 
@@ -1075,17 +1075,17 @@ namespace TempPulse
             Color subBadgeCol = t.StatusCool;
             if (snap.RamTempAvailable && snap.PchTempAvailable)
             {
-                subBadges = string.Format("RAM {0:0}° · PCH {1:0}°", snap.RamTempC, snap.PchTempC);
+                subBadges = string.Format("RAM {0:0}° · {2} {1:0}°", snap.RamTempC, snap.PchTempC, snap.ChipLabel);
                 subBadgeCol = (snap.PchTempC >= 85f || snap.RamTempC >= 55f) ? t.StatusCritical : ((snap.PchTempC >= 75f || snap.RamTempC >= 45f) ? t.StatusWarm : t.StatusCool);
             }
             else if (snap.PchTempAvailable)
             {
-                subBadges = string.Format("PCH {0:0}°C", snap.PchTempC);
+                subBadges = string.Format("{0} {1:0}°C", snap.ChipLabel, snap.PchTempC);
                 subBadgeCol = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
             }
             else if (snap.RamTempAvailable)
             {
-                subBadges = string.Format("{0:0}°C", snap.RamTempC);
+                subBadges = string.Format("RAM {0:0}°C", snap.RamTempC);
                 subBadgeCol = snap.RamTempC >= 55f ? t.StatusCritical : (snap.RamTempC >= 45f ? t.StatusWarm : t.StatusCool);
             }
 
@@ -1211,7 +1211,7 @@ namespace TempPulse
             else if (snap.PchTempAvailable)
             {
                 Color pc = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
-                DrawStudioSubPill(g, t, ssdBox, UiText.Get("PCH (Anakart / Chipset)"), string.Format("{0:0}°C", snap.PchTempC), pc);
+                DrawStudioSubPill(g, t, ssdBox, snap.IsBoardTemperature ? "MB" : UiText.Get("PCH (Anakart / Chipset)"), string.Format("{0:0}°C", snap.PchTempC), pc);
             }
             else
             {
@@ -2044,7 +2044,7 @@ namespace TempPulse
             {
                 Color pc = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
                 y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                    "PCH", string.Format("{0:0}°C", snap.PchTempC), pc, UiText.Get("Anakart / Chipset"), "OK", t.TextMicro);
+                    snap.ChipLabel, string.Format("{0:0}°C", snap.PchTempC), pc, UiText.Get("Anakart / Chipset"), "OK", t.TextMicro);
             }
             if (hasDrive)
             {

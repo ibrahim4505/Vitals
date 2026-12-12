@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
+using System.Text;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using TempPulse;
@@ -39,8 +41,53 @@ class Checks
         passed++;
     }
 
+    static void ThermalChecks()
+    {
+        Check(PawnIoRamTemp.RetrySeconds(1) == 15 && PawnIoRamTemp.RetrySeconds(2) == 60 &&
+            PawnIoRamTemp.RetrySeconds(3) < 0, "bounded DIMM scan retries");
+        Check(NativeSensorEngine.ZoneKind(@"ACPI\ThermalZone\PCHZ_0") == "PCH", "chipset zone");
+        Check(NativeSensorEngine.ZoneKind(@"_TZ.DIMM1") == "RAM", "memory zone");
+        Check(NativeSensorEngine.ZoneKind("TZ00") == null && NativeSensorEngine.ZoneKind("VRAM") == null,
+            "never guess generic or graphics zones");
+        Check(new SystemSnapshot { IsBoardTemperature = true }.ChipLabel == "MB", "board label");
+        using (var file = MemoryMappedFile.CreateNew("VitalsTest-" + Guid.NewGuid().ToString("N"), 8192))
+        using (var view = file.CreateViewAccessor())
+        {
+            // Synthetic HWiNFO SM2 with padded records and non-contiguous group indices.
+            string[] groups = { "DIMM #1", "Intel PCH", "NVIDIA GPU", "Board", "DDR5 DIMM #2" };
+            string[] labels = { "Temperature", "Temperature", "Memory Temperature", "Motherboard",
+                "Module Temperature", "System", "DIMM", "PCH", "SPD Hub Temperature" };
+            int[] indices = { 0, 1, 2, 3, 4, 3, 99, 1, 4 };
+            double[] values = { 35, 53, 90, 68, 41.5, 101, 76, 200, double.NaN };
+            view.Write(0, 0x53695748);
+            view.Write(20, 64); view.Write(24, 272); view.Write(28, groups.Length);
+            view.Write(32, 2048); view.Write(36, 328); view.Write(40, labels.Length);
+            for (int i = 0; i < groups.Length; i++)
+                view.WriteArray(64 + i * 272 + 8, Encoding.ASCII.GetBytes(groups[i]), 0, groups[i].Length);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int pos = 2048 + i * 328;
+                view.Write(pos, 1); view.Write(pos + 4, indices[i]);
+                view.WriteArray(pos + 12, Encoding.ASCII.GetBytes(labels[i]), 0, labels[i].Length);
+                view.Write(pos + 284, values[i]);
+            }
+            float ram, chip, board;
+            var buf = new byte[128];
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            Check(ram == 41.5f && chip == 53 && board == 68, "hottest DIMM, distinct PCH and motherboard");
+            view.Write(2048 + 328, 2);
+            view.Write(2048 + 4 * 328 + 268, (byte)'F');
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            Check(ram == 35 && chip < 0 && board == 68, "ignore GPU, wrong type, units, ranges and invalid index");
+            view.Write(36, int.MaxValue);
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            Check(ram < 0 && chip < 0 && board < 0, "malformed SM2 table");
+        }
+    }
+
     static void Main()
     {
+        ThermalChecks();
         var settings = new AppSettings();
         var power = new RunningStats();
         power.Record(6f);

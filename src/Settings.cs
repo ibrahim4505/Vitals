@@ -339,6 +339,11 @@ namespace TempPulse
             WriteDiagnostic(area, ex.GetType().Name, 60);
         }
 
+        internal static void LogThermal(string area, string details)
+        {
+            WriteDiagnostic(area, details, 15);
+        }
+
         internal static void LogGpu(string sample)
         {
             WriteDiagnostic("GPU", sample, 2);

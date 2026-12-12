@@ -280,6 +280,8 @@ namespace TempPulse
 
         // Motherboard / PCH temperature
         public float PchTempC { get; set; }
+        public bool IsBoardTemperature { get; set; }
+        public string ChipLabel { get { return IsBoardTemperature ? "MB" : "PCH"; } }
         public bool PchTempAvailable { get; set; }
 
         // RAM metrics
@@ -331,10 +333,10 @@ namespace TempPulse
         private readonly PawnIoLaptopEcFan _laptopEcFan;
         private readonly NvApiFanReader _nvApiFan;
         private readonly UniversalFanReader _universalFan;
-        private long _lastRamTempPollTicks;
-        private long _lastHwInfoRamProbeTicks;
-        private long _lastPchTempPollTicks;
-        private long _lastHwInfoPchProbeTicks;
+        private long _lastMemoryThermalTicks;
+        private long _retrySharedThermalTicks;
+        private readonly List<PerformanceCounter> _ramZones = new List<PerformanceCounter>();
+        private readonly List<PerformanceCounter> _pchZones = new List<PerformanceCounter>();
         private long _lastHwInfoVramClkProbeTicks;
         private long _lastFanPollTicks;
         private long _lastHwInfoFanProbeTicks;
@@ -529,8 +531,7 @@ namespace TempPulse
                 // 1. CPU Load, RAM & PCH
                 Snapshot.CpuLoadPercent = ReadCpuLoadPercent();
                 ReadRamUsage();
-                PollRamTemperature();
-                PollPchTemperature();
+                PollMemoryAndChipset();
 
                 // 2. GPU first so CPU Dynamic Boost knows GPU power draw
                 PollNvml();
@@ -658,8 +659,10 @@ namespace TempPulse
             _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
             _lastFanPollTicks = 0;
-            _lastPchTempPollTicks = 0;
-            _lastRamTempPollTicks = 0;
+            _lastMemoryThermalTicks = _retrySharedThermalTicks = 0;
+            CloseThermalCounters();
+            _thermalCounterTried = false;
+            InitThermalCounter();
             _lastDrivePollTicks = 0;
             _lastAcpiTempTicks = 0;
             _acpiTempFailUntilTicks = 0;
@@ -1330,12 +1333,19 @@ namespace TempPulse
                 if (instances != null && instances.Length > 0)
                 {
                     // Probe all thermal zones and pick the hottest realistic zone (avoids stuck 27.8C dummy TZ00)
-                    string chosen = instances[0];
+                    string chosen = null;
                     float bestScore = -1f;
                     for (int i = 0; i < instances.Length; i++)
                     {
                         try
                         {
+                            string kind = ZoneKind(instances[i]);
+                            if (kind != null)
+                            {
+                                var zone = new PerformanceCounter("Thermal Zone Information", "Temperature", instances[i], true);
+                                (kind == "RAM" ? _ramZones : _pchZones).Add(zone);
+                                continue;
+                            }
                             using (var probe = new PerformanceCounter("Thermal Zone Information", "Temperature", instances[i], true))
                             {
                                 float k = probe.NextValue();
@@ -1357,6 +1367,7 @@ namespace TempPulse
                         }
                         catch { }
                     }
+                    if (chosen == null) return;
                     PerformanceCounter tc = null;
                     try
                     {
@@ -1436,7 +1447,7 @@ namespace TempPulse
                 try
                 {
                     using (var searcher = new ManagementObjectSearcher(
-                        @"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                        @"root\WMI", "SELECT InstanceName, CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
                     using (var results = searcher.Get())
                     {
                         float maxT = -1f;
@@ -1444,6 +1455,7 @@ namespace TempPulse
                         {
                             using (obj)
                             {
+                                if (ZoneKind(Convert.ToString(obj["InstanceName"])) != null) continue;
                                 double raw = Convert.ToDouble(obj["CurrentTemperature"]);
                                 float c = (float)((raw - 2732.0) / 10.0);
                                 if (c > 0f && c < 130f && c > maxT) maxT = c;
@@ -1627,227 +1639,162 @@ namespace TempPulse
             }
         }
 
-        private void PollRamTemperature()
+        // Use only explicit zone names. Generic TZ00/THRM cannot identify a component.
+        internal static string ZoneKind(string name)
         {
-            long now = Stopwatch.GetTimestamp();
-            if (_lastRamTempPollTicks != 0 && (now - _lastRamTempPollTicks) < Stopwatch.Frequency)
-                return;
-            _lastRamTempPollTicks = now;
-
-            if (_ramTempReader != null)
-                _ramTempReader.TryAutoAttach();
-
-            float ramTemp;
-            if (_ramTempReader != null && _ramTempReader.TryReadMaxTempC(out ramTemp))
-            {
-                Snapshot.RamTempC = ramTemp;
-                Snapshot.RamTempAvailable = true;
-                return;
-            }
-
-            if (TryReadHwInfoRamTemp(out ramTemp))
-            {
-                Snapshot.RamTempC = ramTemp;
-                Snapshot.RamTempAvailable = true;
-                return;
-            }
-
-            Snapshot.RamTempC = 0f;
-            Snapshot.RamTempAvailable = false;
+            if (string.IsNullOrEmpty(name)) return null;
+            int start = Math.Max(name.LastIndexOf('\\'), name.LastIndexOf('.')) + 1;
+            string id = name.Substring(start).ToUpperInvariant().TrimEnd('_', '0','1','2','3','4','5','6','7','8','9');
+            if (id == "PCH" || id == "PCHZ" || id == "TPCH") return "PCH";
+            if (id == "DIMM" || id == "DRAM" || id == "RAM" || id == "TSOD") return "RAM";
+            return null;
         }
 
-        private bool TryReadHwInfoRamTemp(out float tempC)
+        private void CloseThermalCounters()
         {
-            tempC = 0f;
-            long now = Stopwatch.GetTimestamp();
-            if (_lastHwInfoRamProbeTicks != 0 && (now - _lastHwInfoRamProbeTicks) < Stopwatch.Frequency * 3)
-                return false;
-
-            try
+            if (_thermalCounter != null)
             {
-                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
-                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                try { _thermalCounter.Dispose(); } catch { }
+                _thermalCounter = null;
+            }
+            foreach (var counter in _ramZones) try { counter.Dispose(); } catch { }
+            foreach (var counter in _pchZones) try { counter.Dispose(); } catch { }
+            _ramZones.Clear();
+            _pchZones.Clear();
+        }
+
+        private static float ReadNamedZones(List<PerformanceCounter> zones, float min, float max)
+        {
+            float best = -1f;
+            foreach (var counter in zones)
+            {
+                try
                 {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig != 0x53695748)
-                    {
-                        _lastHwInfoRamProbeTicks = now;
-                        return false;
-                    }
-
-                    uint offReadings = acc.ReadUInt32(32);
-                    uint szReading = acc.ReadUInt32(36);
-                    uint numReadings = acc.ReadUInt32(40);
-                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
-                    {
-                        _lastHwInfoRamProbeTicks = now;
-                        return false;
-                    }
-
-                    float best = -1f;
-                    for (uint i = 0; i < numReadings; i++)
-                    {
-                        long baseOff = offReadings + (long)i * szReading;
-                        int type = acc.ReadInt32(baseOff); // 1 = SENSOR_TYPE_TEMP
-                        if (type != 1) continue;
-
-                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
-                        int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
-                        if (len < 0) len = 128;
-                        string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
-
-                        if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("VRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("GDDR", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("HBM", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Junction", StringComparison.OrdinalIgnoreCase) >= 0)
-                            continue;
-
-                        if (label.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("SPD Hub", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("SPD5118", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("TSOD", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("RAM Temp", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Memory Temp", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            double val = acc.ReadDouble(baseOff + 284);
-                            if (val >= 5.0 && val <= 115.0 && (float)val > best)
-                                best = (float)val;
-                        }
-                    }
-
-                    if (best > 0f)
-                    {
-                        _lastHwInfoRamProbeTicks = 0;
-                        tempC = best;
-                        return true;
-                    }
+                    float value = counter.NextValue() - 273.15f;
+                    if (value >= min && value <= max && value > best) best = value;
                 }
+                catch { }
             }
-            catch
-            {
-                // HWiNFO not running or Shared Memory disabled
-            }
-
-            _lastHwInfoRamProbeTicks = now;
-            return false;
+            return best;
         }
 
-        private void PollPchTemperature()
+        private void PollMemoryAndChipset()
         {
             long now = Stopwatch.GetTimestamp();
-            if (_lastPchTempPollTicks != 0 && (now - _lastPchTempPollTicks) < Stopwatch.Frequency)
-                return;
-            _lastPchTempPollTicks = now;
-
-            if (_pchTempReader != null)
-                _pchTempReader.TryAutoAttach();
-
-            float pchTemp;
-            if (_pchTempReader != null && _pchTempReader.TryReadTempC(out pchTemp))
+            if (_lastMemoryThermalTicks != 0 && now - _lastMemoryThermalTicks < Stopwatch.Frequency) return;
+            _lastMemoryThermalTicks = now;
+            _ramTempReader.TryAutoAttach();
+            _pchTempReader.TryAutoAttach();
+            float ram, chip;
+            string rs = "PawnIO", ps = "PawnIO";
+            if (!_ramTempReader.TryReadMaxTempC(out ram))
             {
-                Snapshot.PchTempC = pchTemp;
-                Snapshot.PchTempAvailable = true;
-                return;
+                ram = ReadNamedZones(_ramZones, 5, 115);
+                rs = ram > 0 ? "Windows" : "none";
+            }
+            if (!_pchTempReader.TryReadTempC(out chip))
+            {
+                chip = ReadNamedZones(_pchZones, 10, 125);
+                ps = chip > 0 ? "Windows" : "none";
             }
 
-            if (_superIoFan != null && _superIoFan.TryReadMotherboardTempC(out pchTemp))
+            float board = -1f;
+            if ((ram <= 0 || chip <= 0) && now >= _retrySharedThermalTicks)
             {
-                Snapshot.PchTempC = pchTemp;
-                Snapshot.PchTempAvailable = true;
-                return;
-            }
-
-            if (TryReadHwInfoPchTemp(out pchTemp))
-            {
-                Snapshot.PchTempC = pchTemp;
-                Snapshot.PchTempAvailable = true;
-                return;
-            }
-
-            Snapshot.PchTempC = 0f;
-            Snapshot.PchTempAvailable = false;
-        }
-
-        private bool TryReadHwInfoPchTemp(out float tempC)
-        {
-            tempC = 0f;
-            long now = Stopwatch.GetTimestamp();
-            if (_lastHwInfoPchProbeTicks != 0 && (now - _lastHwInfoPchProbeTicks) < Stopwatch.Frequency * 3)
-                return false;
-
-            try
-            {
-                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
-                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                float sharedRam = -1f, sharedChip = -1f;
+                try
                 {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig != 0x53695748)
-                    {
-                        _lastHwInfoPchProbeTicks = now;
-                        return false;
-                    }
-
-                    uint offReadings = acc.ReadUInt32(32);
-                    uint szReading = acc.ReadUInt32(36);
-                    uint numReadings = acc.ReadUInt32(40);
-                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
-                    {
-                        _lastHwInfoPchProbeTicks = now;
-                        return false;
-                    }
-
-                    float best = -1f;
-                    for (uint i = 0; i < numReadings; i++)
-                    {
-                        long baseOff = offReadings + (long)i * szReading;
-                        int type = acc.ReadInt32(baseOff); // 1 = SENSOR_TYPE_TEMP
-                        if (type != 1) continue;
-
-                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
-                        int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
-                        if (len < 0) len = 128;
-                        string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
-
-                        if (label.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("VRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Drive", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("SSD", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("NVMe", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Battery", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Adapter", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Ambient", StringComparison.OrdinalIgnoreCase) >= 0)
-                            continue;
-
-                        if (label.IndexOf("PCH", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Chipset", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Motherboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("System", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            double val = acc.ReadDouble(baseOff + 284);
-                            if (val >= 10.0 && val <= 125.0 && (float)val > best)
-                                best = (float)val;
-                        }
-                    }
-
-                    if (best > 0f)
-                    {
-                        _lastHwInfoPchProbeTicks = 0;
-                        tempC = best;
-                        return true;
-                    }
+                    using (var file = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                    using (var view = file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                        ReadSharedThermals(view, _hwInfoNameBuf, out sharedRam, out sharedChip, out board);
                 }
-            }
-            catch
-            {
-                // HWiNFO not running or Shared Memory disabled
+                catch (System.IO.FileNotFoundException) { }
+                catch (Exception ex)
+                {
+                    sharedRam = sharedChip = board = -1f;
+                    AppSettings.LogError("Thermal.Shared", ex);
+                }
+                if (ram <= 0 && sharedRam > 0) { ram = sharedRam; rs = "HWiNFO"; }
+                if (chip <= 0 && sharedChip > 0) { chip = sharedChip; ps = "HWiNFO"; }
+                _retrySharedThermalTicks = rs == "HWiNFO" || ps == "HWiNFO" || board > 0
+                    ? 0 : now + Stopwatch.Frequency * 3;
             }
 
-            _lastHwInfoPchProbeTicks = now;
-            return false;
+            bool useBoard = chip <= 0;
+            if (useBoard)
+            {
+                if (board > 0) { chip = board; ps = "HWiNFO-MB"; }
+                else if (_superIoFan != null && _superIoFan.TryReadMotherboardTempC(out board))
+                { chip = board; ps = "SuperIO-MB"; }
+            }
+            Snapshot.RamTempC = Math.Max(0, ram);
+            Snapshot.RamTempAvailable = ram > 0;
+            Snapshot.IsBoardTemperature = useBoard && chip > 0;
+            Snapshot.PchTempC = Math.Max(0, chip);
+            Snapshot.PchTempAvailable = chip > 0;
+            if (AppSettings.DiagnosticsEnabled)
+                AppSettings.LogThermal("Thermal", "admin=" + _isAdmin + " driver=" + Snapshot.PawnIoInstalled +
+                    " ram=" + rs + " smbus=" + _ramTempReader.Status + " slots=" + _ramTempReader.DetectedSensorCount +
+                    " chip=" + ps + " pch=" + _pchTempReader.Status);
+        }
+
+        private static string SharedName(MemoryMappedViewAccessor view, long pos, byte[] buffer)
+        {
+            view.ReadArray(pos, buffer, 0, 128);
+            int len = Array.IndexOf<byte>(buffer, 0, 0, 128);
+            return Encoding.ASCII.GetString(buffer, 0, len < 0 ? 128 : len).Trim().ToUpperInvariant();
+        }
+
+        // SM2 sensor groups and readings have independent, version-dependent strides.
+        internal static void ReadSharedThermals(MemoryMappedViewAccessor view, byte[] buffer,
+            out float ram, out float chip, out float board)
+        {
+            ram = chip = board = -1f;
+            if (view.Capacity < 44 || view.ReadUInt32(0) != 0x53695748) return;
+            long groups = view.ReadUInt32(20), groupSize = view.ReadUInt32(24), groupCount = view.ReadUInt32(28);
+            long rows = view.ReadUInt32(32), size = view.ReadUInt32(36), count = view.ReadUInt32(40);
+            if (size < 292 || rows < 44 || count > 4096 || count > (view.Capacity - rows) / size ||
+                groupCount > 4096 || groups < 44 || groupSize < 136 || groups > rows ||
+                groupCount > (rows - groups) / groupSize) return;
+            long lastGroup = -1;
+            string group = "";
+            for (int i = 0; i < count; i++)
+            {
+                long pos = rows + i * size;
+                if (view.ReadInt32(pos) != 1) continue;
+                long index = view.ReadUInt32(pos + 4);
+                if (index >= groupCount) continue;
+                double c = view.ReadDouble(pos + 284);
+                if (!(c >= 5 && c <= 125)) continue;
+                if (index != lastGroup)
+                {
+                    group = SharedName(view, groups + index * groupSize + 8, buffer);
+                    lastGroup = index;
+                }
+                string label = SharedName(view, pos + 12, buffer);
+                if (group.Contains("GPU") || group.Contains("NVIDIA") || group.Contains("RADEON") ||
+                    group.Contains("NVME") || group.Contains("S.M.A.R.T.") || group.Contains("SSD") ||
+                    label.Contains("GPU") || label.Contains("VRAM") || label.Contains("GDDR") ||
+                    label.Contains("HBM") || label.Contains("JUNCTION") || label.Contains("HOT SPOT") ||
+                    label.Contains("LIMIT") || label.Contains("CRITICAL") || label.Contains("MAXIMUM")) continue;
+                int unit = view.ReadByte(pos + 268);
+                if (unit == 'F' || unit == 'K' || view.ReadByte(pos + 269) == 'F' || view.ReadByte(pos + 270) == 'F') continue;
+                bool generic = label == "TEMPERATURE" || label == "TEMP" || label == "MODULE TEMPERATURE";
+                if (label.Contains("PCH") || label.Contains("CHIPSET") ||
+                    (generic && (group.Contains("PCH") || group.Contains("CHIPSET"))))
+                {
+                    if (c >= 10) chip = Math.Max(chip, (float)c);
+                }
+                else if (label.Contains("DIMM") || label.Contains("SPD HUB") || label.Contains("SPD5118") ||
+                    label.Contains("TSOD") || label.Contains("RAM TEMP") || label.Contains("MEMORY TEMP") ||
+                    (generic && (group.Contains("DIMM") || group.Contains("DDR5") || group.Contains("DDR4") ||
+                    group.Contains("SPD HUB") || group.Contains("TSOD"))))
+                {
+                    if (c <= 115) ram = Math.Max(ram, (float)c);
+                }
+                else if (c >= 10 && (label == "MOTHERBOARD" || label == "MOTHERBOARD TEMPERATURE"))
+                    board = Math.Max(board, (float)c);
+            }
         }
 
         private bool TryReadFallbackVramClock(out int clockMhz)
@@ -3882,11 +3829,7 @@ namespace TempPulse
                     try { _universalFan.Dispose(); } catch { }
                 }
 
-                if (_thermalCounter != null)
-                {
-                    try { _thermalCounter.Dispose(); } catch { }
-                    _thermalCounter = null;
-                }
+                CloseThermalCounters();
 
                 if (_cpuPerfCounter != null)
                 {
