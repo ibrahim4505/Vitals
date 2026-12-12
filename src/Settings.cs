@@ -323,6 +323,16 @@ namespace TempPulse
         // Local only. Do not persist exception messages, file paths or stack traces.
         internal static void LogError(string area, Exception ex)
         {
+            WriteDiagnostic(area, ex.GetType().Name, 60);
+        }
+
+        internal static void LogGpu(string sample)
+        {
+            WriteDiagnostic("GPU", sample, 2);
+        }
+
+        private static void WriteDiagnostic(string area, string details, int seconds)
+        {
             if (!DiagnosticsEnabled) return;
             try
             {
@@ -331,10 +341,10 @@ namespace TempPulse
                     DateTime now = DateTime.UtcNow;
                     DateTime next;
                     if (NextLog.TryGetValue(area, out next) && now < next) return;
-                    NextLog[area] = now.AddMinutes(1);
+                    NextLog[area] = now.AddSeconds(seconds);
                     Directory.CreateDirectory(SettingsDir);
                     string path = Path.Combine(SettingsDir, "diagnostics.log");
-                    string line = now.ToString("o") + " " + area + " " + ex.GetType().Name + Environment.NewLine;
+                    string line = now.ToString("o") + " " + area + " " + details + Environment.NewLine;
                     bool append = !File.Exists(path) || new FileInfo(path).Length + Encoding.UTF8.GetByteCount(line) <= 65536;
                     using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
                         writer.Write(line);

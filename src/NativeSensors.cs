@@ -343,6 +343,13 @@ namespace TempPulse
         private int _nvmlFanFailStreak;
         private int _nvmlFanPercent = -1;
         private bool _nvmlGpuSleeping;
+        private readonly GpuPollPolicy _gpuPoll = new GpuPollPolicy();
+        private readonly byte[] _powerData = new byte[128];
+        private string _nvidiaInstance;
+        private uint _nvidiaNode;
+        private bool _hasNvidiaNode;
+        private long _lastGpuDiagnostic;
+
         private long _lastNvmlReinitTicks;
         private int _adlFanRpm = -1;
         private int _adlFanPercent = -1;
@@ -373,12 +380,6 @@ namespace TempPulse
         private AmdAdlReader _amdAdl;
         private IntelIgclReader _intelIgcl;
         private string _gpuName = "GPU";
-        private int _nvmlFailStreak;
-        private int _nvmlUtilFailStreak;
-        private int _nvmlPowerFailStreak;
-        private int _nvmlClockFailStreak;
-        private int _nvmlMemClockFailStreak;
-        private int _nvmlMemInfoFailStreak;
         private readonly float[] _gpuPowerHist = new float[3];
         private int _gpuPowerHistCount;
         private int _gpuPowerHistIdx;
@@ -467,6 +468,7 @@ namespace TempPulse
             }
             else
             {
+                if (!_isDesktop) FindNvidiaNode();
                 _nvApiFan = new NvApiFanReader();
             }
             _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
@@ -529,8 +531,7 @@ namespace TempPulse
 
                 // 2. GPU first so CPU Dynamic Boost knows GPU power draw
                 PollNvml();
-                if (Snapshot.GpuPowerAvailable)
-                    Snapshot.GpuPowerStats.Record(Snapshot.GpuPowerWatts);
+
 
                 // 2b. CPU & GPU Fan Speeds (rate-limited >= 1s)
                 PollFanSpeeds();
@@ -647,12 +648,6 @@ namespace TempPulse
 
         private void ApplySystemResumeLocked()
         {
-            _nvmlFailStreak = 0;
-            _nvmlUtilFailStreak = 0;
-            _nvmlPowerFailStreak = 0;
-            _nvmlClockFailStreak = 0;
-            _nvmlMemClockFailStreak = 0;
-            _nvmlMemInfoFailStreak = 0;
             _nvmlFanUnsupported = false;
             _nvmlFanFailStreak = 0;
             _nvmlGpuSleeping = false;
@@ -667,6 +662,8 @@ namespace TempPulse
             _acpiTempFailUntilTicks = 0;
             _lastGpuCounterRefreshTicks = 0;
             _lastNvmlReinitTicks = 0;
+            _gpuPoll.Reset();
+            LocateNvidiaNode();
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
@@ -1999,12 +1996,6 @@ namespace TempPulse
                 else
                 {
                     _nvmlWasActive = true;
-                    _nvmlFailStreak = 0;
-                    _nvmlUtilFailStreak = 0;
-                    _nvmlPowerFailStreak = 0;
-                    _nvmlClockFailStreak = 0;
-                    _nvmlMemClockFailStreak = 0;
-                    _nvmlMemInfoFailStreak = 0;
                     _nvmlFanV2Unsupported = false;
                     _nvmlFanUnsupported = false;
                     _nvmlFanFailStreak = 0;
@@ -2030,7 +2021,9 @@ namespace TempPulse
         private void ClearGpuReadings(string reason)
         {
             Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
-            Snapshot.GpuClockMhz = 0;
+            Snapshot.GpuClockMhz = Snapshot.VramClockMhz = 0;
+            Snapshot.VramUsedGb = Snapshot.VramPercent = 0;
+            if (Snapshot.Gpu.Available) Snapshot.Gpu.History.Clear();
             Snapshot.GpuLoadAvailable = Snapshot.GpuPowerAvailable = false;
             Snapshot.GpuClockAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
             _gpuPowerHistCount = _gpuPowerHistIdx = 0;
@@ -2063,8 +2056,126 @@ namespace TempPulse
             return GpuState.Unknown;
         }
 
+        // Configuration Manager exposes the last device power state without
+        // needing a graphics context or polling the NVIDIA driver for clocks.
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint CM_Locate_DevNodeW(out uint node, string instance, uint flags);
+
+        [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+        private static extern uint CM_Get_DevNode_Registry_PropertyW(uint node, uint property,
+            out uint type, [Out] byte[] data, ref uint size, uint flags);
+
+        private void FindNvidiaNode()
+        {
+            try
+            {
+                string match = null;
+                using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_VideoController"))
+                using (var adapters = search.Get())
+                {
+                    foreach (ManagementObject adapter in adapters)
+                    using (adapter)
+                    {
+                        string id = adapter["PNPDeviceID"] as string;
+                        if (id == null || !id.StartsWith(@"PCI\VEN_10DE&", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (match != null) return; // Multiple NVIDIA adapters: do not guess the NVML index.
+                        match = id;
+                    }
+                }
+                _nvidiaInstance = match;
+                LocateNvidiaNode();
+            }
+            catch (Exception ex) { AppSettings.LogError("GPU.Discovery", ex); }
+        }
+
+        private void LocateNvidiaNode()
+        {
+            _hasNvidiaNode = false;
+            if (_nvidiaInstance == null) return;
+            try { _hasNvidiaNode = CM_Locate_DevNodeW(out _nvidiaNode, _nvidiaInstance, 0) == 0; }
+            catch (Exception ex) { AppSettings.LogError("GPU.Locate", ex); }
+        }
+
+        private int DevicePower()
+        {
+            if (!_hasNvidiaNode) return 0;
+            try
+            {
+                uint size = (uint)_powerData.Length, type;
+                const uint CM_DRP_DEVICE_POWER_DATA = 0x1f;
+                if (CM_Get_DevNode_Registry_PropertyW(_nvidiaNode, CM_DRP_DEVICE_POWER_DATA,
+                        out type, _powerData, ref size, 0) == 0 && type == 3 && size >= 8)
+                {
+                    // CM_POWER_DATA starts with PD_Size and PD_MostRecentPowerState.
+                    int state = BitConverter.ToInt32(_powerData, 4);
+                    if (state >= 1 && state <= 4) return state;
+                }
+            }
+            catch (Exception ex)
+            {
+                _hasNvidiaNode = false;
+                AppSettings.LogError("GPU.PowerState", ex);
+            }
+            return 0;
+        }
+
+        internal sealed class GpuPollPolicy
+        {
+            private long _idleSince = -1, _nextProbe;
+            public bool Quiet { get { return _nextProbe != 0; } }
+            public void Reset() { _idleSince = -1; _nextProbe = 0; }
+
+            // 0 = unknown, 1 = D0, 2..4 = D1..D3. D0 at zero load is legitimate.
+            public bool ShouldRead(long now, int power)
+            {
+                if (power >= 2 && power <= 4)
+                {
+                    Reset();
+                    return false;
+                }
+                return now >= _nextProbe;
+            }
+
+            public void Observe(long now, bool idle)
+            {
+                if (!idle) { Reset(); return; }
+                if (_idleSince < 0) _idleSince = now;
+                // Give Optimus a quiet interval even when Windows exposes no power data.
+                if (now - _idleSince >= Stopwatch.Frequency)
+                    _nextProbe = now + 2 * Stopwatch.Frequency;
+            }
+        }
+
+        private void LogGpu(long now, int power, GpuState state, int rt, int rps)
+        {
+            if (!AppSettings.DiagnosticsEnabled || now - _lastGpuDiagnostic < Stopwatch.Frequency * 2) return;
+            _lastGpuDiagnostic = now;
+            AppSettings.LogGpu(string.Format("power={0} state={1} tempRC={2} pstateRC={3} C={4} W={5} load={6} MHz={7}",
+                power == 0 ? "?" : "D" + (power - 1), state, rt, rps,
+                Snapshot.Gpu.Available ? Snapshot.Gpu.CurrentC : -1,
+                Snapshot.GpuPowerAvailable ? Snapshot.GpuPowerWatts : -1,
+                Snapshot.GpuLoadAvailable ? Snapshot.GpuLoadPercent : -1,
+                Snapshot.GpuClockAvailable ? Snapshot.GpuClockMhz : -1));
+        }
+
         private void PollNvml()
         {
+            long nowTicks = Stopwatch.GetTimestamp();
+            int devicePower = 0;
+            if (!_isDesktop && _nvmlWasActive)
+            {
+                devicePower = DevicePower();
+                if (!_gpuPoll.ShouldRead(nowTicks, devicePower))
+                {
+                    if (devicePower >= 2)
+                    {
+                        _nvmlGpuSleeping = true;
+                        ClearGpuReadings("Uyku modunda");
+                        LogGpu(nowTicks, devicePower, GpuState.Sleeping, -1, -1);
+                    }
+                    return;
+                }
+            }
             if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
             {
                 if (_nvmlWasActive)
@@ -2079,6 +2190,8 @@ namespace TempPulse
                 if (_gpuFallbackActive)
                 {
                     PollGenericGpuFallback();
+                    if (Snapshot.GpuPowerAvailable)
+                        Snapshot.GpuPowerStats.Record(Snapshot.GpuPowerWatts);
                 }
                 else
                 {
@@ -2103,38 +2216,36 @@ namespace TempPulse
                 }
 
                 GpuState state = ClassifyNvml(_isDesktop, rt, temp, rps);
-                if (state == GpuState.Lost)
-                {
-                    ReconnectNvml();
-                    return;
-                }
                 if (state != GpuState.Ready)
                 {
                     _nvmlGpuSleeping = true;
-                    if (++_nvmlFailStreak >= 2)
+                    if (state == GpuState.Lost)
+                    {
+                        _gpuPoll.Reset();
+                        ReconnectNvml();
+                    }
+                    else
+                    {
+                        if (!_isDesktop) _gpuPoll.Observe(nowTicks, true);
                         ClearGpuReadings(state == GpuState.Sleeping ? "Uyku modunda" : "GPU sensör okuma hatası");
+                    }
+                    LogGpu(nowTicks, devicePower, state, rt, rps);
                     return;
                 }
 
                 _nvmlGpuSleeping = false;
-                _nvmlFailStreak = 0;
 
                 string sub = "";
                 NvmlUtilization util;
                 if (nvmlDeviceGetUtilizationRates(_nvmlDevice, out util) == 0 && util.gpu <= 100u)
                 {
-                    _nvmlUtilFailStreak = 0;
                     Snapshot.GpuLoadPercent = util.gpu;
                     Snapshot.GpuLoadAvailable = true;
                 }
                 else
                 {
-                    _nvmlUtilFailStreak++;
-                    if (_nvmlUtilFailStreak >= 2)
-                    {
-                        Snapshot.GpuLoadPercent = 0f;
-                        Snapshot.GpuLoadAvailable = false;
-                    }
+                    Snapshot.GpuLoadPercent = 0f;
+                    Snapshot.GpuLoadAvailable = false;
                 }
                 if (Snapshot.GpuLoadAvailable)
                 {
@@ -2144,58 +2255,43 @@ namespace TempPulse
                 uint clockMhz;
                 if (nvmlDeviceGetClockInfo(_nvmlDevice, 0 /* NVML_CLOCK_GRAPHICS */, out clockMhz) == 0 && clockMhz > 0 && clockMhz <= 6000u)
                 {
-                    _nvmlClockFailStreak = 0;
                     Snapshot.GpuClockMhz = (int)clockMhz;
                     Snapshot.GpuClockAvailable = true;
                 }
                 else
                 {
-                    _nvmlClockFailStreak++;
-                    if (_nvmlClockFailStreak >= 2)
-                    {
-                        Snapshot.GpuClockMhz = 0;
-                        Snapshot.GpuClockAvailable = false;
-                    }
+                    Snapshot.GpuClockMhz = 0;
+                    Snapshot.GpuClockAvailable = false;
                 }
 
                 uint memClockMhz;
                 if (nvmlDeviceGetClockInfo(_nvmlDevice, 2 /* NVML_CLOCK_MEM */, out memClockMhz) == 0 && memClockMhz > 0 && memClockMhz <= 30000u)
                 {
-                    _nvmlMemClockFailStreak = 0;
                     Snapshot.VramClockMhz = (int)memClockMhz;
                     Snapshot.VramClockAvailable = true;
                 }
                 else
                 {
-                    _nvmlMemClockFailStreak++;
-                    if (_nvmlMemClockFailStreak >= 2)
-                    {
-                        Snapshot.VramClockMhz = 0;
-                        Snapshot.VramClockAvailable = false;
-                    }
+                    Snapshot.VramClockMhz = 0;
+                    Snapshot.VramClockAvailable = false;
                 }
 
                 uint powerMw;
                 if (nvmlDeviceGetPowerUsage(_nvmlDevice, out powerMw) == 0 && powerMw > 0u && powerMw < 1500000u)
                 {
-                    _nvmlPowerFailStreak = 0;
-                    float rawWatts = powerMw / 1000f;
-                    float watts = StabilizeGpuPowerWatts(rawWatts, Snapshot.GpuLoadPercent, Snapshot.GpuLoadAvailable);
+                    float watts = powerMw / 1000f;
                     Snapshot.GpuPowerWatts = watts;
+                    Snapshot.GpuPowerStats.Record(watts);
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
                 else
                 {
-                    _nvmlPowerFailStreak++;
-                    if (_nvmlPowerFailStreak >= 2)
-                    {
-                        Snapshot.GpuPowerWatts = 0f;
-                        Snapshot.GpuPowerAvailable = false;
-                        _gpuPowerHistCount = 0;
-                        _gpuPowerHistIdx = 0;
-                        _smoothedGpuWatts = -1f;
-                    }
+                    Snapshot.GpuPowerWatts = 0f;
+                    Snapshot.GpuPowerAvailable = false;
+                    _gpuPowerHistCount = 0;
+                    _gpuPowerHistIdx = 0;
+                    _smoothedGpuWatts = -1f;
                 }
 
                 if (!_nvmlFanUnsupported)
@@ -2241,7 +2337,6 @@ namespace TempPulse
                 NvmlMemory mem;
                 if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) == 0 && mem.total > 0)
                 {
-                    _nvmlMemInfoFailStreak = 0;
                     double usedGb = mem.used / (1024.0 * 1024.0 * 1024.0);
                     double totalGb = mem.total / (1024.0 * 1024.0 * 1024.0);
                     Snapshot.VramUsedGb = (float)usedGb;
@@ -2253,14 +2348,13 @@ namespace TempPulse
                 }
                 else
                 {
-                    _nvmlMemInfoFailStreak++;
-                    if (_nvmlMemInfoFailStreak >= 2)
-                    {
-                        Snapshot.VramAvailable = false;
-                    }
+                    Snapshot.VramAvailable = false;
                 }
 
                 Snapshot.Gpu.UpdateTemp((float)temp, sub);
+                if (!_isDesktop)
+                    _gpuPoll.Observe(nowTicks, Snapshot.GpuLoadAvailable && Snapshot.GpuLoadPercent == 0);
+                LogGpu(nowTicks, devicePower, state, rt, rps);
             }
             catch (Exception ex)
             {
@@ -2889,7 +2983,7 @@ namespace TempPulse
 
             // Priority 2/3 (GPU): NVIDIA NVAPI (RPM & %) + AMD ADL2 (RPM & %)
             // Skip NVAPI if exact GPU RPM is already known from laptop OEM EC/ACPI OR if Optimus dGPU is sleeping (prevents 500ms D3 wakeup stall!)
-            if (gpuRpm < 0 && !_nvmlGpuSleeping && _nvApiFan != null && _nvApiFan.IsActive)
+            if (gpuRpm < 0 && !_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsActive)
             {
                 bool nvHasRpm, nvHasPct;
                 int nvRpm, nvPct;
