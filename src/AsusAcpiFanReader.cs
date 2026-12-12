@@ -136,8 +136,9 @@ namespace TempPulse
             rpm = -1;
             if (!IsAvailable) return false;
 
-            BitConverter.GetBytes(devId).CopyTo(_inBuf, 8);
-            BitConverter.GetBytes(0u).CopyTo(_inBuf, 12);
+            for (int i = 0; i < 4; i++)
+                _inBuf[8 + i] = (byte)(devId >> (i * 8));
+            Array.Clear(_inBuf, 12, 4);
 
             uint returned;
             if (!DeviceIoControl(
@@ -155,7 +156,14 @@ namespace TempPulse
 
             if (returned < 4) return false;
             uint raw = BitConverter.ToUInt32(_outBuf, 0);
-            if ((raw & 0xFFFF0000u) != 0x00010000u)
+            return DecodeFan(raw, out rpm);
+        }
+
+        internal static bool DecodeFan(uint raw, out int rpm)
+        {
+            rpm = -1;
+            // DSTS bit 16 signals presence. Some firmware sets additional status bits.
+            if ((raw & 0x00010000u) == 0 || (raw & 0x80000000u) != 0)
                 return false;
 
             int v = (int)(raw & 0xFFFFu);

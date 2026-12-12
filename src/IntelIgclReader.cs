@@ -17,7 +17,7 @@ namespace TempPulse
         private const int CTL_FAN_COUNT = 5;
         private const int CTL_PSU_COUNT = 5;
         private const int CTL_MAX_DEVICE_NAME_LEN = 100;
-        private const int CTL_MAX_RESERVED_SIZE = 112;
+        private const int CTL_MAX_RESERVED_SIZE = 108;
         private const uint CTL_IMPL_VERSION = (1u << 16) | 1u;
         private const uint CTL_INIT_FLAG_USE_LEVEL_ZERO = 1u << 0;
         private const uint CTL_ADAPTER_PROPERTIES_FLAG_INTEGRATED = 1u << 0;
@@ -44,7 +44,8 @@ namespace TempPulse
         private IntPtr _memFreqHandle = IntPtr.Zero;
         private IntPtr _fanHandle = IntPtr.Zero;
         private byte _telemetryVersion = 1;
-        private bool _telemetryUnsupported;
+        private long _retryTelemetryAt;
+        internal ulong AdapterLuid { get; private set; }
         private int _telemetryFailStreak;
         private bool _disposed;
 
@@ -68,7 +69,8 @@ namespace TempPulse
 
         public void ResetOnResume()
         {
-            _telemetryUnsupported = false;
+            _retryTelemetryAt = 0;
+            _telemetryVersion = 1;
             _telemetryFailStreak = 0;
             _lastTimestamp = double.NaN;
             _lastTotalEnergy = double.NaN;
@@ -154,14 +156,9 @@ namespace TempPulse
                 for (uint i = 0; i < count; i++)
                 {
                     if (devices[i] == IntPtr.Zero) continue;
-                    var props = CreateDeviceProps(2);
-                    int pr = ctlGetDeviceProperties(devices[i], ref props);
-                    if (pr != CTL_RESULT_SUCCESS)
-                    {
-                        props = CreateDeviceProps(0);
-                        pr = ctlGetDeviceProperties(devices[i], ref props);
-                    }
-                    if (pr != CTL_RESULT_SUCCESS) continue;
+                    ctl_device_adapter_properties_t props;
+                    ulong luid;
+                    if (!TryDeviceProps(devices[i], out props, out luid)) continue;
                     if (props.device_type != CTL_DEVICE_TYPE_GRAPHICS) continue;
 
                     bool integrated = (props.graphics_adapter_properties & CTL_ADAPTER_PROPERTIES_FLAG_INTEGRATED) != 0;
@@ -170,6 +167,7 @@ namespace TempPulse
 
                     if (bestDev == IntPtr.Zero || (discrete && !bestDiscrete))
                     {
+                        AdapterLuid = luid;
                         bestDev = devices[i];
                         bestDiscrete = discrete;
                         bestName = name;
@@ -192,6 +190,33 @@ namespace TempPulse
             {
                 Shutdown();
             }
+        }
+
+        // Windows IGCL expects a caller-owned eight-byte LUID buffer, even for enumeration.
+        private static bool TryDeviceProps(IntPtr device, out ctl_device_adapter_properties_t props, out ulong luid)
+        {
+            luid = 0;
+            IntPtr id = Marshal.AllocHGlobal(8);
+            try
+            {
+                for (int version = 2; version >= 0; version--)
+                {
+                    Marshal.WriteInt64(id, 0);
+                    props = CreateDeviceProps((byte)version);
+                    props.pDeviceID = id;
+                    props.device_id_size = 8;
+                    if (ctlGetDeviceProperties(device, ref props) == CTL_RESULT_SUCCESS)
+                    {
+                        if (props.device_id_size == 8) luid = unchecked((ulong)Marshal.ReadInt64(id));
+                        props.pDeviceID = IntPtr.Zero;
+                        return true;
+                    }
+                }
+                // Preserve the original path on older runtimes without Windows ID support.
+                props = CreateDeviceProps(0);
+                return ctlGetDeviceProperties(device, ref props) == CTL_RESULT_SUCCESS;
+            }
+            finally { Marshal.FreeHGlobal(id); }
         }
 
         private static ctl_device_adapter_properties_t CreateDeviceProps(byte version)
@@ -277,7 +302,7 @@ namespace TempPulse
             if (!IsActive) return false;
 
             // 1. Power telemetry snapshot (temperature, clocks, energy -> watts, activity -> %, fans)
-            if (!_telemetryUnsupported)
+            if (_retryTelemetryAt == 0 || System.Diagnostics.Stopwatch.GetTimestamp() >= _retryTelemetryAt)
             {
                 try
                 {
@@ -292,14 +317,15 @@ namespace TempPulse
                     int res = ctlPowerTelemetryGet(_deviceHandle, ref tel);
                     if (res != CTL_RESULT_SUCCESS && _telemetryVersion == 1)
                     {
-                        _telemetryVersion = 0;
                         tel.Version = 0;
                         res = ctlPowerTelemetryGet(_deviceHandle, ref tel);
+                        if (res == CTL_RESULT_SUCCESS) _telemetryVersion = 0;
                     }
 
                     if (res == CTL_RESULT_SUCCESS)
                     {
                         _telemetryFailStreak = 0;
+                        _retryTelemetryAt = 0;
                         double ts = tel.timeStamp.bSupported != 0
                             ? ReadItemValue(tel.timeStamp)
                             : (DateTime.UtcNow.Ticks / 10000000.0);
@@ -334,6 +360,7 @@ namespace TempPulse
                             }
                         }
 
+                        _lastPowerW = _lastLoadPct = -1f;
                         double dt = (!double.IsNaN(_lastTimestamp) && !double.IsNaN(ts)) ? (ts - _lastTimestamp) : 0.0;
 
                         // Total card power preferred for Arc dGPU; fallback to GPU chip energy counter
@@ -350,8 +377,8 @@ namespace TempPulse
                             if (!double.IsNaN(w) && w >= 0.0 && w <= 600.0)
                                 _lastPowerW = (float)w;
                         }
-                        if (!double.IsNaN(curTotalE)) _lastTotalEnergy = curTotalE;
-                        if (!double.IsNaN(curGpuE)) _lastGpuEnergy = curGpuE;
+                        _lastTotalEnergy = curTotalE;
+                        _lastGpuEnergy = curGpuE;
 
                         if (_lastPowerW >= 0f)
                         {
@@ -368,7 +395,7 @@ namespace TempPulse
                             if (pct > 100.0) pct = 100.0;
                             _lastLoadPct = (float)pct;
                         }
-                        if (!double.IsNaN(curAct)) _lastActivity = curAct;
+                        _lastActivity = curAct;
                         if (_lastLoadPct >= 0f)
                         {
                             hasLoad = true;
@@ -393,21 +420,16 @@ namespace TempPulse
                             }
                         }
 
-                        if (!double.IsNaN(ts))
-                            _lastTimestamp = ts;
+                        _lastTimestamp = ts;
                     }
                     else
                     {
-                        _telemetryFailStreak++;
-                        if (_telemetryFailStreak >= 3)
-                            _telemetryUnsupported = true;
+                        TelemetryFailed();
                     }
                 }
                 catch
                 {
-                    _telemetryFailStreak++;
-                    if (_telemetryFailStreak >= 3)
-                        _telemetryUnsupported = true;
+                    TelemetryFailed();
                 }
             }
 
@@ -470,6 +492,17 @@ namespace TempPulse
             }
 
             return hasTemp || hasLoad || hasGpuClk || hasVramClk || hasPower || hasFanRpm;
+        }
+
+        private void TelemetryFailed()
+        {
+            _lastTimestamp = double.NaN;
+            if (++_telemetryFailStreak >= 3)
+            {
+                _retryTelemetryAt = System.Diagnostics.Stopwatch.GetTimestamp() +
+                    60L * System.Diagnostics.Stopwatch.Frequency;
+                _telemetryVersion = 1;
+            }
         }
 
         private static double ReadItemValue(ctl_oc_telemetry_item_t item)

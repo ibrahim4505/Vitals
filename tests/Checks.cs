@@ -97,6 +97,13 @@ class Checks
             view.Write(2048 + 4 * 328 + 268, (byte)'F');
             NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
             Check(ram == 35 && chip < 0 && board == 68, "ignore GPU, wrong type, units, ranges and invalid index");
+            view.Write(2048 + 4 * 328 + 284, 113.0);
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            Check(Math.Abs(ram - 45) < 0.01, "HWiNFO Fahrenheit");
+            view.Write(2048 + 4 * 328 + 268, (byte)'K');
+            view.Write(2048 + 4 * 328 + 284, 320.15);
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            Check(Math.Abs(ram - 47) < 0.01, "HWiNFO Kelvin");
             view.Write(40, 2);
             for (int i = 0; i < 2; i++)
             {
@@ -115,8 +122,64 @@ class Checks
         }
     }
 
+    static void CompatibilityChecks()
+    {
+        float c;
+        Check(PawnIoRamTemp.DecodeSpd5118(0x0284, out c) && c == 40.25f, "DDR5 quarter degree");
+        Check(!PawnIoRamTemp.DecodeSpd5118(0xffff, out c) && !PawnIoRamTemp.DecodeSpd5118(0, out c), "bad DDR5 samples");
+        Check(PawnIoRapl.AmdTemperatureOffset("AMD Ryzen Threadripper 2950X") == -27, "Threadripper 29xx");
+        Check(PawnIoRapl.AmdTemperatureOffset("AMD Ryzen 7 2700X") == -10, "Zen+ offset");
+        Check(PawnIoRapl.AmdTemperatureOffset("AMD Ryzen 7 1700X") == -20, "Zen offset");
+        Check(PawnIoRapl.AmdTemperatureOffset("AMD Ryzen 7 7800X3D") == 0, "no offset on modern Ryzen");
+
+        int rpm;
+        Check(AsusAcpiFanReader.DecodeFan(0x10020, out rpm) && rpm == 3200, "ASUS hundred RPM units");
+        Check(AsusAcpiFanReader.DecodeFan(0x3001f, out rpm) && rpm == 3100, "ASUS presence and flags");
+        Check(AsusAcpiFanReader.DecodeFan(0x10000, out rpm) && rpm == 0, "ASUS idle fan");
+        Check(!AsusAcpiFanReader.DecodeFan(0xffffffff, out rpm) && !AsusAcpiFanReader.DecodeFan(0, out rpm), "ASUS no sensor");
+
+        var t = typeof(IntelIgclReader);
+        var flags = System.Reflection.BindingFlags.NonPublic;
+        var props = t.GetNestedType("ctl_device_adapter_properties_t", flags);
+        Check(Marshal.SizeOf(props) == 320 && Marshal.OffsetOf(props, "name").ToInt32() == 88 &&
+            Marshal.OffsetOf(props, "graphics_adapter_properties").ToInt32() == 188, "IGCL properties x64");
+        Check(Marshal.SizeOf(t.GetNestedType("ctl_power_telemetry_t", flags)) == 1024 &&
+            Marshal.SizeOf(t.GetNestedType("ctl_init_args_t", flags)) == 36, "IGCL telemetry x64");
+        string key = NativeSensorEngine.AdapterKey(0x12345678000000abUL);
+        string engine = "pid_19_luid_0x12345678_0x000000AB_phys_0_eng_2_engtype_3D";
+        Check(NativeSensorEngine.MatchesAdapter(engine, key), "match GPU LUID");
+        Check(!NativeSensorEngine.MatchesAdapter(engine, NativeSensorEngine.AdapterKey(0x12345678000000acUL)), "exclude second adapter");
+        Check(NativeSensorEngine.MatchesAdapter(engine, NativeSensorEngine.InstanceAdapterKey(key+"phys_0")), "memory / engine correlation");
+        Check(NativeSensorEngine.AdapterKey(0) == null && NativeSensorEngine.InstanceAdapterKey("unknown") == null, "legacy GPU counters");
+        Check(!NativeSensorEngine.AcceptsVendor("GeForce RTX 3060", true) &&
+            !NativeSensorEngine.AcceptsVendor("AMD Radeon RX 7600", true) &&
+            NativeSensorEngine.AcceptsVendor("Intel Arc A750", true), "hybrid GPU vendor guard");
+        Check(!NativeSensorEngine.IsLikelyIntegratedGpu("NVIDIA GeForce GTX 780M", 4), "GTX mobile discrete");
+        Check(!NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon RX Vega 56", 8), "RX Vega discrete");
+        Check(NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon(TM) 880M Graphics", 2), "Radeon mobile integrated");
+        Check(!NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon RX 7600M", 8), "Radeon mobile discrete");
+        Check(NativeSensorEngine.IsLikelyIntegratedGpu("Intel(R) Arc(TM) Graphics", 2), "Intel Arc integrated");
+        Check(!NativeSensorEngine.IsLikelyIntegratedGpu("Intel Arc A770", 16), "Intel Arc discrete");
+
+        Check(NativeSensorEngine.StorageDeviceProtocol == 50 && NativeSensorEngine.StorageAdapterProtocol == 49,
+            "Windows storage protocol properties");
+        var log = new byte[560];
+        log[8] = 3; log[12] = 2; log[24] = 40; log[29] = 2;
+        log[49] = 60; log[50] = 1;
+        Check(NativeSensorEngine.DecodeNvmeHealth(log, 560, out c) && c == 43, "NVMe composite Kelvin");
+        log[49] = log[50] = 0;
+        log[248] = 55; log[249] = 1;
+        Check(NativeSensorEngine.DecodeNvmeHealth(log, 560, out c) && c == 38, "NVMe secondary sensor");
+        Check(!NativeSensorEngine.DecodeNvmeHealth(log, 249, out c), "truncated NVMe response");
+        log[29] = 0; log[28] = 3;
+        Check(!NativeSensorEngine.DecodeNvmeHealth(log, 560, out c), "ignore trailing bytes outside NVMe payload");
+        log[24] = 0;
+        Check(!NativeSensorEngine.DecodeNvmeHealth(log, 560, out c), "invalid NVMe offset");
+    }
+
     static void Main()
     {
+        CompatibilityChecks();
         ThermalChecks();
         var settings = new AppSettings();
         var power = new RunningStats();

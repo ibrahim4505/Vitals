@@ -460,6 +460,7 @@ namespace TempPulse
         private bool _gpuFallbackActive;
         private float _gpuFallbackTotalVramGb;
         private PerformanceCounter _gpuVramUsedCounter;
+        private string _gpuCounterKey;
         private readonly List<PerformanceCounter> _gpu3dLoadCounters = new List<PerformanceCounter>();
         private long _lastGpuCounterRefreshTicks;
 
@@ -506,6 +507,7 @@ namespace TempPulse
             DetectCpuName();
             DetectCpuTdpProfile();
             DetectRamSpec();
+            _ramTempReader.ExpectedModules = Math.Min(8, _installedDimms);
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
             InitThermalCounter();
@@ -1572,7 +1574,7 @@ namespace TempPulse
                                     label.IndexOf("CPU (Tdie)", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                     label.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0)
                                 {
-                                    double val = acc.ReadDouble(baseOff + 284);
+                                    double val = SharedCelsius(acc, baseOff);
                                     if (val > 5.0 && val < 130.0 && (float)val > best)
                                         best = (float)val;
                                 }
@@ -1827,6 +1829,21 @@ namespace TempPulse
             return label[start] - '0';
         }
 
+        // SM2 units are NUL-terminated ANSI or UTF-8. Empty means the default Celsius.
+        internal static double SharedCelsius(MemoryMappedViewAccessor view, long row)
+        {
+            double value = view.ReadDouble(row + 284);
+            for (int i = 0; i < 16; i++)
+            {
+                byte unit = view.ReadByte(row + 268 + i);
+                if (unit == 0 || unit == 'C' || unit == 'c') return value;
+                if (unit == 'F' || unit == 'f') return (value - 32.0) / 1.8;
+                if (unit == 'K' || unit == 'k') return value - 273.15;
+                if (unit < 128 && unit != ' ') return double.NaN;
+            }
+            return double.NaN;
+        }
+
         // SM2 sensor groups and readings have independent, version-dependent strides.
         internal static void ReadSharedThermals(MemoryMappedViewAccessor view, byte[] buffer,
             out float ram, out float chip, out float board, RamSamples samples = null)
@@ -1847,7 +1864,7 @@ namespace TempPulse
                 if (view.ReadInt32(pos) != 1) continue;
                 long index = view.ReadUInt32(pos + 4);
                 if (index >= groupCount) continue;
-                double c = view.ReadDouble(pos + 284);
+                double c = SharedCelsius(view, pos);
                 bool valid = c >= 5 && c <= 125;
                 if (index != lastGroup)
                 {
@@ -1860,8 +1877,6 @@ namespace TempPulse
                     label.Contains("GPU") || label.Contains("VRAM") || label.Contains("GDDR") ||
                     label.Contains("HBM") || label.Contains("JUNCTION") || label.Contains("HOT SPOT") ||
                     label.Contains("LIMIT") || label.Contains("CRITICAL") || label.Contains("MAXIMUM")) continue;
-                int unit = view.ReadByte(pos + 268);
-                if (unit == 'F' || unit == 'K' || view.ReadByte(pos + 269) == 'F' || view.ReadByte(pos + 270) == 'F') valid = false;
                 bool generic = label == "TEMPERATURE" || label == "TEMP" || label == "MODULE TEMPERATURE";
                 if (label.Contains("PCH") || label.Contains("CHIPSET") ||
                     (generic && (group.Contains("PCH") || group.Contains("CHIPSET"))))
@@ -2531,6 +2546,13 @@ namespace TempPulse
                     _gpuFallbackActive = true;
                 }
 
+                if (_intelIgcl != null && _intelIgcl.IsActive &&
+                    _gpuName.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    _isIntegratedGpu = !_intelIgcl.IsDiscrete;
+                    _gpuCounterKey = AdapterKey(_intelIgcl.AdapterLuid);
+                }
+
                 // Windows 10/11 native GPU Adapter Memory counter (Dedicated for dGPU, Shared for iGPU)
                 if (PerformanceCounterCategory.Exists("GPU Adapter Memory"))
                 {
@@ -2542,10 +2564,11 @@ namespace TempPulse
                         string secondaryCounter = _isIntegratedGpu ? "Dedicated Usage" : "Shared Usage";
                         string counterToUse = cat.CounterExists(primaryCounter) ? primaryCounter : secondaryCounter;
 
-                        string chosen = insts[0];
+                        string chosen = null;
                         float maxUsed = -1f;
                         for (int i = 0; i < insts.Length; i++)
                         {
+                            if (!MatchesAdapter(insts[i], _gpuCounterKey)) continue;
                             try
                             {
                                 using (var probe = new PerformanceCounter("GPU Adapter Memory", counterToUse, insts[i], true))
@@ -2556,8 +2579,13 @@ namespace TempPulse
                             }
                             catch { }
                         }
-                        _gpuVramUsedCounter = new PerformanceCounter("GPU Adapter Memory", counterToUse, chosen, true);
-                        _gpuVramUsedCounter.NextValue();
+                        if (chosen != null)
+                        {
+                            _gpuVramUsedCounter = new PerformanceCounter("GPU Adapter Memory", counterToUse, chosen, true);
+                            _gpuVramUsedCounter.NextValue();
+                            // Bind the engine fallback to the same adapter as memory.
+                            if (_gpuCounterKey == null) _gpuCounterKey = InstanceAdapterKey(chosen);
+                        }
                     }
                 }
 
@@ -2570,18 +2598,56 @@ namespace TempPulse
             }
         }
 
-        private static bool IsLikelyIntegratedGpu(string name, float dedicatedVramGb)
+        internal static string AdapterKey(ulong luid)
+        {
+            return luid == 0 ? null : string.Format("luid_0x{0:x8}_0x{1:x8}_", luid >> 32, (uint)luid);
+        }
+
+        internal static string InstanceAdapterKey(string instance)
+        {
+            int start = instance.IndexOf("luid_", StringComparison.OrdinalIgnoreCase);
+            if (start < 0) return null;
+            int end = instance.IndexOf("_phys_", start, StringComparison.OrdinalIgnoreCase);
+            return end <= start ? null : instance.Substring(start, end + 1 - start);
+        }
+
+        internal static bool MatchesAdapter(string instance, string key)
+        {
+            return key == null || instance.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // Do not publish iGPU telemetry under a different vendor's discrete GPU name.
+        internal static bool AcceptsVendor(string name, bool intel)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            if (name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (name.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0) return intel;
+            if (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0) return !intel;
+            return true;
+        }
+
+        internal static bool IsLikelyIntegratedGpu(string name, float dedicatedVramGb)
         {
             if (string.IsNullOrEmpty(name)) return dedicatedVramGb < 0.6f;
+            // Mobile GeForce GTX 680M/780M and Radeon RX Vega are discrete.
+            if (name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Radeon RX Vega", StringComparison.OrdinalIgnoreCase) >= 0) return false;
             if (name.IndexOf("UHD", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("Iris", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("HD Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("Radeon(TM) Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("Radeon Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 name.IndexOf("Vega", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("680M", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("780M", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                name.IndexOf("890M", StringComparison.OrdinalIgnoreCase) >= 0)
+                name.IndexOf("Intel(R) Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Intel Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Arc(TM) Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Arc Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                 name.IndexOf("RX ", StringComparison.OrdinalIgnoreCase) < 0 &&
+                 (name.IndexOf("M Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                  name.EndsWith("M", StringComparison.OrdinalIgnoreCase))))
             {
                 return true;
             }
@@ -2659,7 +2725,7 @@ namespace TempPulse
 
                 for (int i = 0; i < insts.Length && _gpu3dLoadCounters.Count < 48; i++)
                 {
-                    if (insts[i].IndexOf("engtype_3D", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (MatchesAdapter(insts[i], _gpuCounterKey) && insts[i].IndexOf("engtype_3D", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         PerformanceCounter pc = null;
                         try
@@ -2688,7 +2754,7 @@ namespace TempPulse
             float adlTempC = 0f, adlLoadPct = 0f, adlPowerW = 0f;
             int adlGClkMhz = 0, adlVClkMhz = 0, adlFanRpmVal = 0, adlFanPctVal = 0;
 
-            if (_amdAdl != null && _amdAdl.IsActive)
+            if (_amdAdl != null && _amdAdl.IsActive && AcceptsVendor(_gpuName, false))
             {
                 _amdAdl.TryReadTelemetry(
                     out adlTemp, out adlTempC,
@@ -2703,7 +2769,7 @@ namespace TempPulse
             _adlFanPercent = adlFanPctOk ? adlFanPctVal : -1;
             _igclFanRpm = -1;
 
-            if (_intelIgcl != null && _intelIgcl.IsActive)
+            if (_intelIgcl != null && _intelIgcl.IsActive && AcceptsVendor(_gpuName, true))
             {
                 bool igTemp, igLoad, igGClk, igVClk, igPower, igFan;
                 float igTempC, igLoadPct, igPowerW;
@@ -2738,7 +2804,6 @@ namespace TempPulse
                 {
                     _lastGpuCounterRefreshTicks = now;
                     RefreshGenericGpu3dCounters();
-                _lastGpuCounterRefreshTicks = Stopwatch.GetTimestamp();
                     refreshedNow = true;
                 }
 
@@ -2746,35 +2811,43 @@ namespace TempPulse
                 if (!refreshedNow)
                 {
                     float totalLoad = 0f;
+                    bool anyLoad = false;
                     for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
                     {
-                        try { totalLoad += _gpu3dLoadCounters[i].NextValue(); } catch { }
+                        try
+                        {
+                            float value = _gpu3dLoadCounters[i].NextValue();
+                            if (value >= 0f && value <= 100f) { totalLoad += value; anyLoad = true; }
+                        }
+                        catch { }
                     }
                     if (totalLoad > 100f) totalLoad = 100f;
                     Snapshot.GpuLoadPercent = totalLoad;
-                    Snapshot.GpuLoadAvailable = _gpu3dLoadCounters.Count > 0;
+                    Snapshot.GpuLoadAvailable = anyLoad;
                 }
             }
 
+            bool validVram = false;
             if (_gpuVramUsedCounter != null)
             {
                 try
                 {
                     float usedBytes = _gpuVramUsedCounter.NextValue();
-                    if (usedBytes >= 0f)
+                    if (usedBytes >= 0f && !float.IsInfinity(usedBytes))
                     {
                         float usedGb = (float)(usedBytes / (1024.0 * 1024.0 * 1024.0));
                         float totalGb = (_isIntegratedGpu && _gpuFallbackTotalVramGb < 0.6f)
                             ? (Snapshot.RamTotalGb > 1f ? Math.Max(usedGb, Snapshot.RamTotalGb * 0.5f) : 4f)
-                            : (_gpuFallbackTotalVramGb > usedGb ? _gpuFallbackTotalVramGb : Math.Max(4f, usedGb));
+                            : (_gpuFallbackTotalVramGb >= usedGb && _gpuFallbackTotalVramGb > 0 ? _gpuFallbackTotalVramGb : Math.Max(4f, usedGb));
                         Snapshot.VramUsedGb = usedGb;
                         Snapshot.VramTotalGb = totalGb;
                         Snapshot.VramPercent = totalGb > 0f ? Math.Min(100f, usedGb * 100f / totalGb) : 0f;
-                        Snapshot.VramAvailable = true;
+                        validVram = true;
                     }
                 }
                 catch { }
             }
+            Snapshot.VramAvailable = validVram;
 
             // Fill remaining AMD/Intel metrics via ADL2 or HWiNFO/Afterburner shared memory
             float fbTemp = 0f, fbPower = 0f;
@@ -2917,7 +2990,7 @@ namespace TempPulse
                                 int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
                                 if (len < 0) len = 128;
                                 string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
-                                double val = acc.ReadDouble(baseOff + 284);
+                                double val = type == 1 ? SharedCelsius(acc, baseOff) : acc.ReadDouble(baseOff + 284);
 
                                 if (type == 1 && !hasTemp &&
                                     (label.IndexOf("GPU Temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3493,11 +3566,15 @@ namespace TempPulse
             return false;
         }
 
+        // STORAGE_PROPERTY_ID in winioctl.h (48 is StorageDeviceIoCapabilityProperty).
+        internal const uint StorageDeviceProtocol = 50;
+        internal const uint StorageAdapterProtocol = 49;
+
         private static bool TryReadNvmeHealthLogTemp(IntPtr hDevice, out float tempC)
         {
             tempC = 0f;
             // Buffer: STORAGE_PROPERTY_QUERY header (8B) + STORAGE_PROTOCOL_SPECIFIC_DATA (40B) + NVME_HEALTH_INFO_LOG (512B) = 560B
-            uint[] protoProps = { 49u /* StorageDeviceProtocolSpecificProperty */, 48u /* StorageAdapterProtocolSpecificProperty */ };
+            uint[] protoProps = { StorageDeviceProtocol, StorageAdapterProtocol };
             uint[] subVals = { 0xFFFFFFFFu /* NVME_NAMESPACE_ALL */, 0u };
             byte[] buf = new byte[560];
 
@@ -3518,34 +3595,30 @@ namespace TempPulse
                     uint returned;
                     if (!DeviceIoControlBytes(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, buf, (uint)buf.Length, buf, (uint)buf.Length, out returned, IntPtr.Zero))
                         continue;
-                    if (returned < 52)
-                        continue;
+                    if (DecodeNvmeHealth(buf, returned, out tempC)) return true;
+                }
+            }
+            return false;
+        }
 
-                    ulong dataOff = 8UL + (ulong)BitConverter.ToUInt32(buf, 24);
-                    uint dataLen = BitConverter.ToUInt32(buf, 28);
-                    if (dataLen < 3 || dataOff + 3UL > (ulong)returned || dataOff + 3UL > (ulong)buf.Length)
-                        continue;
-
-                    // NVMe Health Info Log bytes 1..2 = Composite Temperature in Kelvin
-                    ushort kelvin = BitConverter.ToUInt16(buf, (int)dataOff + 1);
-                    if (kelvin >= 274 && kelvin <= 395)
-                    {
-                        tempC = kelvin - 273;
-                        return true;
-                    }
-
-                    // Fallback: NVMe Temperature Sensors 1..8 (bytes 200..215, 8 x ushort Kelvin)
-                    for (int s = 0; s < 8; s++)
-                    {
-                        int off = (int)dataOff + 200 + s * 2;
-                        if (off + 2 > (int)returned || off + 2 > buf.Length) break;
-                        ushort sk = BitConverter.ToUInt16(buf, off);
-                        if (sk >= 274 && sk <= 395)
-                        {
-                            tempC = sk - 273;
-                            return true;
-                        }
-                    }
+        internal static bool DecodeNvmeHealth(byte[] buf, uint returned, out float tempC)
+        {
+            tempC = 0;
+            if (buf == null || returned < 51 || returned > buf.Length ||
+                BitConverter.ToUInt32(buf, 8) != 3 || BitConverter.ToUInt32(buf, 12) != 2) return false;
+            ulong offset = 8UL + BitConverter.ToUInt32(buf, 24);
+            uint length = BitConverter.ToUInt32(buf, 28);
+            if (offset < 48 || length < 3 || offset + 3 > returned) return false;
+            int available = (int)Math.Min((ulong)length, returned - offset);
+            for (int i = 0; i <= 8; i++)
+            {
+                int field = i == 0 ? 1 : 200 + (i - 1) * 2;
+                if (field + 2 > available) break;
+                ushort kelvin = BitConverter.ToUInt16(buf, (int)offset + field);
+                if (kelvin >= 274 && kelvin <= 395)
+                {
+                    tempC = kelvin - 273;
+                    return true;
                 }
             }
             return false;
@@ -3689,6 +3762,8 @@ namespace TempPulse
                     if (keyToken.Length < 4) return false;
 
                     int matchedSensorIdx = -1;
+                    string model = driveModel.Trim();
+                    int bestScore = 0;
                     for (uint s = 0; s < numSensors; s++)
                     {
                         long sOff = offSensors + (long)s * szSensor;
@@ -3696,11 +3771,11 @@ namespace TempPulse
                         int slen = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
                         if (slen < 0) slen = 128;
                         string sName = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, slen);
-                        if (sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            matchedSensorIdx = (int)s;
-                            break;
-                        }
+                        int score = sName.IndexOf(model, StringComparison.OrdinalIgnoreCase) >= 0 ? 2 :
+                            (sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0);
+                        if (score > bestScore) { bestScore = score; matchedSensorIdx = (int)s; }
+                        else if (score == bestScore) matchedSensorIdx = -1; // ambiguous disk
+
                     }
                     if (matchedSensorIdx < 0) return false;
 
@@ -3712,7 +3787,7 @@ namespace TempPulse
                         uint sensorIdx = acc.ReadUInt32(baseOff + 4);
                         if ((int)sensorIdx != matchedSensorIdx) continue;
 
-                        double val = acc.ReadDouble(baseOff + 284);
+                        double val = SharedCelsius(acc, baseOff);
                         if (!double.IsNaN(val) && !double.IsInfinity(val) && val > 5.0 && val < 115.0)
                         {
                             tempC = (float)val;
