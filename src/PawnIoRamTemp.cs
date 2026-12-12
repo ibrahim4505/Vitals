@@ -42,6 +42,7 @@ namespace TempPulse
         {
             public byte Address;
             public bool IsDdr5;
+            public float Temperature;
         }
 
         private IntPtr _handle = INVALID_HANDLE_VALUE;
@@ -237,7 +238,7 @@ namespace TempPulse
                     float t;
                     if (ProbeSpd5118(addr, out t))
                     {
-                        _slots.Add(new DimmSlot { Address = addr, IsDdr5 = true });
+                        _slots.Add(new DimmSlot { Address = addr, Temperature = t, IsDdr5 = true });
                         if (t > _lastMaxTemp) _lastMaxTemp = t;
                     }
                 }
@@ -248,7 +249,7 @@ namespace TempPulse
                     float t;
                     if (ProbeJc42(addr, out t))
                     {
-                        _slots.Add(new DimmSlot { Address = addr, IsDdr5 = false });
+                        _slots.Add(new DimmSlot { Address = addr, Temperature = t, IsDdr5 = false });
                         if (t > _lastMaxTemp) _lastMaxTemp = t;
                     }
                 }
@@ -300,6 +301,13 @@ namespace TempPulse
             _lastAttachTicks = 0;
         }
 
+        // Reuse this poll's samples, never issue extra SMBus requests for the UI.
+        internal void CopyTemperatures(RamSamples samples)
+        {
+            foreach (DimmSlot slot in _slots)
+                samples.Add(slot.Address & 7, slot.Temperature);
+        }
+
         public bool TryReadMaxTempC(out float maxTempC)
         {
             maxTempC = _lastMaxTemp;
@@ -343,6 +351,7 @@ namespace TempPulse
                     bool ok = slot.IsDdr5
                         ? ReadSpd5118Temp(slot.Address, out t)
                         : ReadJc42Temp(slot.Address, out t);
+                    slot.Temperature = ok ? t : -1f;
                     if (ok && t > best)
                         best = t;
                 }

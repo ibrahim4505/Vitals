@@ -43,6 +43,22 @@ class Checks
 
     static void ThermalChecks()
     {
+        var pair = new RamSamples();
+        pair.Add(3, 37); pair.Add(1, 48); pair.Add(1, 35);
+        var snapshot = new SystemSnapshot();
+        snapshot.UpdateRamTemps(48, pair);
+        Check(snapshot.RamDegrees == "48°/37°" && snapshot.RamTempC == 48, "sensor order and hottest");
+        Check(snapshot.RamDetails.Contains("RAM 1  48°C") && snapshot.RamDetails.Contains("RAM 2  37°C"), "numbered readings");
+        var partial = new RamSamples();
+        partial.Add(1, -1); partial.Add(3, 37);
+        snapshot.UpdateRamTemps(37, partial);
+        Check(snapshot.RamDegrees == "--/37°", "missing first reading stays in place");
+        var single = new RamSamples();
+        single.Add(3, 37);
+        snapshot.UpdateRamTemps(37, single);
+        Check(!snapshot.MultipleRamTemps && snapshot.RamDegrees == "37°", "single sensor");
+        snapshot.UpdateRamTemps(-1, new RamSamples());
+        Check(snapshot.RamDegrees == "--" && snapshot.RamDetails == null, "clear sleeping modules");
         Check(PawnIoRamTemp.RetrySeconds(1) == 15 && PawnIoRamTemp.RetrySeconds(2) == 60 &&
             PawnIoRamTemp.RetrySeconds(3) < 0, "bounded DIMM scan retries");
         Check(NativeSensorEngine.ZoneKind(@"ACPI\ThermalZone\PCHZ_0") == "PCH", "chipset zone");
@@ -71,14 +87,28 @@ class Checks
                 view.WriteArray(pos + 12, Encoding.ASCII.GetBytes(labels[i]), 0, labels[i].Length);
                 view.Write(pos + 284, values[i]);
             }
+            var samples = new RamSamples();
             float ram, chip, board;
             var buf = new byte[128];
-            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board, samples);
+            Check(samples.ValidCount == 2 && samples.Format(false) == "35°/42°", "distinct SM2 modules");
             Check(ram == 41.5f && chip == 53 && board == 68, "hottest DIMM, distinct PCH and motherboard");
             view.Write(2048 + 328, 2);
             view.Write(2048 + 4 * 328 + 268, (byte)'F');
             NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
             Check(ram == 35 && chip < 0 && board == 68, "ignore GPU, wrong type, units, ranges and invalid index");
+            view.Write(40, 2);
+            for (int i = 0; i < 2; i++)
+            {
+                int pos = 2048 + i * 328;
+                view.Write(pos, 1); view.Write(pos + 4, 3);
+                byte[] label = Encoding.ASCII.GetBytes("DIMM #" + (i + 1) + " Temperature\0");
+                view.WriteArray(pos + 12, label, 0, label.Length);
+                view.Write(pos + 284, 43.0);
+            }
+            samples = new RamSamples();
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board, samples);
+            Check(samples.Format(false) == "43°/43°", "equal numbered modules in one group");
             view.Write(36, int.MaxValue);
             NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
             Check(ram < 0 && chip < 0 && board < 0, "malformed SM2 table");

@@ -236,6 +236,47 @@ namespace TempPulse
         }
     }
 
+    // Keys are stable within a single source, not physical motherboard slot labels.
+    internal sealed class RamSamples
+    {
+        private readonly SortedList<int, float> _values = new SortedList<int, float>(8);
+        public int Count { get { return _values.Count; } }
+        public int ValidCount { get; private set; }
+
+        public void Add(int key, float value)
+        {
+            float old;
+            if (!(value >= 5 && value <= 115)) value = -1f;
+            if (_values.TryGetValue(key, out old))
+            {
+                if (value <= old) return;
+            }
+            else if (Count >= 8) return;
+            if (value > 0 && old <= 0) ValidCount++;
+            _values[key] = value;
+        }
+
+        public void CopyFrom(RamSamples source)
+        {
+            foreach (var value in source._values) Add(value.Key, value.Value);
+        }
+
+        public string Format(bool detailed)
+        {
+            if (ValidCount == 0) return null;
+            var text = new StringBuilder();
+            for (int i = 0; i < Count; i++)
+            {
+                if (i > 0) text.Append(detailed ? "   ·   " : "/");
+                if (detailed) text.Append("RAM ").Append(i + 1).Append("  ");
+                float temperature = _values.Values[i];
+                if (temperature > 0) text.Append(temperature.ToString("0")).Append(detailed ? "°C" : "°");
+                else text.Append("--");
+            }
+            return text.ToString();
+        }
+    }
+
     public sealed class SystemSnapshot
     {
         public string DeviceName { get; set; }
@@ -290,6 +331,21 @@ namespace TempPulse
         public float RamPercent { get; set; }
         public float RamTempC { get; set; }
         public bool RamTempAvailable { get; set; }
+        public string RamDegrees { get; private set; }
+        public string RamDetails { get; private set; }
+        public string RamUnitText { get; private set; }
+        public bool MultipleRamTemps { get; private set; }
+
+        internal void UpdateRamTemps(float maximum, RamSamples samples)
+        {
+            RamTempC = Math.Max(0f, maximum);
+            RamTempAvailable = maximum > 0;
+            MultipleRamTemps = samples.Count > 1 && samples.ValidCount > 0;
+            RamDetails = samples.Format(true);
+            RamDegrees = !RamTempAvailable ? "--" : MultipleRamTemps && samples.Count <= 2
+                ? samples.Format(false) : maximum.ToString("0") + "°";
+            RamUnitText = RamTempAvailable && !MultipleRamTemps ? RamDegrees + "C" : RamDegrees;
+        }
         public string RamType { get; set; }
         public int RamSpeedMhz { get; set; }
         public string RamSpecLabel { get; set; }
@@ -333,6 +389,7 @@ namespace TempPulse
         private readonly PawnIoLaptopEcFan _laptopEcFan;
         private readonly NvApiFanReader _nvApiFan;
         private readonly UniversalFanReader _universalFan;
+        private int _installedDimms;
         private long _lastMemoryThermalTicks;
         private long _retrySharedThermalTicks;
         private readonly List<PerformanceCounter> _ramZones = new List<PerformanceCounter>();
@@ -594,6 +651,7 @@ namespace TempPulse
                     {
                         using (obj)
                         {
+                            _installedDimms++;
                             int smbios = 0;
                             int memType = 0;
                             int cfgSpd = 0;
@@ -1663,14 +1721,18 @@ namespace TempPulse
             _pchZones.Clear();
         }
 
-        private static float ReadNamedZones(List<PerformanceCounter> zones, float min, float max)
+        private static float ReadNamedZones(List<PerformanceCounter> zones, float min, float max, RamSamples samples = null)
         {
             float best = -1f;
+            int zoneIndex = 0;
             foreach (var counter in zones)
             {
+                int index = zoneIndex++;
                 try
                 {
                     float value = counter.NextValue() - 273.15f;
+                    if (samples != null && counter.InstanceName.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0)
+                        samples.Add(index, value);
                     if (value >= min && value <= max && value > best) best = value;
                 }
                 catch { }
@@ -1685,13 +1747,15 @@ namespace TempPulse
             _lastMemoryThermalTicks = now;
             _ramTempReader.TryAutoAttach();
             _pchTempReader.TryAutoAttach();
+            var samples = new RamSamples();
             float ram, chip;
             string rs = "PawnIO", ps = "PawnIO";
             if (!_ramTempReader.TryReadMaxTempC(out ram))
             {
-                ram = ReadNamedZones(_ramZones, 5, 115);
+                ram = ReadNamedZones(_ramZones, 5, 115, samples);
                 rs = ram > 0 ? "Windows" : "none";
             }
+            else _ramTempReader.CopyTemperatures(samples);
             if (!_pchTempReader.TryReadTempC(out chip))
             {
                 chip = ReadNamedZones(_pchZones, 10, 125);
@@ -1699,14 +1763,16 @@ namespace TempPulse
             }
 
             float board = -1f;
-            if ((ram <= 0 || chip <= 0) && now >= _retrySharedThermalTicks)
+            bool missingModule = _installedDimms > 1 && samples.Count < 2;
+            if ((ram <= 0 || chip <= 0 || missingModule) && now >= _retrySharedThermalTicks)
             {
+                var sharedSamples = new RamSamples();
                 float sharedRam = -1f, sharedChip = -1f;
                 try
                 {
                     using (var file = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                     using (var view = file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
-                        ReadSharedThermals(view, _hwInfoNameBuf, out sharedRam, out sharedChip, out board);
+                        ReadSharedThermals(view, _hwInfoNameBuf, out sharedRam, out sharedChip, out board, sharedSamples);
                 }
                 catch (System.IO.FileNotFoundException) { }
                 catch (Exception ex)
@@ -1714,7 +1780,13 @@ namespace TempPulse
                     sharedRam = sharedChip = board = -1f;
                     AppSettings.LogError("Thermal.Shared", ex);
                 }
-                if (ram <= 0 && sharedRam > 0) { ram = sharedRam; rs = "HWiNFO"; }
+                // Never merge sources: a single stick may be reported by all three.
+                if (sharedRam > 0 && (ram <= 0 || (missingModule && sharedSamples.ValidCount >= 2)))
+                {
+                    ram = sharedRam;
+                    samples = sharedSamples;
+                    rs = "HWiNFO";
+                }
                 if (chip <= 0 && sharedChip > 0) { chip = sharedChip; ps = "HWiNFO"; }
                 _retrySharedThermalTicks = rs == "HWiNFO" || ps == "HWiNFO" || board > 0
                     ? 0 : now + Stopwatch.Frequency * 3;
@@ -1727,14 +1799,13 @@ namespace TempPulse
                 else if (_superIoFan != null && _superIoFan.TryReadMotherboardTempC(out board))
                 { chip = board; ps = "SuperIO-MB"; }
             }
-            Snapshot.RamTempC = Math.Max(0, ram);
-            Snapshot.RamTempAvailable = ram > 0;
+            Snapshot.UpdateRamTemps(ram, samples);
             Snapshot.IsBoardTemperature = useBoard && chip > 0;
             Snapshot.PchTempC = Math.Max(0, chip);
             Snapshot.PchTempAvailable = chip > 0;
             if (AppSettings.DiagnosticsEnabled)
                 AppSettings.LogThermal("Thermal", "admin=" + _isAdmin + " driver=" + Snapshot.PawnIoInstalled +
-                    " ram=" + rs + " smbus=" + _ramTempReader.Status + " slots=" + _ramTempReader.DetectedSensorCount +
+                    " ram=" + rs + " modules=" + samples.ValidCount + " smbus=" + _ramTempReader.Status + " slots=" + _ramTempReader.DetectedSensorCount +
                     " chip=" + ps + " pch=" + _pchTempReader.Status);
         }
 
@@ -1745,9 +1816,20 @@ namespace TempPulse
             return Encoding.ASCII.GetString(buffer, 0, len < 0 ? 128 : len).Trim().ToUpperInvariant();
         }
 
+        // Some motherboard groups expose separate numbered DIMM readings instead.
+        private static int NamedDimm(string label)
+        {
+            int start = label.IndexOf("DIMM", StringComparison.Ordinal);
+            if (start < 0) return -1;
+            start += 4;
+            while (start < label.Length && (label[start] == ' ' || label[start] == '#')) start++;
+            if (start >= label.Length || label[start] < '0' || label[start] > '9') return -1;
+            return label[start] - '0';
+        }
+
         // SM2 sensor groups and readings have independent, version-dependent strides.
         internal static void ReadSharedThermals(MemoryMappedViewAccessor view, byte[] buffer,
-            out float ram, out float chip, out float board)
+            out float ram, out float chip, out float board, RamSamples samples = null)
         {
             ram = chip = board = -1f;
             if (view.Capacity < 44 || view.ReadUInt32(0) != 0x53695748) return;
@@ -1756,6 +1838,7 @@ namespace TempPulse
             if (size < 292 || rows < 44 || count > 4096 || count > (view.Capacity - rows) / size ||
                 groupCount > 4096 || groups < 44 || groupSize < 136 || groups > rows ||
                 groupCount > (rows - groups) / groupSize) return;
+            RamSamples named = null;
             long lastGroup = -1;
             string group = "";
             for (int i = 0; i < count; i++)
@@ -1765,7 +1848,7 @@ namespace TempPulse
                 long index = view.ReadUInt32(pos + 4);
                 if (index >= groupCount) continue;
                 double c = view.ReadDouble(pos + 284);
-                if (!(c >= 5 && c <= 125)) continue;
+                bool valid = c >= 5 && c <= 125;
                 if (index != lastGroup)
                 {
                     group = SharedName(view, groups + index * groupSize + 8, buffer);
@@ -1778,23 +1861,34 @@ namespace TempPulse
                     label.Contains("HBM") || label.Contains("JUNCTION") || label.Contains("HOT SPOT") ||
                     label.Contains("LIMIT") || label.Contains("CRITICAL") || label.Contains("MAXIMUM")) continue;
                 int unit = view.ReadByte(pos + 268);
-                if (unit == 'F' || unit == 'K' || view.ReadByte(pos + 269) == 'F' || view.ReadByte(pos + 270) == 'F') continue;
+                if (unit == 'F' || unit == 'K' || view.ReadByte(pos + 269) == 'F' || view.ReadByte(pos + 270) == 'F') valid = false;
                 bool generic = label == "TEMPERATURE" || label == "TEMP" || label == "MODULE TEMPERATURE";
                 if (label.Contains("PCH") || label.Contains("CHIPSET") ||
                     (generic && (group.Contains("PCH") || group.Contains("CHIPSET"))))
                 {
-                    if (c >= 10) chip = Math.Max(chip, (float)c);
+                    if (valid && c >= 10) chip = Math.Max(chip, (float)c);
                 }
                 else if (label.Contains("DIMM") || label.Contains("SPD HUB") || label.Contains("SPD5118") ||
                     label.Contains("TSOD") || label.Contains("RAM TEMP") || label.Contains("MEMORY TEMP") ||
                     (generic && (group.Contains("DIMM") || group.Contains("DDR5") || group.Contains("DDR4") ||
                     group.Contains("SPD HUB") || group.Contains("TSOD"))))
                 {
-                    if (c <= 115) ram = Math.Max(ram, (float)c);
+                    if (valid && c <= 115) ram = Math.Max(ram, (float)c);
+                    // One module can expose several channels, e.g. SPD hub and TSOD.
+                    bool moduleGroup = group.Contains("DIMM") || group.Contains("DDR5") ||
+                        group.Contains("DDR4") || group.Contains("SPD HUB") || group.Contains("TSOD");
+                    if (samples != null && moduleGroup)
+                        samples.Add((int)index, valid ? (float)c : -1f);
+                    else if (samples != null && NamedDimm(label) >= 0)
+                    {
+                        if (named == null) named = new RamSamples();
+                        named.Add(NamedDimm(label), valid ? (float)c : -1f);
+                    }
                 }
-                else if (c >= 10 && (label == "MOTHERBOARD" || label == "MOTHERBOARD TEMPERATURE"))
+                else if (valid && c >= 10 && (label == "MOTHERBOARD" || label == "MOTHERBOARD TEMPERATURE"))
                     board = Math.Max(board, (float)c);
             }
+            if (named != null && samples.Count == 0) samples.CopyFrom(named);
         }
 
         private bool TryReadFallbackVramClock(out int clockMhz)

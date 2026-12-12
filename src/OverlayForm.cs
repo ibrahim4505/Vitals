@@ -877,9 +877,9 @@ namespace TempPulse
                             x = InlineToken(g, "RAM", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
                             if (_settings.ShowRamTemp)
                             {
-                                string rt = snap.RamTempAvailable ? string.Format("{0:0}°", snap.RamTempC) : "--";
+                                string rt = snap.RamDegrees ?? "--";
                                 Color rtc = snap.RamTempAvailable ? GetVividRamTempColor(snap.RamTempC) : LabelColor;
-                                x = InlineFixedLeftToken(g, rt, _fVal, rtc, x, ty, S(34), S(5), draw);
+                                x = InlineFixedLeftToken(g, rt, _fVal, rtc, x, ty, S(snap.MultipleRamTemps ? 70 : 34), S(5), draw);
                             }
                             if (_settings.ShowRam)
                             {
@@ -960,7 +960,9 @@ namespace TempPulse
             else if (_settings.ShowVramClock)
                 needW = Math.Max(needW, S(146));
 
-            if (_settings.ShowRam && _settings.ShowRamTemp)
+            if (_settings.ShowRamTemp && snap.MultipleRamTemps)
+                needW = Math.Max(needW, S(_settings.ShowRam ? 258 : 148));
+            else if (_settings.ShowRam && _settings.ShowRamTemp)
                 needW = Math.Max(needW, S(224));
             else if (_settings.ShowRam)
                 needW = Math.Max(needW, S(206));
@@ -1277,9 +1279,10 @@ namespace TempPulse
                             }
                             if (_settings.ShowRamTemp)
                             {
-                                string rTemp = snap.RamTempAvailable ? string.Format("{0:0}°C", snap.RamTempC) : "--";
+                                string rTemp = snap.RamUnitText ?? "--";
+                                int tempWidth = S(snap.MultipleRamTemps ? 80 : 42);
                                 Color rTempCol = snap.RamTempAvailable ? GetVividRamTempColor(snap.RamTempC) : LabelColor;
-                                DrawRightShadowText(g, rTemp, _fVal, rTempCol, rx - S(42), y, S(42), S(24));
+                                DrawRightShadowText(g, rTemp, _fVal, rTempCol, rx - tempWidth, y, tempWidth, S(24));
                             }
                             y += S(21);
                             prevWasPerf = false;

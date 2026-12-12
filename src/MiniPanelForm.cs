@@ -1804,7 +1804,8 @@ namespace TempPulse
             for (int i = 0; i < snap.Drives.Count; i++)
                 if (snap.Drives[i].Available || snap.Drives[i].HasDiskCapacity) driveRows++;
 
-            int c2H = 44 + (6 + driveRows) * 34 + 14;
+            string modules = snap.RamDetails;
+            int c2H = 44 + (6 + driveRows + (modules == null ? 0 : 1)) * 34 + 14;
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
@@ -1824,7 +1825,10 @@ namespace TempPulse
             iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("PawnIO Donanım Sürücüsü"), snap.PawnIoActive ? UiText.Get("Etkin (RAPL)") : (snap.PawnIoInstalled ? UiText.Get("Kurulu · RAPL etkin değil") : UiText.Get("Kurulu değil")), snap.PawnIoActive ? T.StatusCool : T.StatusWarm);
             iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Bellek (RAM)"),
                 (snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("{0:0.0} / {1:0.0} GB (%{2:0})"), snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent) : "--") +
-                (!string.IsNullOrEmpty(snap.RamSpecLabel) && snap.RamSpecLabel != "RAM · PCH" ? ("  ·  " + snap.RamSpecLabel) : ""), TextPrimary);
+                (!string.IsNullOrEmpty(snap.RamSpecLabel) && snap.RamSpecLabel != "RAM · PCH" ? ("  ·  " + snap.RamSpecLabel) : ""), TextPrimary, 112);
+
+            if (modules != null)
+                iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("RAM SICAKLIĞI (°C)"), modules, TextPrimary, 158);
 
             for (int i = 0; i < snap.Drives.Count; i++)
             {
@@ -1842,16 +1846,16 @@ namespace TempPulse
             return y - startY;
         }
 
-        private int DrawDiagRow(Graphics g, int x, int w, int y, string key, string val, Color valCol)
+        private int DrawDiagRow(Graphics g, int x, int w, int y, string key, string val, Color valCol, int split = 210)
         {
             Rectangle r = new Rectangle(x, y, w, 28);
             PanelDashboardRenderer.FillRoundRect(g, r, 7f, BgSub, Hairline, 1f);
             using (SolidBrush kb = new SolidBrush(TextMuted))
             using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(key, _fUi, kb, new Rectangle(r.X + 12, r.Y, 196, r.Height), sf);
+                g.DrawString(key, _fUi, kb, new Rectangle(r.X + 12, r.Y, split - 14, r.Height), sf);
             using (SolidBrush vb = new SolidBrush(valCol))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(val, _fSub, vb, new Rectangle(r.X + 210, r.Y, r.Width - 222, r.Height), sf);
+                g.DrawString(val, _fSub, vb, new Rectangle(r.X + split, r.Y, r.Width - split - 12, r.Height), sf);
             return y + 34;
         }
 
