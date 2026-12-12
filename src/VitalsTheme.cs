@@ -643,47 +643,28 @@ namespace TempPulse
     /// </summary>
     public static class VitalsBranding
     {
-        public static void DrawVLogo(Graphics g, RectangleF bounds, Color accentColor, Color secondaryColor, bool drawFrame)
+        private static readonly PointF[] Pulse = {
+            new PointF(0,74), new PointF(84,74), new PointF(141,200),
+            new PointF(196,74), new PointF(250,74), new PointF(283,0),
+            new PointF(315,84), new PointF(323,74), new PointF(379,74),
+            new PointF(379,100), new PointF(335,100), new PointF(305,133),
+            new PointF(281,63), new PointF(176,294), new PointF(101,294)
+        };
+
+        public static void DrawVLogo(Graphics g, RectangleF bounds)
         {
-            SmoothingMode prevSm = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            float x = bounds.X;
-            float y = bounds.Y;
-            float s = Math.Min(bounds.Width, bounds.Height);
-
-            if (drawFrame)
+            float scale = Math.Min(bounds.Width / 379f, bounds.Height / 294f);
+            GraphicsState saved = g.Save();
+            try
             {
-                using (SolidBrush bg = new SolidBrush(Color.FromArgb(255, 16, 16, 20)))
-                    g.FillRectangle(bg, x, y, s, s);
-                using (Pen bp = new Pen(Color.FromArgb(255, 58, 58, 70), Math.Max(1f, s * 0.05f)))
-                    g.DrawRectangle(bp, x + 0.5f, y + 0.5f, s - 1f, s - 1f);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TranslateTransform(bounds.X + (bounds.Width - 379f * scale) / 2f,
+                    bounds.Y + (bounds.Height - 294f * scale) / 2f);
+                g.ScaleTransform(scale, scale);
+                using (SolidBrush brush = new SolidBrush(Color.FromArgb(255, 107, 26)))
+                    g.FillPolygon(brush, Pulse);
             }
-
-            // Left structural leg (crisp primary stroke)
-            PointF[] leftLeg =
-            {
-                new PointF(x + s * 0.14f, y + s * 0.16f),
-                new PointF(x + s * 0.35f, y + s * 0.16f),
-                new PointF(x + s * 0.51f, y + s * 0.65f),
-                new PointF(x + s * 0.44f, y + s * 0.84f)
-            };
-
-            // Right rising precision leg (accent stroke with clean diagonal cut)
-            PointF[] rightLeg =
-            {
-                new PointF(x + s * 0.475f, y + s * 0.85f),
-                new PointF(x + s * 0.575f, y + s * 0.85f),
-                new PointF(x + s * 0.86f, y + s * 0.16f),
-                new PointF(x + s * 0.665f, y + s * 0.16f)
-            };
-
-            using (SolidBrush bLeft = new SolidBrush(secondaryColor))
-                g.FillPolygon(bLeft, leftLeg);
-            using (SolidBrush bRight = new SolidBrush(accentColor))
-                g.FillPolygon(bRight, rightLeg);
-
-            g.SmoothingMode = prevSm;
+            finally { g.Restore(saved); }
         }
     }
 }

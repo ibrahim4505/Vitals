@@ -1437,20 +1437,25 @@ namespace TempPulse
                 g.DrawLine(guide, rect.X, midY, rect.Right, midY);
 
             float[] data = snap.FrameTimeHistory;
-            int n = (data != null) ? Math.Min(snap.FrameTimeHistoryCount, data.Length) : 0;
-            if (n < 2 || data == null || snap.Fps < 0)
+            int n = 0;
+            float[] copy = null;
+            if (data != null)
+            {
+                lock (data)
+                {
+                    n = Math.Min(snap.FrameTimeHistoryCount, data.Length);
+                    if (n >= 2)
+                    {
+                        copy = new float[n];
+                        Array.Copy(data, copy, n);
+                    }
+                }
+            }
+            if (n < 2 || snap.Fps < 0)
             {
                 using (Pen idlePen = new Pen(Color.FromArgb(170, 120, 145, 178), 1.5f))
                     g.DrawLine(idlePen, rect.X + 2, midY, rect.Right - 2, midY);
                 return;
-            }
-
-            float[] copy = new float[n];
-            lock (snap.FrameTimeLock)
-            {
-                n = Math.Min(snap.FrameTimeHistoryCount, data.Length);
-                if (n < 2) return;
-                Array.Copy(data, 0, copy, 0, n);
             }
 
             float maxMs = 33.3f;

@@ -826,8 +826,11 @@ namespace TempPulse
             int ftCount;
             float ftMs;
             int lowFps;
-            _fpsTracker.CopyFrameTimes(snap.FrameTimeHistory, out ftCount, out ftMs, out lowFps, fps);
-            snap.FrameTimeHistoryCount = ftCount;
+            lock (snap.FrameTimeHistory)
+            {
+                _fpsTracker.CopyFrameTimes(snap.FrameTimeHistory, out ftCount, out ftMs, out lowFps, fps);
+                snap.FrameTimeHistoryCount = ftCount;
+            }
             snap.FrameTimeMs = ftMs;
             snap.FpsOnePercentLow = lowFps;
         }
