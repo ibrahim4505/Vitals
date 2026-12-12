@@ -16,6 +16,7 @@ namespace TempPulse
     /// </summary>
     public sealed class OverlayForm : Form
     {
+        private readonly StringFormat _typographic = StringFormat.GenericTypographic;
         private readonly NativeSensorEngine _engine;
         private readonly AppSettings _settings;
         private readonly uint _currentPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
@@ -54,7 +55,21 @@ namespace TempPulse
         private static readonly Color WattColor = Color.FromArgb(255, 255, 218, 0);
         private static readonly Color FanColor = Color.FromArgb(255, 130, 225, 255);
         private Color ShadowColor { get { return ActiveTheme.HudShadow; } }
-        private readonly StringFormat _noWrapMeasureFmt = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
+        private readonly StringFormat _noWrapMeasureFmt;
+        private readonly StringFormat _rightFormat;
+        private readonly SolidBrush _shadowBrush = new SolidBrush(Color.Black);
+        private readonly SolidBrush _textBrush = new SolidBrush(Color.White);
+
+        // Bounded by position, never by the number of distinct FPS or clock values.
+        private struct TokenWidth
+        {
+            public string Text;
+            public Font Font;
+            public int Width;
+        }
+        private readonly TokenWidth[] _stripWidths = new TokenWidth[48];
+        private int _tokenIndex;
+        private bool _scaledStrip;
 
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
@@ -94,6 +109,8 @@ namespace TempPulse
 
         public OverlayForm(NativeSensorEngine engine, AppSettings settings, Action onMoveModeChanged = null)
         {
+            _noWrapMeasureFmt = new StringFormat(_typographic) { FormatFlags = StringFormatFlags.NoWrap };
+            _rightFormat = new StringFormat(_noWrapMeasureFmt) { Alignment = StringAlignment.Far };
             _engine = engine;
             _settings = settings;
             _onMoveModeChanged = onMoveModeChanged;
@@ -254,6 +271,7 @@ namespace TempPulse
             if (_appliedScalePercent == targetScale && _fLabel != null)
                 return;
 
+            Array.Clear(_stripWidths, 0, _stripWidths.Length);
             DisposeFonts();
             _appliedScalePercent = targetScale;
             _scale = targetScale / 100f;
@@ -489,6 +507,7 @@ namespace TempPulse
 
             Rectangle area = HudArea();
             Size fit = FitHud(targetW, targetH, area.Size);
+            _scaledStrip = fit.Width != targetW || fit.Height != targetH;
             EnsureSurface(fit.Width, fit.Height);
 
             using (Graphics g = Graphics.FromImage(_surface))
@@ -656,6 +675,7 @@ namespace TempPulse
 
         private int LayoutStrip(Graphics g, bool draw)
         {
+            _tokenIndex = 0;
             var snap = _engine.Snapshot;
             int warn = _settings.WarnThresholdC;
             int x = S(9);
@@ -1291,20 +1311,32 @@ namespace TempPulse
             }
         }
 
+        private int StripTextWidth(Graphics g, string text, Font font, bool draw)
+        {
+            int i = _tokenIndex++;
+            // A scaled drawing context can use different glyph rounding.
+            if (i >= _stripWidths.Length || (draw && _scaledStrip))
+                return (int)Math.Ceiling(g.MeasureString(text, font, 2048, _noWrapMeasureFmt).Width);
+            if (_stripWidths[i].Font != font || _stripWidths[i].Text != text)
+            {
+                int width = (int)Math.Ceiling(g.MeasureString(text, font, 2048, _noWrapMeasureFmt).Width);
+                _stripWidths[i] = new TokenWidth { Font = font, Text = text, Width = width };
+            }
+            return _stripWidths[i].Width;
+        }
+
         private int InlineToken(Graphics g, string text, Font font, Color color, int x, int y, int padAfter, bool draw)
         {
             if (draw)
             {
                 DrawShadowText(g, text, font, color, x, y);
             }
-            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
-            return x + (int)Math.Ceiling(sz.Width) + padAfter;
+            return x + StripTextWidth(g, text, font, draw) + padAfter;
         }
 
         private int InlineFixedLeftToken(Graphics g, string text, Font font, Color color, int x, int y, int fixedWidth, int padAfter, bool draw)
         {
-            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
-            int textW = (int)Math.Ceiling(sz.Width);
+            int textW = StripTextWidth(g, text, font, draw);
             int w = Math.Max(fixedWidth, textW);
             if (draw)
             {
@@ -1315,8 +1347,7 @@ namespace TempPulse
 
         private int InlineFixedToken(Graphics g, string text, Font font, Color color, int x, int y, int fixedWidth, int padAfter, bool draw)
         {
-            SizeF sz = g.MeasureString(text, font, 2048, _noWrapMeasureFmt);
-            int textW = (int)Math.Ceiling(sz.Width);
+            int textW = StripTextWidth(g, text, font, draw);
             int w = Math.Max(fixedWidth, textW);
             if (draw)
             {
@@ -1347,31 +1378,20 @@ namespace TempPulse
 
         private void DrawShadowText(Graphics g, string text, Font font, Color color, int x, int y)
         {
-            using (SolidBrush sb = new SolidBrush(ShadowColor))
-            {
-                g.DrawString(text, font, sb, x + 1, y + 1, StringFormat.GenericTypographic);
-                g.DrawString(text, font, sb, x, y + 1, StringFormat.GenericTypographic);
-            }
-            using (SolidBrush fb = new SolidBrush(color))
-                g.DrawString(text, font, fb, x, y, StringFormat.GenericTypographic);
+            _shadowBrush.Color = ShadowColor;
+            _textBrush.Color = color;
+            g.DrawString(text, font, _shadowBrush, x + 1, y + 1, _typographic);
+            g.DrawString(text, font, _shadowBrush, x, y + 1, _typographic);
+            g.DrawString(text, font, _textBrush, x, y, _typographic);
         }
 
         private void DrawRightShadowText(Graphics g, string text, Font font, Color color, int x, int y, int width, int height)
         {
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic)
-            {
-                Alignment = StringAlignment.Far,
-                FormatFlags = StringFormatFlags.NoWrap
-            })
-            {
-                using (SolidBrush sb = new SolidBrush(ShadowColor))
-                {
-                    g.DrawString(text, font, sb, new RectangleF(x + 1, y + 1, width, height), sf);
-                    g.DrawString(text, font, sb, new RectangleF(x, y + 1, width, height), sf);
-                }
-                using (SolidBrush fb = new SolidBrush(color))
-                    g.DrawString(text, font, fb, new RectangleF(x, y, width, height), sf);
-            }
+            _shadowBrush.Color = ShadowColor;
+            _textBrush.Color = color;
+            g.DrawString(text, font, _shadowBrush, new RectangleF(x + 1, y + 1, width, height), _rightFormat);
+            g.DrawString(text, font, _shadowBrush, new RectangleF(x, y + 1, width, height), _rightFormat);
+            g.DrawString(text, font, _textBrush, new RectangleF(x, y, width, height), _rightFormat);
         }
 
         private static string FormatFanText(bool available, int rpm, int pct)
@@ -1554,7 +1574,11 @@ namespace TempPulse
             {
                 if (_surface != null) { _surface.Dispose(); _surface = null; }
                 _measureBmp.Dispose();
+                _typographic.Dispose();
                 _noWrapMeasureFmt.Dispose();
+                _rightFormat.Dispose();
+                _shadowBrush.Dispose();
+                _textBrush.Dispose();
                 DisposeFonts();
             }
             base.Dispose(disposing);

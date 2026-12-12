@@ -18,6 +18,7 @@ namespace TempPulse
     /// </summary>
     public sealed class MiniPanelForm : Form
     {
+        private readonly StringFormat _typographic = StringFormat.GenericTypographic;
         private readonly NativeSensorEngine _engine;
         private readonly AppSettings _settings;
         private readonly Action _onSettingsChanged;
@@ -224,6 +225,12 @@ namespace TempPulse
             bool shouldRun = Visible && WindowState != FormWindowState.Minimized && _view == PanelView.Dashboard;
             if (shouldRun)
             {
+                var snap = _engine.Snapshot;
+                shouldRun = ComputeFanAngularVelocity(snap.CpuFanAvailable, snap.CpuFanRpm, -1) > 0 ||
+                            ComputeFanAngularVelocity(snap.GpuFanAvailable, snap.GpuFanRpm, snap.GpuFanPercent) > 0;
+            }
+            if (shouldRun)
+            {
                 if (!_fanAnimTimer.Enabled)
                 {
                     _lastAnimSec = _animClock.Elapsed.TotalSeconds;
@@ -267,7 +274,13 @@ namespace TempPulse
                 if (_gpuFanAngle >= TwoPi) _gpuFanAngle -= TwoPi;
             }
 
-            // Repaint only the dashboard content viewport for minimal CPU usage and zero flicker
+            Rectangle fans = StudioAnimationArea();
+            if (!fans.IsEmpty)
+            {
+                Invalidate(fans);
+                return;
+            }
+            // Other layouts use inline fans, so retain the normal paint path.
             Invalidate(new Rectangle(SidebarW + 1, HeaderH + 1, Math.Max(1, Width - SidebarW - 2), Math.Max(1, Height - HeaderH - 2)));
         }
 
@@ -410,6 +423,7 @@ namespace TempPulse
         public void RefreshData()
         {
             if (!Visible || WindowState == FormWindowState.Minimized) return;
+            SyncFanAnimTimer();
             if (BackColor != BgCanvas) BackColor = BgCanvas;
             if (!_draggingWindow && !_resizingWindow &&
                 (_appliedSettingsWidth != TargetPanelWidth || _appliedSettingsHeight != TargetPanelHeight))
@@ -772,11 +786,37 @@ namespace TempPulse
             });
         }
 
+        private Rectangle StudioAnimationArea()
+        {
+            if (_view != PanelView.Dashboard || _settings.PanelUi != PanelUiStyle.VitalsStudio ||
+                _resizingWindow || T.BgHeader.A != 255) return Rectangle.Empty;
+            Rectangle area = _dashRenderer.StudioFanBounds;
+            if (area.IsEmpty) return Rectangle.Empty;
+            area.Offset(SidebarW + 1, 0);
+            area.Inflate(2, 2);
+            if (area.Top <= HeaderH || area.Bottom >= Height - 12 || area.Right >= Width - 12)
+                return Rectangle.Empty;
+            return area;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.None;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            // Coalesced input, layout and data invalidations need a full paint and fresh hit targets.
+            Rectangle fans = StudioAnimationArea();
+            if (!fans.IsEmpty && e.ClipRectangle == fans)
+            {
+                using (var bg = new SolidBrush(T.BgHeader)) g.FillRectangle(bg, fans);
+                GraphicsState saved = g.Save();
+                g.TranslateTransform(SidebarW + 1, 0);
+                _dashRenderer.SetFanAngles(_cpuFanAngle, _gpuFanAngle);
+                _dashRenderer.DrawStudioFans(g, T, _engine.Snapshot);
+                g.Restore(saved);
+                return;
+            }
 
             _buttons.Clear();
             _scaleTrackScreenRect = Rectangle.Empty;
@@ -1087,7 +1127,7 @@ namespace TempPulse
                 int simX = 0;
                 for (int pi = 0; pi < _hudProfiles.Count; pi++)
                 {
-                    int pw = Math.Max(72, Math.Min(172, (int)Math.Ceiling(g.MeasureString(_hudProfiles[pi].Name, _fMicro, 160, StringFormat.GenericTypographic).Width) + 22));
+                    int pw = Math.Max(72, Math.Min(172, (int)Math.Ceiling(g.MeasureString(_hudProfiles[pi].Name, _fMicro, 160, _typographic).Width) + 22));
                     if (simX > 0 && simX + pw > iw)
                     {
                         profRows++;
@@ -1179,7 +1219,7 @@ namespace TempPulse
                 for (int pi = 0; pi < _hudProfiles.Count; pi++)
                 {
                     HudProfile prof = _hudProfiles[pi];
-                    int pw = Math.Max(72, Math.Min(172, (int)Math.Ceiling(g.MeasureString(prof.Name, _fMicro, 160, StringFormat.GenericTypographic).Width) + 22));
+                    int pw = Math.Max(72, Math.Min(172, (int)Math.Ceiling(g.MeasureString(prof.Name, _fMicro, 160, _typographic).Width) + 22));
                     if (px > ix && px + pw > ix + iw)
                     {
                         px = ix;
@@ -2282,6 +2322,7 @@ namespace TempPulse
                     _fanAnimTimer.Dispose();
                 }
                 _dashRenderer.Dispose();
+                _typographic.Dispose();
                 _fBrand.Dispose();
                 _fNav.Dispose();
                 _fMicro.Dispose();

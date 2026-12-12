@@ -41,6 +41,18 @@ class Checks
 
     static void Main()
     {
+        var settings = new AppSettings();
+        settings.MoveSection(HudSection.Gpu, -1);
+        var custom = settings.HudOrder.ToArray();
+        for (int i = 0; i < 1000; i++) settings.NormalizeHudOrder();
+        Check(settings.HudOrder.Count == custom.Length && settings.HudOrder[0] == HudSection.Gpu, "custom order");
+        for (int i = 0; i < custom.Length; i++) Check(settings.HudOrder[i] == custom[i], "preserve order");
+        settings.HudOrder[1] = settings.HudOrder[0];
+        settings.HudOrder[2] = (HudSection)999;
+        settings.NormalizeHudOrder();
+        Check(settings.HudOrder.Count == 9 && settings.HudOrder[0] == HudSection.Gpu, "repair order");
+        foreach (var section in custom) Check(settings.HudOrder.Contains(section), "restore missing section");
+
         Size screen = new Size(1366, 768);
         Check(OverlayForm.FitHud(1785, 34, screen) == new Size(1366, 26), "strip");
         Check(OverlayForm.FitHud(500, 1000, screen) == new Size(384, 768), "box");
