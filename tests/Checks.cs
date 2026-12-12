@@ -146,6 +146,20 @@ class Checks
         Check(settings.HudOrder.Count == 9 && settings.HudOrder[0] == HudSection.Gpu, "repair order");
         foreach (var section in custom) Check(settings.HudOrder.Contains(section), "restore missing section");
 
+        using (var left = OverlayForm.CreateHudFormat(StringAlignment.Near))
+        using (var right = OverlayForm.CreateHudFormat(StringAlignment.Far))
+        using (var icon = new Bitmap(32, 32))
+        using (var graphics = Graphics.FromImage(icon))
+        {
+            TrayIconRenderer.DrawPreview(graphics, new Rectangle(0, 0, 32, 32), (TrayIconStyle)0,
+                VitalsThemes.Get(settings.UiTheme), "42", "CPU", Color.Blue, 0.5f);
+            Check(left.Alignment == StringAlignment.Near && left.LineAlignment == StringAlignment.Near,
+                "tray rendering preserves top-left HUD anchor");
+            Check(right.Alignment == StringAlignment.Far && right.LineAlignment == StringAlignment.Near,
+                "box values use the same row origin");
+            Check(left.FormatFlags == right.FormatFlags && (left.FormatFlags & StringFormatFlags.NoWrap) != 0,
+                "consistent single-line HUD metrics");
+        }
         Size screen = new Size(1366, 768);
         Check(OverlayForm.FitHud(1785, 34, screen) == new Size(1366, 26), "strip");
         Check(OverlayForm.FitHud(500, 1000, screen) == new Size(384, 768), "box");
