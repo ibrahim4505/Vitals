@@ -100,11 +100,11 @@ namespace TempPulse
             }
         }
 
-        public void Reset()
+        public void Reset(bool keepCurrent = true)
         {
             lock (_sync)
             {
-                if (_count > 0)
+                if (keepCurrent && _count > 0)
                 {
                     _min = _current;
                     _max = _current;
@@ -113,6 +113,7 @@ namespace TempPulse
                 }
                 else
                 {
+                    _current = 0f;
                     _min = float.MaxValue;
                     _max = float.MinValue;
                     _sum = 0.0;
@@ -252,6 +253,7 @@ namespace TempPulse
         public bool CpuClockAvailable { get; set; }
         public float CpuPowerWatts { get; set; }
         public bool CpuPowerAvailable { get; set; }
+        public bool CpuPowerFromPawnIo { get; set; }
         public bool CpuPowerEstimated { get; set; }
 
         public string FormatCpuPower(string format)
@@ -303,6 +305,7 @@ namespace TempPulse
         public float FrameTimeMs { get; set; }
         public float[] FrameTimeHistory { get; set; }
         public int FrameTimeHistoryCount { get; set; }
+        public bool FpsTrackingActive { get; set; }
         public bool FpsRequiresAdmin { get; set; }
 
         public bool IsAdmin { get; set; }
@@ -571,8 +574,8 @@ namespace TempPulse
         {
             Snapshot.Cpu.ResetMinMax();
             Snapshot.Gpu.ResetMinMax();
-            if (Snapshot.CpuPowerStats != null) Snapshot.CpuPowerStats.Reset();
-            if (Snapshot.GpuPowerStats != null) Snapshot.GpuPowerStats.Reset();
+            if (Snapshot.CpuPowerStats != null) Snapshot.CpuPowerStats.Reset(Snapshot.CpuPowerAvailable);
+            if (Snapshot.GpuPowerStats != null) Snapshot.GpuPowerStats.Reset(Snapshot.GpuPowerAvailable);
             for (int i = 0; i < Snapshot.Drives.Count; i++)
                 Snapshot.Drives[i].ResetMinMax();
         }
@@ -1259,10 +1262,12 @@ namespace TempPulse
                 }
             }
 
+            Snapshot.CpuPowerFromPawnIo = false;
             // 1. Exact hardware RAPL via PawnIO (Intel MSR 0x611 / AMD MSR 0xC001029B)
             float hwWatts;
             if (_pawnIo != null && _pawnIo.TryReadPackageWatts(out hwWatts))
             {
+                Snapshot.CpuPowerFromPawnIo = true;
                 Snapshot.CpuPowerWatts = hwWatts;
                 Snapshot.CpuPowerAvailable = true;
                 Snapshot.CpuPowerEstimated = false;
@@ -4028,7 +4033,7 @@ namespace TempPulse
         private static float GetUsedRamMb()
         {
             MEMORYSTATUSEX_CLEAN mem = new MEMORYSTATUSEX_CLEAN { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX_CLEAN)) };
-            if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0) return 0f;
+            if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0 || mem.ullAvailPhys > mem.ullTotalPhys) return -1f;
             ulong used = mem.ullTotalPhys > mem.ullAvailPhys ? (mem.ullTotalPhys - mem.ullAvailPhys) : 0UL;
             return (float)(used / (1024.0 * 1024.0));
         }
@@ -4044,7 +4049,8 @@ namespace TempPulse
                 TryEnablePrivilege("SeIncreaseQuotaPrivilege");
 
                 // 1. Safely trim accessible non-critical idle user process working sets (skip self & foreground app/game)
-                int selfPid = Process.GetCurrentProcess().Id;
+                int selfPid;
+                using (var self = Process.GetCurrentProcess()) selfPid = self.Id;
                 int fgPid = -1;
                 try
                 {
@@ -4105,7 +4111,12 @@ namespace TempPulse
             }
             catch { }
 
-            float afterMb = GetUsedRamMb();
+            return FreedMb(beforeMb, GetUsedRamMb());
+        }
+
+        internal static float FreedMb(float beforeMb, float afterMb)
+        {
+            if (!(beforeMb >= 0 && afterMb >= 0) || float.IsInfinity(beforeMb) || float.IsInfinity(afterMb)) return -1f;
             float freed = beforeMb - afterMb;
             return freed > 0f ? freed : 0f;
         }
