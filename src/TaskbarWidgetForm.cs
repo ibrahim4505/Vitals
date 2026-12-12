@@ -350,7 +350,7 @@ namespace TempPulse
 
             if (_settings.TrayShowRam)
             {
-                string txt = snap.RamTotalGb > 0.1f ? string.Format("%{0:0}", snap.RamPercent) : "--";
+                string txt = snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--";
                 Color col = snap.RamPercent >= 90f ? th.StatusCritical : (snap.RamPercent >= 75f ? th.StatusWarm : th.TextPrimary);
                 x = DrawChip(g, "RAM", RamAccent, txt, col, x, yLbl, yVal, height, 34, ref hasItem, draw);
             }

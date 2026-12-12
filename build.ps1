@@ -9,6 +9,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $outExe = Join-Path $root "Vitals.exe"
 $iconPath = Join-Path $root "src\res\Vitals.ico"
 $sources = @(
+    (Join-Path $root "src\UiText.cs"),
     (Join-Path $root "src\VitalsTheme.cs"),
     (Join-Path $root "src\Settings.cs"),
     (Join-Path $root "src\PawnIoRapl.cs"),

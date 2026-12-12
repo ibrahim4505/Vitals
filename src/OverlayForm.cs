@@ -677,7 +677,7 @@ namespace TempPulse
                                 bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
                                 string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
                                 Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
-                                x = InlineToken(g, "%1 FPS", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                                x = InlineToken(g, UiText.Get("%1 FPS"), _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
                                 x = InlineFixedLeftToken(g, lowText, _fVal, lowCol, x, ty, S(36), S(4), draw);
                                 hasPerfItem = true;
                             }
@@ -723,7 +723,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowGpuLoad)
                             {
-                                string gl = snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--";
+                                string gl = snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--";
                                 Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
                                 x = InlineFixedLeftToken(g, gl, _fSubBold, glc, x, ty + S0(1), S(38), S(5), draw);
                             }
@@ -776,7 +776,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowCpuLoad)
                             {
-                                x = InlineFixedLeftToken(g, string.Format("%{0:0}", snap.CpuLoadPercent), _fSubBold, ValueColor, x, ty + S0(1), S(38), S(5), draw);
+                                x = InlineFixedLeftToken(g, string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent), _fSubBold, ValueColor, x, ty + S0(1), S(38), S(5), draw);
                             }
                             if (_settings.ShowCpuClock)
                             {
@@ -1050,7 +1050,7 @@ namespace TempPulse
                                         bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
                                         string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
                                         Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
-                                        DrawShadowText(g, "%1 FPS", _fLabel, LabelColor, S(54), y + S(3));
+                                        DrawShadowText(g, UiText.Get("%1 FPS"), _fLabel, LabelColor, S(54), y + S(3));
                                         DrawShadowText(g, lowText, _fVal, lowCol, S(102), y + S(2));
                                     }
                                 }
@@ -1059,7 +1059,7 @@ namespace TempPulse
                                     bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
                                     string lowText = hasLow ? snap.FpsOnePercentLow.ToString() : "--";
                                     Color lowCol = hasLow ? GetFpsColor(snap.FpsOnePercentLow) : LabelColor;
-                                    DrawShadowText(g, "%1 FPS", _fLabel, LabelColor, S(9), y + S(3));
+                                    DrawShadowText(g, UiText.Get("%1 FPS"), _fLabel, LabelColor, S(9), y + S(3));
                                     DrawRightShadowText(g, lowText, hasLow ? _fFpsVal : _fSubBold, lowCol, w - S(88), y, S(79), S(26));
                                 }
                                 y += S(23);
@@ -1118,7 +1118,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowGpuLoad)
                             {
-                                string gLoad = snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--";
+                                string gLoad = snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--";
                                 Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
                                 DrawRightShadowText(g, gLoad, _fSubBold, glc, rx - S(40), y + S0(1), S(40), S(24));
                                 rx -= S(44);
@@ -1167,7 +1167,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowCpuLoad)
                             {
-                                DrawRightShadowText(g, string.Format("%{0:0}", snap.CpuLoadPercent), _fSubBold, ValueColor, rx - S(40), y + S0(1), S(40), S(24));
+                                DrawRightShadowText(g, string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent), _fSubBold, ValueColor, rx - S(40), y + S0(1), S(40), S(24));
                                 rx -= S(44);
                             }
                             if (_settings.ShowCpuTemp)
@@ -1363,7 +1363,7 @@ namespace TempPulse
         {
             if (!available) return "--";
             if (rpm >= 0) return rpm + "RPM";
-            if (pct >= 0) return "F%" + pct;
+            if (pct >= 0) return "F" + UiText.Percent(pct);
             return "--";
         }
 
@@ -1417,7 +1417,7 @@ namespace TempPulse
             }
             else if (snap.FpsRequiresAdmin)
             {
-                fpsText = "Yönetici";
+                fpsText = UiText.Get("Yönetici");
                 fpsColor = VividYellow;
             }
             else

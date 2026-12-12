@@ -59,6 +59,7 @@ namespace TempPulse
         };
 
         public TrayDisplayMode TrayMode { get; set; }
+        public bool English { get; set; }
         public UiThemeId UiTheme { get; set; }
         public TrayIconStyle TrayStyle { get; set; }
         public PanelUiStyle PanelUi { get; set; }
@@ -353,6 +354,8 @@ namespace TempPulse
                     bool boolVal;
                     if (key == "Version" && int.TryParse(val, out intVal))
                         version = intVal;
+                    else if (key == "Language")
+                        s.English = string.Equals(val, "en", StringComparison.OrdinalIgnoreCase);
                     else if (key == "UiTheme" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.All.Length)
                         s.UiTheme = (UiThemeId)intVal;
                     else if (key == "TrayStyle" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.TrayStyleNames.Length)
@@ -529,6 +532,7 @@ namespace TempPulse
 
                 string content =
                     "Version=5" + Environment.NewLine +
+                    "Language=" + (English ? "en" : "tr") + Environment.NewLine +
                     "UiTheme=" + (int)UiTheme + Environment.NewLine +
                     "TrayStyle=" + (int)TrayStyle + Environment.NewLine +
                     "PanelUi=" + (int)PanelUi + Environment.NewLine +
