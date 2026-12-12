@@ -899,7 +899,7 @@ namespace TempPulse
                             if (!_settings.ShowPchTemp) break;
 
                             if (hasSection) x = StripDivider(g, x + S(2), draw);
-                            x = InlineToken(g, "PCH", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            x = InlineToken(g, snap.ChipLabel, _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
                             string pt = snap.PchTempAvailable ? string.Format("{0:0}°", snap.PchTempC) : "--";
                             Color ptc = snap.PchTempAvailable ? GetVividPchTempColor(snap.PchTempC) : LabelColor;
                             x = InlineFixedLeftToken(g, pt, _fVal, ptc, x, ty, S(34), S(4), draw);
@@ -1288,7 +1288,7 @@ namespace TempPulse
 
                     case HudSection.Pch:
                         {
-                            DrawShadowText(g, "PCH", _fLabel, LabelColor, S(9), y + S0(1));
+                            DrawShadowText(g, snap.ChipLabel, _fLabel, LabelColor, S(9), y + S0(1));
                             string pTemp = snap.PchTempAvailable ? string.Format("{0:0}°C", snap.PchTempC) : "--";
                             Color pTempCol = snap.PchTempAvailable ? GetVividPchTempColor(snap.PchTempC) : LabelColor;
                             DrawRightShadowText(g, pTemp, _fVal, pTempCol, w - S(9) - S(42), y, S(42), S(24));

@@ -49,10 +49,18 @@ namespace TempPulse
         private bool _isAmd;
         private bool _scanComplete;
         private bool _disposed;
+        internal string Status { get; private set; }
         private long _lastAttachTicks;
         private long _lastReadTicks;
         private float _lastMaxTemp = -1f;
         private int _readFailStreak;
+        private int _emptyScans;
+        private long _lastGoodTicks;
+        internal static int RetrySeconds(int scans)
+        {
+            // A missing TSOD is normal. Avoid continuous probing of an empty bus.
+            return scans == 0 ? 5 : scans == 1 ? 15 : scans == 2 ? 60 : -1;
+        }
 
         private Mutex _smbusMutex;
         private readonly List<DimmSlot> _slots = new List<DimmSlot>(4);
@@ -72,6 +80,7 @@ namespace TempPulse
 
             DetectVendor();
             InitSmbusMutex();
+            _lastAttachTicks = Stopwatch.GetTimestamp();
             TryInitialize();
         }
 
@@ -146,17 +155,20 @@ namespace TempPulse
 
         public void TryAutoAttach()
         {
-            if (_disposed || _scanComplete || _handle != INVALID_HANDLE_VALUE) return;
+            if (_disposed || _handle != INVALID_HANDLE_VALUE) return;
+            int delay = RetrySeconds(_emptyScans);
+            if (delay < 0) return;
             long now = Stopwatch.GetTimestamp();
-            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * 5)
+            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * delay)
                 return;
             _lastAttachTicks = now;
+            _scanComplete = false;
             TryInitialize();
         }
 
         private void TryInitialize()
         {
-            if (!_isIntel && !_isAmd) return;
+            if (!_isIntel && !_isAmd) { Status = "unknown-vendor"; return; }
 
             IntPtr h = CreateFile(
                 @"\\?\GLOBALROOT\Device\PawnIO",
@@ -168,12 +180,16 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+            {
+                Status = "open-error-" + Marshal.GetLastWin32Error();
                 return;
+            }
 
             string resName = _isIntel ? "SmbusI801.bin" : "SmbusPIIX4.bin";
             byte[] moduleBytes = LoadEmbeddedModule(resName);
             if (moduleBytes == null || moduleBytes.Length == 0)
             {
+                Status = "missing-module";
                 CloseHandle(h);
                 return;
             }
@@ -191,10 +207,12 @@ namespace TempPulse
 
             if (!loaded)
             {
+                Status = "module-error-" + Marshal.GetLastWin32Error();
                 CloseHandle(h);
                 return;
             }
 
+            Status = "attached";
             _handle = h;
             ScanDimmsOnce();
         }
@@ -203,11 +221,15 @@ namespace TempPulse
         {
             if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
             if (!AcquireSmbusMutex())
-                return; // Busy with HWiNFO/3DMark -> retry safely on next tick
+            {
+                Status = "bus-busy";
+                return;
+            }
 
             try
             {
                 _slots.Clear();
+                _lastMaxTemp = -1f;
 
                 // 1. Scan DDR5 SPD5118 hubs (7-bit addresses 0x50..0x57)
                 for (byte addr = 0x50; addr <= 0x57; addr++)
@@ -233,7 +255,7 @@ namespace TempPulse
 
                 _scanComplete = true;
                 if (_lastMaxTemp > 0f)
-                    _lastReadTicks = Stopwatch.GetTimestamp();
+                    _lastGoodTicks = _lastReadTicks = Stopwatch.GetTimestamp();
             }
             catch
             {
@@ -245,24 +267,45 @@ namespace TempPulse
                 ReleaseSmbusMutex();
             }
 
-            // If no physical RAM thermal sensor exists, close handle permanently -> zero SMBus traffic ever again
-            if (_slots.Count == 0 && _handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
+            if (_slots.Count == 0)
             {
-                try { CloseHandle(_handle); } catch { }
-                _handle = INVALID_HANDLE_VALUE;
+                _emptyScans++;
+                Disconnect("no-readable-dimm");
             }
+            else
+            {
+                _emptyScans = 0;
+                Status = "detected";
+            }
+        }
+
+        private void Disconnect(string reason)
+        {
+            if (_handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
+                try { CloseHandle(_handle); } catch { }
+            _handle = INVALID_HANDLE_VALUE;
+            _slots.Clear();
+            _lastMaxTemp = -1f;
+            _lastGoodTicks = _lastReadTicks = 0;
+            _lastAttachTicks = Stopwatch.GetTimestamp();
+            _readFailStreak = 0;
+            Status = reason;
         }
 
         public void ResetRateLimit()
         {
-            _lastReadTicks = 0;
-            _readFailStreak = 0;
+            Disconnect("resume");
+            _scanComplete = false;
+            _emptyScans = 0;
+            _lastAttachTicks = 0;
         }
 
         public bool TryReadMaxTempC(out float maxTempC)
         {
             maxTempC = _lastMaxTemp;
             if (_disposed) return false;
+            if (_lastGoodTicks != 0 && Stopwatch.GetTimestamp() - _lastGoodTicks >= Stopwatch.Frequency * 3)
+                maxTempC = _lastMaxTemp = -1f;
 
             if (!_scanComplete)
             {
@@ -285,6 +328,7 @@ namespace TempPulse
 
             if (!AcquireSmbusMutex())
             {
+                Status = "bus-busy";
                 maxTempC = _lastMaxTemp;
                 return _lastMaxTemp > 0f;
             }
@@ -306,6 +350,8 @@ namespace TempPulse
                 if (best > 0f)
                 {
                     _readFailStreak = 0;
+                    Status = "ok";
+                    _lastGoodTicks = now;
                     _lastMaxTemp = best;
                     _lastReadTicks = now;
                     maxTempC = best;
@@ -316,7 +362,8 @@ namespace TempPulse
                 _readFailStreak++;
                 if (_readFailStreak >= 3)
                 {
-                    _lastMaxTemp = -1f;
+                    _scanComplete = false;
+                    Disconnect("read-failed");
                     maxTempC = -1f;
                 }
             }

@@ -34,6 +34,7 @@ namespace TempPulse
         private IntPtr _handle = INVALID_HANDLE_VALUE;
         private bool _isIntel;
         private bool _disposed;
+        internal string Status { get; private set; }
         private long _lastAttachTicks;
         private long _lastReadTicks;
         private float _lastTempC = -1f;
@@ -50,6 +51,7 @@ namespace TempPulse
             Buffer.BlockCopy(fnBytes, 0, _inBuf, 0, fnBytes.Length);
 
             DetectIntelVendor();
+            _lastAttachTicks = Stopwatch.GetTimestamp();
             TryInitialize();
         }
 
@@ -76,7 +78,7 @@ namespace TempPulse
         {
             if (_disposed || !_isIntel || IsActive) return;
             long now = Stopwatch.GetTimestamp();
-            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * 5)
+            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * (Status == "invalid-sample" ? 30 : 5))
                 return;
             _lastAttachTicks = now;
             TryInitialize();
@@ -84,7 +86,7 @@ namespace TempPulse
 
         private void TryInitialize()
         {
-            if (!_isIntel) return;
+            if (!_isIntel) { Status = "non-intel"; return; }
 
             IntPtr h = CreateFile(
                 @"\\?\GLOBALROOT\Device\PawnIO",
@@ -96,11 +98,15 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+            {
+                Status = "open-error-" + Marshal.GetLastWin32Error();
                 return;
+            }
 
             byte[] moduleBytes = LoadEmbeddedModule("IntelPCHThermal.bin");
             if (moduleBytes == null || moduleBytes.Length == 0)
             {
+                Status = "missing-module";
                 CloseHandle(h);
                 return;
             }
@@ -118,17 +124,41 @@ namespace TempPulse
 
             if (!loaded)
             {
+                Status = "module-error-" + Marshal.GetLastWin32Error();
                 CloseHandle(h);
                 return;
             }
 
+            Status = "attached";
             _handle = h;
+        }
+
+        private void Disconnect()
+        {
+            if (IsActive) try { CloseHandle(_handle); } catch { }
+            _handle = INVALID_HANDLE_VALUE;
+            _lastTempC = -1f;
+            _lastReadTicks = 0;
+            _readFailStreak = 0;
         }
 
         public void ResetRateLimit()
         {
-            _lastReadTicks = 0;
-            _readFailStreak = 0;
+            Disconnect();
+            _lastAttachTicks = 0;
+        }
+
+        private bool Missing(long now, out float value)
+        {
+            _lastReadTicks = now;
+            if (++_readFailStreak >= 3)
+            {
+                Disconnect();
+                _lastAttachTicks = now;
+                Status = "invalid-sample";
+            }
+            value = _lastTempC;
+            return value > 0f;
         }
 
         public bool TryReadTempC(out float tempC)
@@ -152,16 +182,7 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (!ok || returned < 16)
-            {
-                _lastReadTicks = now;
-                _readFailStreak++;
-                if (_readFailStreak >= 3)
-                {
-                    _lastTempC = -1f;
-                    tempC = -1f;
-                }
-                return _lastTempC > 0f;
-            }
+                return Missing(now, out tempC);
 
             ulong raw = BitConverter.ToUInt64(_outBuf, 0);
             ulong route = BitConverter.ToUInt64(_outBuf, 8);
@@ -183,20 +204,14 @@ namespace TempPulse
             if (c >= 10.0f && c <= 125.0f)
             {
                 _readFailStreak = 0;
+                Status = "ok";
                 _lastTempC = c;
                 _lastReadTicks = now;
                 tempC = c;
                 return true;
             }
 
-            _lastReadTicks = now;
-            _readFailStreak++;
-            if (_readFailStreak >= 3)
-            {
-                _lastTempC = -1f;
-                tempC = -1f;
-            }
-            return _lastTempC > 0f;
+            return Missing(now, out tempC);
         }
 
         private static byte[] LoadEmbeddedModule(string suffix)
