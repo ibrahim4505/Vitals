@@ -25,11 +25,11 @@ namespace TempPulse
 
         public static string GetStatusText(float tempC, int warnThresholdC = 85)
         {
-            if (tempC < 0f) return "YOK";
-            if (tempC >= warnThresholdC) return "KRİTİK";
-            if (tempC >= warnThresholdC - 13) return "SICAK";
-            if (tempC >= 55f) return "ILIK";
-            return "SERİN";
+            if (tempC < 0f) return UiText.Get("YOK");
+            if (tempC >= warnThresholdC) return UiText.Get("KRİTİK");
+            if (tempC >= warnThresholdC - 13) return UiText.Get("SICAK");
+            if (tempC >= 55f) return UiText.Get("ILIK");
+            return UiText.Get("SERİN");
         }
     }
 

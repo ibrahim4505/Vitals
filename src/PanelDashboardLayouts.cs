@@ -144,11 +144,11 @@ namespace TempPulse
             FillRoundRect(g, resetR, 6f, resetHov ? t.BgHover : t.BgHeader, resetHov ? t.TextMuted : t.BorderOuter, 1f);
             using (SolidBrush rb = new SolidBrush(resetHov ? t.TextPrimary : t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString("↺ SIFIRLA", _fTiny, rb, resetR, sf);
+                g.DrawString(UiText.Get("↺ SIFIRLA"), _fTiny, rb, resetR, sf);
             if (addBtn != null && _onResetStats != null)
                 addBtn("dash_reset_stats", resetR, _onResetStats);
 
-            string cleanLbl = _ramCleaning ? "TEMİZLENİYOR..." : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : "RAM TEMİZLE");
+            string cleanLbl = _ramCleaning ? UiText.Get("TEMİZLENİYOR...") : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : UiText.Get("RAM TEMİZLE"));
             int cleanW = Math.Max(104, (int)Math.Ceiling(g.MeasureString(cleanLbl, _fTiny, 200, StringFormat.GenericTypographic).Width) + 20);
             if (cleanW > 170) cleanW = 170;
             Rectangle cleanR = new Rectangle(resetR.X - cleanW - 8, y + 5, cleanW, 24);
@@ -165,7 +165,7 @@ namespace TempPulse
                 addBtn("dash_clean_ram", cleanR, _onCleanRam);
 
             string spec = !string.IsNullOrEmpty(snap.RamSpecLabel) ? snap.RamSpecLabel : "RAM";
-            string typeTag = snap.IsDesktop ? "MASAÜSTÜ" : "LAPTOP";
+            string typeTag = snap.IsDesktop ? UiText.Get("MASAÜSTÜ") : "LAPTOP";
             string leftTxt = spec + "  ·  " + typeTag;
             using (SolidBrush nb = new SolidBrush(t.TextMuted))
             using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center })
@@ -185,7 +185,7 @@ namespace TempPulse
                 g.DrawRectangle(p, rect);
             using (SolidBrush tb = new SolidBrush(t.Accent))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString("YÖNETİCİ İZNİ İLE AÇ (FPS + FAN) →", _fMicro, tb, rect, sf);
+                g.DrawString(UiText.Get("YÖNETİCİ İZNİ İLE AÇ (FPS + FAN) →"), _fMicro, tb, rect, sf);
 
             if (addBtn != null)
                 addBtn("admin_fps", rect, () => { if (onRestartAsAdmin != null) onRestartAsAdmin(); });
@@ -203,7 +203,7 @@ namespace TempPulse
                 using (SolidBrush mb = new SolidBrush(t.TextMicro))
                     g.DrawString("PCH", _fMicro, mb, 16, y + 10);
                 using (SolidBrush nb = new SolidBrush(t.TextMuted))
-                    g.DrawString("Anakart / Chipset", _fSub, nb, 60, y + 9);
+                    g.DrawString(UiText.Get("Anakart / Chipset"), _fSub, nb, 60, y + 9);
 
                 Color pc = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
                 using (SolidBrush tb = new SolidBrush(pc))
@@ -265,8 +265,8 @@ namespace TempPulse
                     // Row 2 (y+28): Used/Total GB on left + inline progress bar in middle + % on right
                     string capTxt = drv.HasDiskCapacity
                         ? string.Format("{0:0} / {1:0} GB", drv.DiskUsedGb, drv.DiskTotalGb)
-                        : "Doluluk yok";
-                    string pctTxt = drv.HasDiskCapacity ? string.Format("%{0:0}", drv.DiskUsedPercent) : "--";
+                        : UiText.Get("Doluluk yok");
+                    string pctTxt = drv.HasDiskCapacity ? string.Format(UiText.Get("%{0:0}"), drv.DiskUsedPercent) : "--";
                     Color capCol = !drv.HasDiskCapacity ? t.TextMicro
                         : (drv.DiskUsedPercent >= 90f ? t.StatusCritical : (drv.DiskUsedPercent >= 78f ? t.StatusWarm : t.StatusCool));
 
@@ -323,7 +323,7 @@ namespace TempPulse
         {
             if (!snap.GpuFanAvailable) return null;
             if (snap.GpuFanRpm >= 0) return string.Format("{0} RPM", snap.GpuFanRpm);
-            if (snap.GpuFanPercent >= 0) return string.Format("FAN %{0}", snap.GpuFanPercent);
+            if (snap.GpuFanPercent >= 0) return string.Format(UiText.Get("FAN %{0}"), snap.GpuFanPercent);
             return null;
         }
 
@@ -419,7 +419,7 @@ namespace TempPulse
             }
             else
             {
-                string lowStr = (snap.Fps >= 0 && snap.FpsOnePercentLow > 0) ? ("%1: " + snap.FpsOnePercentLow) : "%1: --";
+                string lowStr = (snap.Fps >= 0 && snap.FpsOnePercentLow > 0) ? (UiText.Get("%1: ") + snap.FpsOnePercentLow) : UiText.Get("%1: --");
                 string msStr = (snap.Fps >= 0 && snap.FrameTimeMs > 0f) ? string.Format("{0:0.0} ms", snap.FrameTimeMs) : "-- ms";
                 using (SolidBrush sb = new SolidBrush(t.TextMuted))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
@@ -854,7 +854,7 @@ namespace TempPulse
             int fpsRightEdge = resetR.X - 14;
             int rightContentStart = (snap.FpsRequiresAdmin && !snap.IsAdmin) ? (fpsRightEdge - 242) : (fpsRightEdge - 278);
             int fpsTitleMaxW = Math.Max(76, rightContentStart - (fpsBar.X + 28));
-            string fpsTitleTxt = fpsBar.Width < 530 ? "PERFORMANS" : "OYUN PERFORMANSI";
+            string fpsTitleTxt = fpsBar.Width < 530 ? UiText.Get("PERFORMANS") : UiText.Get("OYUN PERFORMANSI");
             using (SolidBrush lb = new SolidBrush(t.TextMuted))
             using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(fpsTitleTxt, _fMicro, lb, new Rectangle(fpsBar.X + 28, fpsBar.Y, fpsTitleMaxW, fpsBar.Height), sf);
@@ -863,7 +863,7 @@ namespace TempPulse
             FillRoundRect(g, resetR, 7f, resetHov ? t.BgHover : t.BgSubBar, resetHov ? t.TextMuted : t.Hairline, 1f);
             using (SolidBrush rb = new SolidBrush(resetHov ? t.TextPrimary : t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString("↺ SIFIRLA", _fTiny, rb, resetR, sf);
+                g.DrawString(UiText.Get("↺ SIFIRLA"), _fTiny, rb, resetR, sf);
             if (addBtn != null && _onResetStats != null)
                 addBtn("studio_reset_stats", resetR, _onResetStats);
             if (snap.FpsRequiresAdmin && !snap.IsAdmin)
@@ -873,14 +873,14 @@ namespace TempPulse
                 FillRoundRect(g, admR, 7f, hover ? Color.FromArgb(42, t.Accent) : t.BgSubBar, t.Accent, 1f);
                 using (SolidBrush tb = new SolidBrush(t.Accent))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("YÖNETİCİ İZNİ İLE AÇ (FPS) →", _fMicro, tb, admR, sf);
+                    g.DrawString(UiText.Get("YÖNETİCİ İZNİ İLE AÇ (FPS) →"), _fMicro, tb, admR, sf);
                 if (addBtn != null)
                     addBtn("admin_fps", admR, () => { if (onRestartAsAdmin != null) onRestartAsAdmin(); });
             }
             else
             {
                 string fpsTxt = snap.Fps >= 0 ? (snap.Fps + " FPS") : "-- FPS";
-                string lowTxt = (snap.Fps >= 0 && snap.FpsOnePercentLow > 0) ? ("%1: " + snap.FpsOnePercentLow) : "%1: --";
+                string lowTxt = (snap.Fps >= 0 && snap.FpsOnePercentLow > 0) ? (UiText.Get("%1: ") + snap.FpsOnePercentLow) : UiText.Get("%1: --");
                 string msTxt = (snap.Fps >= 0 && snap.FrameTimeMs > 0f) ? string.Format("{0:0.0} ms", snap.FrameTimeMs) : "-- ms";
 
                 using (SolidBrush fb = new SolidBrush(GetFpsCol(t, snap.Fps)))
@@ -918,7 +918,7 @@ namespace TempPulse
 
             using (SolidBrush tb = new SolidBrush(t.TextMuted))
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString("İŞLEMCİ (CPU)", _fMicro, tb, new Rectangle(cpuCard.X + 18, cpuCard.Y + 16, Math.Max(40, cpuChipR.X - cpuCard.X - 24), 18), sfH);
+                g.DrawString(UiText.Get("İŞLEMCİ (CPU)"), _fMicro, tb, new Rectangle(cpuCard.X + 18, cpuCard.Y + 16, Math.Max(40, cpuChipR.X - cpuCard.X - 24), 18), sfH);
 
             int heroY = cpuCard.Y + 42;
             Color cpuTempCol = snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.TextMicro;
@@ -933,8 +933,8 @@ namespace TempPulse
             // Min / Ort / Maks strip (Temp + Watt)
             int statsY = heroY + (isWide ? 45 : 39);
             string cpuTempStats = (snap.Cpu.Available && snap.Cpu.HasStats)
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
-                : "MİN -- · ORT -- · MAKS --";
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
+                : UiText.Get("MİN -- · ORT -- · MAKS --");
             string cpuWattStats = (snap.CpuPowerStats != null && snap.CpuPowerStats.HasStats)
                 ? string.Format("W {0:0}/{1:0}/{2:0}", snap.CpuPowerStats.Min, snap.CpuPowerStats.Avg, snap.CpuPowerStats.Max)
                 : "";
@@ -967,9 +967,9 @@ namespace TempPulse
 
             int pillW = (cpuCard.Width - 36 - pillGap) / 2;
             DrawStudioSubPill(g, t, new Rectangle(cpuCard.X + 18, cpuCard.Bottom - pillH - 12, pillW, pillH),
-                "Kullanım", string.Format("%{0:0}", snap.CpuLoadPercent), t.TextPrimary);
+                UiText.Get("Kullanım"), string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent), t.TextPrimary);
             DrawStudioSubPill(g, t, new Rectangle(cpuCard.X + 18 + pillW + pillGap, cpuCard.Bottom - pillH - 12, cpuCard.Width - 36 - pillW - pillGap, pillH),
-                "Frekans", snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "-- MHz", t.TextPrimary);
+                UiText.Get("Frekans"), snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "-- MHz", t.TextPrimary);
 
             // 2. TOP-RIGHT CARD: EKRAN KARTI (GPU)
             Rectangle gpuCard = new Rectangle(card2X, y, card2W, row1H);
@@ -983,12 +983,12 @@ namespace TempPulse
 
             using (SolidBrush tb = new SolidBrush(t.TextMuted))
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(snap.IsIntegratedGpu ? "DAHİLİ GRAFİK (iGPU)" : "EKRAN KARTI (GPU)", _fMicro, tb, new Rectangle(gpuCard.X + 18, gpuCard.Y + 16, Math.Max(40, gpuChipR.X - gpuCard.X - 24), 18), sfH);
+                g.DrawString(snap.IsIntegratedGpu ? UiText.Get("DAHİLİ GRAFİK (iGPU)") : UiText.Get("EKRAN KARTI (GPU)"), _fMicro, tb, new Rectangle(gpuCard.X + 18, gpuCard.Y + 16, Math.Max(40, gpuChipR.X - gpuCard.X - 24), 18), sfH);
 
             Color gpuTempCol = snap.Gpu.Available ? t.GetTempColor(snap.Gpu.CurrentC, settings.WarnThresholdC) : t.TextMuted;
             string gpuHeroTxt = snap.Gpu.Available
                 ? string.Format("{0:0}°C", snap.Gpu.CurrentC)
-                : (snap.Gpu.UnavailableReason == "Uyku modunda" ? "UYKU" : "--°C");
+                : (snap.Gpu.UnavailableReason == "Uyku modunda" ? UiText.Get("UYKU") : "--°C");
             using (SolidBrush gb = new SolidBrush(gpuTempCol))
                 g.DrawString(gpuHeroTxt, tempHeroFont, gb, gpuCard.X + 16, heroY);
 
@@ -998,8 +998,8 @@ namespace TempPulse
                 g.DrawString(gpuWStr, wattHeroFont, wb, new Rectangle(gpuCard.Right - 108, heroY + (isWide ? 14 : 11), 90, 26), sf);
 
             string gpuTempStats = snap.Gpu.HasStats
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
-                : "MİN -- · ORT -- · MAKS --";
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
+                : UiText.Get("MİN -- · ORT -- · MAKS --");
             string gpuWattStats = (snap.GpuPowerStats != null && snap.GpuPowerStats.HasStats)
                 ? string.Format("W {0:0}/{1:0}/{2:0}", snap.GpuPowerStats.Min, snap.GpuPowerStats.Avg, snap.GpuPowerStats.Max)
                 : "";
@@ -1027,11 +1027,11 @@ namespace TempPulse
                 FillRoundRect(g, new Rectangle(gpuBarTrack.X, gpuBarTrack.Y, gpuBarFill, gpuBarTrack.Height), 3f, gpuTempCol, Color.Transparent, 0f);
 
             int gPillW = (int)((gpuCard.Width - 36 - pillGap) * 0.48f);
-            string gpuUseClk = (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+            string gpuUseClk = (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                                (snap.GpuClockAvailable ? (" · " + snap.GpuClockMhz + " MHz") : "");
             string vramTxt = snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--";
             DrawStudioSubPill(g, t, new Rectangle(gpuCard.X + 18, gpuCard.Bottom - pillH - 12, gPillW, pillH),
-                "Yük", gpuUseClk, t.TextPrimary);
+                UiText.Get("Yük"), gpuUseClk, t.TextPrimary);
             DrawStudioSubPill(g, t, new Rectangle(gpuCard.X + 18 + gPillW + pillGap, gpuCard.Bottom - pillH - 12, gpuCard.Width - 36 - gPillW - pillGap, pillH),
                 "VRAM", vramTxt, t.TextPrimary);
 
@@ -1049,7 +1049,7 @@ namespace TempPulse
 
             using (SolidBrush tb = new SolidBrush(t.TextMuted))
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString("BELLEK & DEPOLAMA", _fMicro, tb, new Rectangle(memCard.X + 18, memCard.Y + 16, Math.Max(40, ramChipR.X - memCard.X - 24), 18), sfH);
+                g.DrawString(UiText.Get("BELLEK & DEPOLAMA"), _fMicro, tb, new Rectangle(memCard.X + 18, memCard.Y + 16, Math.Max(40, ramChipR.X - memCard.X - 24), 18), sfH);
 
             var drives = new System.Collections.Generic.List<SensorMetric>();
             if (snap.Drives != null)
@@ -1067,7 +1067,7 @@ namespace TempPulse
                 ? (memCard.Y + 42)
                 : (memCard.Y + 46 + Math.Max(6, (memCard.Height - 46 - pillH - 22 - 70) / 2));
 
-            string ramSub = snap.RamTotalGb > 0.1f ? string.Format("RAM Kullanımı (%{0:0})", snap.RamPercent) : "RAM Kullanımı";
+            string ramSub = snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("RAM Kullanımı (%{0:0})"), snap.RamPercent) : UiText.Get("RAM Kullanımı");
             // Right-aligned RAM temp & PCH temp badges on the RAM sub-label row
             string subBadges = "";
             Color subBadgeCol = t.StatusCool;
@@ -1100,7 +1100,7 @@ namespace TempPulse
             }
 
             // RAM GB big readout + 1-click RAM Temizle pill on the right (capped dynamically so they never overlap at narrow widths)
-            string cleanTxt = _ramCleaning ? "Temizleniyor..." : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : "RAM Temizle");
+            string cleanTxt = _ramCleaning ? UiText.Get("Temizleniyor...") : (!string.IsNullOrEmpty(_ramCleanStatus) ? _ramCleanStatus : UiText.Get("RAM Temizle"));
             int cleanBtnMaxW = Math.Max(82, Math.Min(130, memCard.Width - 120));
             int cleanBtnW = Math.Max(82, Math.Min(cleanBtnMaxW, (int)Math.Ceiling(g.MeasureString(cleanTxt, _fTiny, 180, StringFormat.GenericTypographic).Width) + 20));
             Rectangle cleanBtn = new Rectangle(memCard.Right - cleanBtnW - 18, memTop + 21, cleanBtnW, 25);
@@ -1182,8 +1182,8 @@ namespace TempPulse
                 // Row 2: Disk capacity (used / total GB) on left, % on right
                 string capLeft = drv.HasDiskCapacity
                     ? string.Format("{0:0} / {1:0} GB", drv.DiskUsedGb, drv.DiskTotalGb)
-                    : "Doluluk bilgisi yok";
-                string capPctTxt = drv.HasDiskCapacity ? string.Format("%{0:0}", drv.DiskUsedPercent) : "--";
+                    : UiText.Get("Doluluk bilgisi yok");
+                string capPctTxt = drv.HasDiskCapacity ? string.Format(UiText.Get("%{0:0}"), drv.DiskUsedPercent) : "--";
                 Color capCol = !drv.HasDiskCapacity ? t.TextMicro
                     : (drv.DiskUsedPercent >= 90f ? t.StatusCritical : (drv.DiskUsedPercent >= 78f ? t.StatusWarm : t.StatusCool));
 
@@ -1209,11 +1209,11 @@ namespace TempPulse
             else if (snap.PchTempAvailable)
             {
                 Color pc = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
-                DrawStudioSubPill(g, t, ssdBox, "PCH (Anakart / Chipset)", string.Format("{0:0}°C", snap.PchTempC), pc);
+                DrawStudioSubPill(g, t, ssdBox, UiText.Get("PCH (Anakart / Chipset)"), string.Format("{0:0}°C", snap.PchTempC), pc);
             }
             else
             {
-                DrawStudioSubPill(g, t, ssdBox, "PCH (Anakart / Chipset)", "Sensör yok", t.TextMicro);
+                DrawStudioSubPill(g, t, ssdBox, UiText.Get("PCH (Anakart / Chipset)"), UiText.Get("Sensör yok"), t.TextMicro);
             }
 
             // 4. BOTTOM-RIGHT CARD: SOĞUTMA & FAN HIZLARI
@@ -1224,29 +1224,29 @@ namespace TempPulse
             string speedMode;
             if (maxRpm >= 0)
             {
-                speedMode = maxRpm == 0 ? "Hız: Ultra Sessiz"
-                    : (maxRpm < 2200 ? "Hız: Sessiz"
-                    : (maxRpm < 3600 ? "Hız: Orta"
-                    : (maxRpm < 4800 ? "Hız: Yüksek" : "Hız: Turbo")));
+                speedMode = maxRpm == 0 ? UiText.Get("Hız: Ultra Sessiz")
+                    : (maxRpm < 2200 ? UiText.Get("Hız: Sessiz")
+                    : (maxRpm < 3600 ? UiText.Get("Hız: Orta")
+                    : (maxRpm < 4800 ? UiText.Get("Hız: Yüksek") : UiText.Get("Hız: Turbo"))));
             }
             else if (snap.GpuFanAvailable && snap.GpuFanPercent >= 0)
             {
                 int pct = snap.GpuFanPercent;
-                speedMode = pct == 0 ? "Hız: Ultra Sessiz"
-                    : (pct < 40 ? "Hız: Sessiz"
-                    : (pct < 65 ? "Hız: Orta"
-                    : (pct < 85 ? "Hız: Yüksek" : "Hız: Turbo")));
+                speedMode = pct == 0 ? UiText.Get("Hız: Ultra Sessiz")
+                    : (pct < 40 ? UiText.Get("Hız: Sessiz")
+                    : (pct < 65 ? UiText.Get("Hız: Orta")
+                    : (pct < 85 ? UiText.Get("Hız: Yüksek") : UiText.Get("Hız: Turbo"))));
             }
             else
             {
-                speedMode = "Sensör Yok";
+                speedMode = UiText.Get("Sensör Yok");
             }
             int modeChipMaxW = Math.Max(96, Math.Min(164, fanCard.Width - 118));
             int modeChipW = Math.Max(96, Math.Min(modeChipMaxW, (int)Math.Ceiling(g.MeasureString(speedMode, _fMicro, 180, StringFormat.GenericTypographic).Width) + 20));
             Rectangle modeChipR = new Rectangle(fanCard.Right - modeChipW - 16, fanCard.Y + 11, modeChipW, 25);
             DrawStudioChip(g, t, modeChipR, speedMode);
 
-            string fanHeader = fanCard.Width >= 290 ? "SOĞUTMA & FAN HIZLARI" : "SOĞUTMA & FAN";
+            string fanHeader = fanCard.Width >= 290 ? UiText.Get("SOĞUTMA & FAN HIZLARI") : UiText.Get("SOĞUTMA & FAN");
             using (SolidBrush tb = new SolidBrush(t.TextMuted))
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(fanHeader, _fMicro, tb, new Rectangle(fanCard.X + 18, fanCard.Y + 16, Math.Max(40, modeChipR.X - fanCard.X - 24), 18), sfH);
@@ -1323,7 +1323,7 @@ namespace TempPulse
             else
             {
                 using (SolidBrush mb = new SolidBrush(t.TextMicro))
-                    g.DrawString("%1 FPS", _fMicro, mb, colW + 18, hMidY);
+                    g.DrawString(UiText.Get("%1 FPS"), _fMicro, mb, colW + 18, hMidY);
                 bool hasLow = snap.Fps >= 0 && snap.FpsOnePercentLow > 0;
                 using (SolidBrush lb = new SolidBrush(hasLow ? GetFpsCol(t, snap.FpsOnePercentLow) : t.TextMicro))
                     g.DrawString(hasLow ? snap.FpsOnePercentLow.ToString() : "--", _fHeroMed, lb, colW + 17, hMidY + 21);
@@ -1349,25 +1349,25 @@ namespace TempPulse
                 ? ((snap.IsIntegratedGpu ? "iGPU · " : "GPU · ") + snap.GpuShortName)
                 : (snap.IsIntegratedGpu ? "iGPU" : "GPU");
             string gpuStats = snap.Gpu.Available && snap.Gpu.HasStats
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
                 : "";
             DrawPrecisionCell(
                 g, t, settings, new Rectangle(0, y, midX, hwH),
                 gpuTitle, snap.Gpu.Available, snap.Gpu.CurrentC,
                 snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--",
-                (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+                (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                 (snap.GpuClockAvailable ? string.Format(" · {0} MHz", snap.GpuClockMhz) : ""),
                 gpuStats, FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
             string cpuTitle = !string.IsNullOrEmpty(snap.CpuShortName) ? ("CPU · " + snap.CpuShortName) : "CPU";
             string cpuStats = snap.Cpu.Available && snap.Cpu.HasStats
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
                 : "";
             DrawPrecisionCell(
                 g, t, settings, new Rectangle(midX, y, width - midX, hwH),
                 cpuTitle, snap.Cpu.Available, snap.Cpu.CurrentC,
                 snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--",
-                string.Format("%{0:0}", snap.CpuLoadPercent) +
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? string.Format(" · {0} MHz", snap.CpuClockMhz) : ""),
                 cpuStats, FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
             y += hwH;
@@ -1431,7 +1431,7 @@ namespace TempPulse
             if (available)
             {
                 string valText = string.Format("{0:0.0} / {1:0.0} GB", usedGb, totalGb);
-                string pctText = string.Format("%{0:0}", percent);
+                string pctText = string.Format(UiText.Get("%{0:0}"), percent);
                 using (SolidBrush pb = new SolidBrush(fillColor))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                     g.DrawString(pctText, _fMicro, pb, new Rectangle(x + width - 42, y, 42, 15), sf);
@@ -1468,7 +1468,7 @@ namespace TempPulse
             int r1H = Math.Max(78, Math.Min(126, (int)(avail * 0.24f)));
             int r1Top = y + Math.Max(14, (r1H - 52) / 2);
             using (SolidBrush lb = new SolidBrush(t.TextMuted))
-                g.DrawString("Oyun Performansı", _fUi, lb, pad, r1Top);
+                g.DrawString(UiText.Get("Oyun Performansı"), _fUi, lb, pad, r1Top);
 
             if (snap.FpsRequiresAdmin && !snap.IsAdmin)
             {
@@ -1477,8 +1477,8 @@ namespace TempPulse
             else
             {
                 string subFps = snap.Fps >= 0
-                    ? string.Format("%1 FPS {0}  ·  {1:0.0} ms", snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
-                    : "Oyun bekleniyor  ·  -- ms";
+                    ? string.Format(UiText.Get("%1 FPS {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
+                    : UiText.Get("Oyun bekleniyor  ·  -- ms");
                 using (SolidBrush sb = new SolidBrush(t.TextPrimary))
                     g.DrawString(subFps, _fSub, sb, pad, r1Top + 25);
 
@@ -1493,18 +1493,18 @@ namespace TempPulse
             // 2. Full-Width GPU Row
             int hwRowH = Math.Max(88, Math.Min(144, (int)(avail * 0.27f)));
             string gpuName = (snap.Gpu != null && !string.IsNullOrEmpty(snap.Gpu.Name)) ? snap.Gpu.Name : "GPU";
-            string gpuSub = (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+            string gpuSub = (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                             (snap.GpuClockAvailable ? string.Format("  ·  {0} MHz", snap.GpuClockMhz) : "") +
-                            (snap.Gpu.Available && snap.Gpu.HasStats ? string.Format("  ·  Ort {0:0}° / Maks {1:0}°", snap.Gpu.AvgC, snap.Gpu.MaxC) : "");
+                            (snap.Gpu.Available && snap.Gpu.HasStats ? string.Format(UiText.Get("  ·  Ort {0:0}° / Maks {1:0}°"), snap.Gpu.AvgC, snap.Gpu.MaxC) : "");
             y = DrawFluentHardwareRow(g, t, settings, width, pad, y, hwRowH, gpuName, gpuSub, snap.Gpu.Available, snap.Gpu.CurrentC,
                 snap.GpuPowerAvailable ? string.Format("{0:0.0} W", snap.GpuPowerWatts) : "-- W",
                 FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
             // 3. Full-Width CPU Row
             string cpuName = (snap.Cpu != null && !string.IsNullOrEmpty(snap.Cpu.Name)) ? snap.Cpu.Name : "CPU";
-            string cpuSub = string.Format("%{0:0}", snap.CpuLoadPercent) +
+            string cpuSub = string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                             (snap.CpuClockAvailable ? string.Format("  ·  {0} MHz", snap.CpuClockMhz) : "") +
-                            (snap.Cpu.Available && snap.Cpu.HasStats ? string.Format("  ·  Ort {0:0}° / Maks {1:0}°", snap.Cpu.AvgC, snap.Cpu.MaxC) : "");
+                            (snap.Cpu.Available && snap.Cpu.HasStats ? string.Format(UiText.Get("  ·  Ort {0:0}° / Maks {1:0}°"), snap.Cpu.AvgC, snap.Cpu.MaxC) : "");
             y = DrawFluentHardwareRow(g, t, settings, width, pad, y, hwRowH, cpuName, cpuSub, snap.Cpu.Available, snap.Cpu.CurrentC,
                 snap.CpuPowerAvailable ? string.Format("{0:0.0} W", snap.CpuPowerWatts) : "-- W",
                 FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
@@ -1558,7 +1558,7 @@ namespace TempPulse
             Color barCol = pct >= 90f ? t.StatusCritical : (pct >= 75f ? t.StatusWarm : accent);
             using (SolidBrush pb = new SolidBrush(ok ? barCol : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString(ok ? string.Format("%{0:0}", pct) : "--", _fVal, pb, new Rectangle(x, y, colW, 16), sf);
+                g.DrawString(ok ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(x, y, colW, 16), sf);
 
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
                 g.DrawString(ok ? string.Format("{0:0.0} / {1:0.0} GB", used, total) : "--", _fVal, vb, x, y + 22);
@@ -1585,18 +1585,18 @@ namespace TempPulse
             int barRowH = Math.Max(56, (rem - hwRowH * 2) / 2);
 
             y = DrawGhostMetricRow(g, t, settings, width, pad, y, hwRowH, "GPU", snap.Gpu.Available, snap.Gpu.CurrentC,
-                snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--",
+                snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--",
                 snap.GpuClockAvailable ? (snap.GpuClockMhz + " MHz") : "--",
                 snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--",
                 FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap),
-                snap.Gpu.HasStats ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC) : null);
+                snap.Gpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC) : null);
 
             y = DrawGhostMetricRow(g, t, settings, width, pad, y, hwRowH, "CPU", snap.Cpu.Available, snap.Cpu.CurrentC,
-                string.Format("%{0:0}", snap.CpuLoadPercent),
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent),
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
                 snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--",
                 FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap),
-                snap.Cpu.HasStats ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
+                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
 
             y = DrawGhostBarRow(g, t, width, pad, y, barRowH, "VRAM", snap.VramAvailable, snap.VramUsedGb, snap.VramTotalGb, snap.VramPercent, t.Accent);
             y = DrawGhostBarRow(g, t, width, pad, y, barRowH, "RAM", snap.RamTotalGb > 0.1f, snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent, t.StatusCool);
@@ -1652,7 +1652,7 @@ namespace TempPulse
                 g.DrawString(label, _fMicro, lb, pad, top + 2);
 
             Color col = pct >= 90f ? t.StatusCritical : (pct >= 75f ? t.StatusWarm : barColor);
-            string txt = ok ? string.Format("{0:0.0} / {1:0.0} GB  (%{2:0})", used, total, pct) : "--";
+            string txt = ok ? string.Format(UiText.Get("{0:0.0} / {1:0.0} GB  (%{2:0})"), used, total, pct) : "--";
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                 g.DrawString(txt, _fVal, vb, new Rectangle(pad + 64, top, width - pad * 2 - 64, 20), sf);
@@ -1686,24 +1686,24 @@ namespace TempPulse
 
             float gpuRatio = snap.Gpu.Available ? (snap.Gpu.CurrentC / Math.Max(85f, settings.WarnThresholdC)) : 0f;
             Color gpuCol = snap.Gpu.Available ? t.GetTempColor(snap.Gpu.CurrentC, settings.WarnThresholdC) : t.TextMuted;
-            string gpuDialVal = snap.Gpu.Available ? string.Format("{0:0}°", snap.Gpu.CurrentC) : (snap.Gpu.UnavailableReason == "Uyku modunda" ? "UYKU" : "--");
+            string gpuDialVal = snap.Gpu.Available ? string.Format("{0:0}°", snap.Gpu.CurrentC) : (snap.Gpu.UnavailableReason == "Uyku modunda" ? UiText.Get("UYKU") : "--");
             string gpuSub1 = (snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--") + " · " +
-                             (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--");
+                             (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--");
             string gpuSub2 = snap.GpuClockAvailable ? (snap.GpuClockMhz + " MHz") : "--";
             string gpuStats = snap.Gpu.HasStats
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
-                : "MİN -- · ORT -- · MAKS --";
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
+                : UiText.Get("MİN -- · ORT -- · MAKS --");
             DrawRadialDial(g, t, new Rectangle(12, y + 8, midX - 24, row1H - 14),
                 "GPU", gpuDialVal, gpuSub1, gpuSub2, gpuRatio, gpuCol, gpuCol,
                 FormatGpuFan(snap) ?? "--", _gpuFanAngleRad, IsGpuFanSpinning(snap), gpuStats);
 
             float cpuRatio = snap.Cpu.Available ? (snap.Cpu.CurrentC / Math.Max(85f, settings.WarnThresholdC)) : 0f;
             Color cpuCol = snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.TextMicro;
-            string cpuSub1 = (snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--") + string.Format(" · %{0:0}", snap.CpuLoadPercent);
+            string cpuSub1 = (snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--") + string.Format(UiText.Get(" · %{0:0}"), snap.CpuLoadPercent);
             string cpuSub2 = snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--";
             string cpuStats = snap.Cpu.HasStats
-                ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
-                : "MİN -- · ORT -- · MAKS --";
+                ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
+                : UiText.Get("MİN -- · ORT -- · MAKS --");
             DrawRadialDial(g, t, new Rectangle(midX + 12, y + 8, width - midX - 24, row1H - 14),
                 "CPU", snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--", cpuSub1, cpuSub2, cpuRatio, cpuCol, cpuCol,
                 FormatCpuFan(snap) ?? "--", _cpuFanAngleRad, IsCpuFanSpinning(snap), cpuStats);
@@ -1714,13 +1714,13 @@ namespace TempPulse
 
             Color vrCol = snap.VramPercent >= 90f ? t.StatusCritical : (snap.VramPercent >= 75f ? t.StatusWarm : t.Accent);
             DrawRadialDial(g, t, new Rectangle(12, y + 10, midX - 24, row2H - 18),
-                "VRAM", snap.VramAvailable ? string.Format("%{0:0}", snap.VramPercent) : "--",
+                "VRAM", snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--",
                 snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
                 null, snap.VramAvailable ? snap.VramPercent / 100f : 0f, vrCol, t.TextPrimary);
 
             Color rmCol = snap.RamPercent >= 90f ? t.StatusCritical : (snap.RamPercent >= 75f ? t.StatusWarm : t.FanText);
             DrawRadialDial(g, t, new Rectangle(midX + 12, y + 10, width - midX - 24, row2H - 18),
-                "RAM", snap.RamTotalGb > 0.1f ? string.Format("%{0:0}", snap.RamPercent) : "--",
+                "RAM", snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--",
                 snap.RamTotalGb > 0.1f ? string.Format("{0:0.0} / {1:0.0} GB", snap.RamUsedGb, snap.RamTotalGb) : "--",
                 null, snap.RamTotalGb > 0.1f ? snap.RamPercent / 100f : 0f, rmCol, t.TextPrimary);
             y += row2H;
@@ -1749,14 +1749,14 @@ namespace TempPulse
             y = DrawScopeBlock(g, t, settings, width, pad, y, scopeH,
                 "GPU · " + (snap.GpuShortName ?? "GPU"), snap.Gpu,
                 snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--",
-                (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+                (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                 (snap.GpuClockAvailable ? (" · " + snap.GpuClockMhz + " MHz") : ""),
                 FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
             y = DrawScopeBlock(g, t, settings, width, pad, y, scopeH,
                 "CPU · " + (snap.CpuShortName ?? "CPU"), snap.Cpu,
                 snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--",
-                string.Format("%{0:0}", snap.CpuLoadPercent) +
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : ""),
                 FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
 
@@ -1781,7 +1781,7 @@ namespace TempPulse
                 g.DrawString(title, _fMicro, lb, new Rectangle(pad, y + 10, width - pad * 2 - 220, 16), sf);
 
             string minMax = (m.Available && m.HasStats)
-                ? string.Format("MİN {0:0}°  ORT {1:0}°  MAKS {2:0}°", m.MinC, m.AvgC, m.MaxC)
+                ? string.Format(UiText.Get("MİN {0:0}°  ORT {1:0}°  MAKS {2:0}°"), m.MinC, m.AvgC, m.MaxC)
                 : "";
             using (SolidBrush mb = new SolidBrush(t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
@@ -1840,7 +1840,7 @@ namespace TempPulse
 
             DrawBentoBox(g, t, fpsCard);
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
-                g.DrawString("PERFORMANS", _fTiny, lb, fpsCard.X + 14, fpsCard.Y + 10);
+                g.DrawString(UiText.Get("PERFORMANS"), _fTiny, lb, fpsCard.X + 14, fpsCard.Y + 10);
             if (snap.FpsRequiresAdmin && !snap.IsAdmin)
             {
                 DrawAdminFpsButton(g, t, new Rectangle(fpsCard.X + 14, fpsCard.Y + 34, fpsCard.Width - 28, 30), hoveredId, addBtn, onRestartAsAdmin);
@@ -1851,15 +1851,15 @@ namespace TempPulse
                 using (SolidBrush fb = new SolidBrush(GetFpsCol(t, snap.Fps)))
                     g.DrawString(snap.Fps >= 0 ? (snap.Fps + " FPS") : "-- FPS", _fHeroMed, fb, fpsCard.X + 14, fy);
                 string det = snap.Fps >= 0
-                    ? string.Format("%1: {0}  ·  {1:0.0} ms", snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
-                    : "Oyun bekleniyor";
+                    ? string.Format(UiText.Get("%1: {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs)
+                    : UiText.Get("Oyun bekleniyor");
                 using (SolidBrush sb = new SolidBrush(t.TextMuted))
                     g.DrawString(det, _fMicro, sb, fpsCard.X + 14, fy + 28);
             }
 
             DrawBentoBox(g, t, sysCard);
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
-                g.DrawString("SOĞUTMA", _fTiny, lb, sysCard.X + 14, sysCard.Y + 10);
+                g.DrawString(UiText.Get("SOĞUTMA"), _fTiny, lb, sysCard.X + 14, sysCard.Y + 10);
             string cf = FormatCpuFan(snap);
             string gf = FormatGpuFan(snap);
             int fanBaseY = sysCard.Y + Math.Max(30, (r1H - 44) / 2 + 6);
@@ -1876,14 +1876,14 @@ namespace TempPulse
                 snap.GpuLoadAvailable ? snap.GpuLoadPercent : 0f, snap.GpuLoadAvailable,
                 snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--",
                 snap.GpuClockAvailable ? (snap.GpuClockMhz + " MHz") : "--",
-                snap.Gpu.HasStats ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC) : null);
+                snap.Gpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC) : null);
 
             DrawBentoHwCard(g, t, settings, new Rectangle(pad + halfW + gap, y, fullW - halfW - gap, r2H),
                 "CPU · " + (snap.CpuShortName ?? "CPU"), snap.Cpu.Available, snap.Cpu.CurrentC,
                 snap.CpuLoadPercent, true,
                 snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--",
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
-                snap.Cpu.HasStats ? string.Format("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
+                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
             y += r2H + gap;
 
             // Row 3: VRAM Card (50%) + RAM Card (50%)
@@ -1921,7 +1921,7 @@ namespace TempPulse
                 g.DrawString(clkStr, _fVal, sb, new Rectangle(r.X + 86, midY + 11, r.Width - 100, 18), sf);
 
             using (SolidBrush lb2 = new SolidBrush(t.TextPrimary))
-                g.DrawString(loadOk ? string.Format("YÜK %{0:0}", loadPct) : "YÜK --", _fTiny, lb2, r.X + 14, r.Bottom - 36);
+                g.DrawString(loadOk ? string.Format(UiText.Get("YÜK %{0:0}"), loadPct) : UiText.Get("YÜK --"), _fTiny, lb2, r.X + 14, r.Bottom - 36);
 
             if (!string.IsNullOrEmpty(statsLine))
             {
@@ -1941,7 +1941,7 @@ namespace TempPulse
                 g.DrawString(title, _fMicro, lb, r.X + 14, r.Y + 12);
             using (SolidBrush pb = new SolidBrush(ok ? eff : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString(ok ? string.Format("%{0:0}", pct) : "--", _fVal, pb, new Rectangle(r.Right - 64, r.Y + 10, 50, 18), sf);
+                g.DrawString(ok ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(r.Right - 64, r.Y + 10, 50, 18), sf);
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
                 g.DrawString(ok ? string.Format("{0:0.0} / {1:0.0} GB", used, total) : "--", _fMed, vb, r.X + 14, r.Y + Math.Max(34, (r.Height - 24) / 2 - 4));
             DrawSolidProgressBar(g, new Rectangle(r.X + 14, r.Bottom - 18, r.Width - 28, 7), ok ? pct : 0f, eff, t.SegEmpty);
@@ -1972,10 +1972,10 @@ namespace TempPulse
                 g.FillRectangle(hb, 1, y, width - 2, 32);
             using (SolidBrush mb = new SolidBrush(t.TextMicro))
             {
-                g.DrawString("SENSÖR", _fMicro, mb, c1, y + 9);
-                g.DrawString("DEĞER", _fMicro, mb, c2, y + 9);
-                g.DrawString("YÜK / SAAT / ORT", _fMicro, mb, c3, y + 9);
-                g.DrawString("GÜÇ / FAN", _fMicro, mb, c4, y + 9);
+                g.DrawString(UiText.Get("SENSÖR"), _fMicro, mb, c1, y + 9);
+                g.DrawString(UiText.Get("DEĞER"), _fMicro, mb, c2, y + 9);
+                g.DrawString(UiText.Get("YÜK / SAAT / ORT"), _fMicro, mb, c3, y + 9);
+                g.DrawString(UiText.Get("GÜÇ / FAN"), _fMicro, mb, c4, y + 9);
             }
             y += 32;
             using (Pen hp = new Pen(t.BorderOuter, 1f))
@@ -1996,7 +1996,7 @@ namespace TempPulse
             {
                 y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
                     "FPS", snap.Fps >= 0 ? snap.Fps.ToString() : "--", GetFpsCol(t, snap.Fps),
-                    snap.Fps >= 0 && snap.FpsOnePercentLow > 0 ? ("%1 FPS: " + snap.FpsOnePercentLow) : "Oyun bekleniyor",
+                    snap.Fps >= 0 && snap.FpsOnePercentLow > 0 ? (UiText.Get("%1 FPS: ") + snap.FpsOnePercentLow) : UiText.Get("Oyun bekleniyor"),
                     snap.Fps >= 0 && snap.FrameTimeMs > 0f ? string.Format("{0:0.0} ms", snap.FrameTimeMs) : "--", t.TextMuted);
             }
 
@@ -2004,9 +2004,9 @@ namespace TempPulse
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
                 "GPU", snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--",
                 snap.Gpu.Available ? t.GetTempColor(snap.Gpu.CurrentC, settings.WarnThresholdC) : t.TextMicro,
-                (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+                (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                 (snap.GpuClockAvailable ? (" · " + snap.GpuClockMhz + " MHz") : "") +
-                (snap.Gpu.Available && snap.Gpu.HasStats ? string.Format(" · Ort {0:0}°", snap.Gpu.AvgC) : ""),
+                (snap.Gpu.Available && snap.Gpu.HasStats ? string.Format(UiText.Get(" · Ort {0:0}°"), snap.Gpu.AvgC) : ""),
                 snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--",
                 t.Accent, FormatGpuFan(snap) ?? "--", _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
@@ -2014,21 +2014,21 @@ namespace TempPulse
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
                 "CPU", snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
                 snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.TextMicro,
-                string.Format("%{0:0}", snap.CpuLoadPercent) +
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : "") +
-                (snap.Cpu.Available && snap.Cpu.HasStats ? string.Format(" · Ort {0:0}°", snap.Cpu.AvgC) : ""),
+                (snap.Cpu.Available && snap.Cpu.HasStats ? string.Format(UiText.Get(" · Ort {0:0}°"), snap.Cpu.AvgC) : ""),
                 snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--",
                 t.Accent, FormatCpuFan(snap) ?? "--", _cpuFanAngleRad, IsCpuFanSpinning(snap));
 
             // Row 4: VRAM
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                "VRAM", snap.VramAvailable ? string.Format("%{0:0}", snap.VramPercent) : "--", snap.VramAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
+                "VRAM", snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", snap.VramAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
                 snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
                 snap.VramClockAvailable ? (snap.VramClockMhz + " MHz") : "--", t.TextMuted);
 
             // Row 5: RAM
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                "RAM", snap.RamTotalGb > 0.1f ? string.Format("%{0:0}", snap.RamPercent) : "--", snap.RamTotalGb > 0.1f ? GetMemCol(t, snap.RamPercent) : t.TextMicro,
+                "RAM", snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--", snap.RamTotalGb > 0.1f ? GetMemCol(t, snap.RamPercent) : t.TextMicro,
                 snap.RamTotalGb > 0.1f ? string.Format("{0:0.0} / {1:0.0} GB", snap.RamUsedGb, snap.RamTotalGb) : "--",
                 snap.RamTempAvailable ? string.Format("{0:0}°C", snap.RamTempC) : (snap.RamSpecLabel ?? "--"), t.TextMuted);
 
@@ -2036,7 +2036,7 @@ namespace TempPulse
             {
                 Color pc = snap.PchTempC >= 85f ? t.StatusCritical : (snap.PchTempC >= 75f ? t.StatusWarm : t.StatusCool);
                 y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                    "PCH", string.Format("{0:0}°C", snap.PchTempC), pc, "Anakart / Chipset", "OK", t.TextMicro);
+                    "PCH", string.Format("{0:0}°C", snap.PchTempC), pc, UiText.Get("Anakart / Chipset"), "OK", t.TextMicro);
             }
             if (hasDrive)
             {
@@ -2049,7 +2049,7 @@ namespace TempPulse
                     Color col2C = drv.Available ? t.GetTempColor(drv.CurrentC, settings.WarnThresholdC) : t.TextMicro;
                     string col3 = ShortDriveName(drv.Name);
                     string col4 = drv.HasDiskCapacity
-                        ? string.Format("{0:0}/{1:0} GB (%{2:0})", drv.DiskUsedGb, drv.DiskTotalGb, drv.DiskUsedPercent)
+                        ? string.Format(UiText.Get("{0:0}/{1:0} GB (%{2:0})"), drv.DiskUsedGb, drv.DiskTotalGb, drv.DiskUsedPercent)
                         : "NVMe/SATA";
                     Color col4C = !drv.HasDiskCapacity ? t.TextMicro
                         : (drv.DiskUsedPercent >= 90f ? t.StatusCritical : (drv.DiskUsedPercent >= 78f ? t.StatusWarm : t.StatusCool));
@@ -2155,7 +2155,7 @@ namespace TempPulse
                 float fpsPct = snap.Fps >= 0 ? Math.Min(100f, snap.Fps / 1.44f) : 0f;
                 y = DrawVuStrip(g, t, width, pad, y, stripH, "FPS",
                     snap.Fps >= 0 ? snap.Fps.ToString() : "--", GetFpsCol(t, snap.Fps),
-                    snap.Fps >= 0 ? string.Format("%1: {0}  ·  {1:0.0} ms", snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs) : "Oyun bekleniyor",
+                    snap.Fps >= 0 ? string.Format(UiText.Get("%1: {0}  ·  {1:0.0} ms"), snap.FpsOnePercentLow > 0 ? snap.FpsOnePercentLow.ToString() : "--", snap.FrameTimeMs) : UiText.Get("Oyun bekleniyor"),
                     fpsPct, snap.Fps >= 0);
             }
 
@@ -2163,7 +2163,7 @@ namespace TempPulse
             Color gc = snap.Gpu.Available ? t.GetTempColor(snap.Gpu.CurrentC, settings.WarnThresholdC) : (snap.GpuLoadAvailable ? t.Accent : t.TextMicro);
             y = DrawVuStrip(g, t, width, pad, y, stripH, "GPU",
                 snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--", gc,
-                (snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--") +
+                (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                 (snap.GpuPowerAvailable ? string.Format(" · {0:0}W", snap.GpuPowerWatts) : "") +
                 (snap.GpuClockAvailable ? (" · " + snap.GpuClockMhz + " MHz") : "") +
                 (snap.Gpu.HasStats ? string.Format(" · {0:0}/{1:0}/{2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC) : ""),
@@ -2174,7 +2174,7 @@ namespace TempPulse
             Color cc = snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.Accent;
             y = DrawVuStrip(g, t, width, pad, y, stripH, "CPU",
                 snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--", cc,
-                string.Format("%{0:0}", snap.CpuLoadPercent) +
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuPowerAvailable ? string.Format(" · {0:0}W", snap.CpuPowerWatts) : "") +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : "") +
                 (snap.Cpu.HasStats ? string.Format(" · {0:0}/{1:0}/{2:0}°", snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : ""),
@@ -2183,14 +2183,14 @@ namespace TempPulse
             // 4. VRAM VU Strip
             Color vc = snap.VramPercent >= 90f ? t.StatusCritical : (snap.VramPercent >= 75f ? t.StatusWarm : t.Accent);
             y = DrawVuStrip(g, t, width, pad, y, stripH, "VRAM",
-                snap.VramAvailable ? string.Format("%{0:0}", snap.VramPercent) : "--", vc,
+                snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", vc,
                 snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
                 snap.VramPercent, snap.VramAvailable);
 
             // 5. RAM VU Strip
             Color rc = snap.RamPercent >= 90f ? t.StatusCritical : (snap.RamPercent >= 75f ? t.StatusWarm : t.FanText);
             y = DrawVuStrip(g, t, width, pad, y, stripH, "RAM",
-                snap.RamTotalGb > 0.1f ? string.Format("%{0:0}", snap.RamPercent) : "--", rc,
+                snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--", rc,
                 snap.RamTotalGb > 0.1f ? string.Format("{0:0.0} / {1:0.0} GB", snap.RamUsedGb, snap.RamTotalGb) : "--",
                 snap.RamPercent, snap.RamTotalGb > 0.1f);
 
@@ -2246,7 +2246,7 @@ namespace TempPulse
             int fpsSectionH = Math.Max(130, (int)(bodyH * 0.44f));
             int fpsTop = y + Math.Max(16, (fpsSectionH - 104) / 2);
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
-                g.DrawString("FPS PERFORMANS", _fMicro, lb, lx, fpsTop);
+                g.DrawString(UiText.Get("FPS PERFORMANS"), _fMicro, lb, lx, fpsTop);
 
             if (snap.FpsRequiresAdmin && !snap.IsAdmin)
             {
@@ -2257,7 +2257,7 @@ namespace TempPulse
                 using (SolidBrush fb = new SolidBrush(GetFpsCol(t, snap.Fps)))
                     g.DrawString(snap.Fps >= 0 ? snap.Fps.ToString() : "--", _fTempGiant, fb, lx - 1, fpsTop + 20);
                 using (SolidBrush sb = new SolidBrush(t.TextMuted))
-                    g.DrawString(snap.Fps >= 0 && snap.FpsOnePercentLow > 0 ? ("%1 FPS   " + snap.FpsOnePercentLow) : "%1 FPS   --", _fSub, sb, lx, fpsTop + 68);
+                    g.DrawString(snap.Fps >= 0 && snap.FpsOnePercentLow > 0 ? (UiText.Get("%1 FPS   ") + snap.FpsOnePercentLow) : UiText.Get("%1 FPS   --"), _fSub, sb, lx, fpsTop + 68);
                 using (SolidBrush msb = new SolidBrush(t.TextPrimary))
                     g.DrawString(snap.Fps >= 0 && snap.FrameTimeMs > 0f ? string.Format("FRAME    {0:0.0} ms", snap.FrameTimeMs) : "FRAME    -- ms", _fSub, msb, lx, fpsTop + 88);
             }
@@ -2279,14 +2279,14 @@ namespace TempPulse
 
             DrawSplitHwDeck(g, t, settings, new Rectangle(rx, y + 12, rw, halfH - 22),
                 "GPU · " + (snap.GpuShortName ?? "GPU"), snap.Gpu,
-                snap.GpuLoadAvailable ? string.Format("%{0:0}", snap.GpuLoadPercent) : "--",
+                snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--",
                 snap.GpuClockAvailable ? (snap.GpuClockMhz + " MHz") : "--",
                 snap.GpuPowerAvailable ? string.Format("{0:0.0}W", snap.GpuPowerWatts) : "--",
                 FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
             DrawSplitHwDeck(g, t, settings, new Rectangle(rx, y + halfH + 12, rw, halfH - 22),
                 "CPU · " + (snap.CpuShortName ?? "CPU"), snap.Cpu,
-                string.Format("%{0:0}", snap.CpuLoadPercent),
+                string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent),
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
                 snap.CpuPowerAvailable ? string.Format("{0:0.0}W", snap.CpuPowerWatts) : "--",
                 FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
@@ -2314,10 +2314,10 @@ namespace TempPulse
             DrawAnimatedFanInline(g, t, new Rectangle(r.X + 86, midY + 9, r.Width - 86, 22), fanStr, fanAngleRad, fanSpinning, true, 16f, t.BgCanvas);
 
             using (SolidBrush sb = new SolidBrush(t.TextPrimary))
-                g.DrawString("YÜK " + loadStr + "  ·  " + clkStr, _fSub, sb, r.X, r.Bottom - 40);
+                g.DrawString(UiText.Get("YÜK ") + loadStr + "  ·  " + clkStr, _fSub, sb, r.X, r.Bottom - 40);
 
             string mm = (m.Available && m.HasStats)
-                ? string.Format("MİN {0:0}°  ·  ORT {1:0}°  ·  MAKS {2:0}°", m.MinC, m.AvgC, m.MaxC)
+                ? string.Format(UiText.Get("MİN {0:0}°  ·  ORT {1:0}°  ·  MAKS {2:0}°"), m.MinC, m.AvgC, m.MaxC)
                 : "";
             using (SolidBrush mmb = new SolidBrush(t.TextMuted))
                 g.DrawString(mm, _fTiny, mmb, r.X, r.Bottom - 18);

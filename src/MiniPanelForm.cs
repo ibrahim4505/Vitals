@@ -741,11 +741,11 @@ namespace TempPulse
                 float freedMb = RamCleaner.CleanRam(out standbyOk);
                 string msg;
                 if (freedMb >= 1024f)
-                    msg = string.Format("-{0:0.0} GB temizlendi", freedMb / 1024f);
+                    msg = string.Format(UiText.Get("-{0:0.0} GB temizlendi"), freedMb / 1024f);
                 else if (freedMb >= 25f)
-                    msg = string.Format("-{0:0} MB temizlendi", freedMb);
+                    msg = string.Format(UiText.Get("-{0:0} MB temizlendi"), freedMb);
                 else
-                    msg = "Bellek zaten temiz";
+                    msg = UiText.Get("Bellek zaten temiz");
 
                 try
                 {
@@ -914,7 +914,7 @@ namespace TempPulse
 
             using (SolidBrush tb = new SolidBrush(hudTxt))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
-                g.DrawString(hudOn ? "HUD AÇIK" : "HUD KAPALI", _fMicro, tb, new Rectangle(hudBtn.X + 23, hudBtn.Y, hudBtn.Width - 26, hudBtn.Height), sf);
+                g.DrawString(hudOn ? UiText.Get("HUD AÇIK") : UiText.Get("HUD KAPALI"), _fMicro, tb, new Rectangle(hudBtn.X + 23, hudBtn.Y, hudBtn.Width - 26, hudBtn.Height), sf);
 
             _buttons.Add(new HitButton
             {
@@ -972,7 +972,7 @@ namespace TempPulse
             });
 
             // 4 Sidebar Nav Items
-            string[] labels = { "Ana Sayfa", "HUD Ayarları", "Uygulama Ayarları", "Hakkında" };
+            string[] labels = { UiText.Get("Ana Sayfa"), UiText.Get("HUD Ayarları"), UiText.Get("Uygulama Ayarları"), UiText.Get("Hakkında") };
             PanelView[] views = { PanelView.Dashboard, PanelView.HudItems, PanelView.Settings, PanelView.About };
             int navY = HeaderH + 62;
 
@@ -1104,9 +1104,9 @@ namespace TempPulse
             int ix = c1.X + 16;
             int iy = c1.Y + 14;
 
-            DrawSectionLabel(g, "HAZIR MODLAR", ix, iy);
+            DrawSectionLabel(g, UiText.Get("HAZIR MODLAR"), ix, iy);
             iy += 18;
-            DrawChoiceRow(g, ix, iw, iy, new[] { "SADECE FPS", "FPS DETAY", "OYUN (TEMEL)", "HEPSİ" }, DetectActivePreset(), idx =>
+            DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Get("SADECE FPS"), UiText.Get("FPS DETAY"), UiText.Get("OYUN (TEMEL)"), UiText.Get("HEPSİ") }, DetectActivePreset(), idx =>
             {
                 _settings.ApplyHudPreset(idx);
                 _settings.ActiveHudProfile = "";
@@ -1116,13 +1116,13 @@ namespace TempPulse
             iy += 36;
 
             // CUSTOM HUD PROFILES SECTION
-            DrawSectionLabel(g, "ÖZEL HUD PROFİLLERİM", ix, iy + 2);
+            DrawSectionLabel(g, UiText.Get("ÖZEL HUD PROFİLLERİM"), ix, iy + 2);
             Rectangle saveProfR = new Rectangle(ix + iw - 126, iy - 3, 126, 23);
             bool saveProfHov = _hoveredButtonId == "hud_prof_save";
             PanelDashboardRenderer.FillRoundRect(g, saveProfR, 6f, saveProfHov ? Color.FromArgb(46, Accent) : Color.FromArgb(26, Accent), Accent, 1f);
             using (SolidBrush spb = new SolidBrush(Accent))
             using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString("+ PROFİL KAYDET", _fTiny, spb, saveProfR, sfC);
+                g.DrawString(UiText.Get("+ PROFİL KAYDET"), _fTiny, spb, saveProfR, sfC);
             _buttons.Add(new HitButton
             {
                 Id = "hud_prof_save",
@@ -1151,7 +1151,7 @@ namespace TempPulse
                 PanelDashboardRenderer.FillRoundRect(g, delProfR, 6f, delProfHov ? Color.FromArgb(42, DangerRed) : Color.FromArgb(18, DangerRed), DangerRed, 1f);
                 using (SolidBrush dpb = new SolidBrush(DangerRed))
                 using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("SİL", _fTiny, dpb, delProfR, sfC);
+                    g.DrawString(UiText.Get("SİL"), _fTiny, dpb, delProfR, sfC);
                 string delTargetName = activeProf.Name;
                 _buttons.Add(new HitButton
                 {
@@ -1169,7 +1169,7 @@ namespace TempPulse
                 PanelDashboardRenderer.FillRoundRect(g, emptyR, 7f, BgSub, Hairline, 1f);
                 using (SolidBrush eb = new SolidBrush(TextMicro))
                 using (StringFormat sfL = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                    g.DrawString("Henüz kayıtlı özel profil yok — '+ PROFİL KAYDET' ile mevcut HUD düzenini sakla.", _fTiny, eb, new Rectangle(emptyR.X + 10, emptyR.Y, emptyR.Width - 20, emptyR.Height), sfL);
+                    g.DrawString(UiText.Get("Henüz kayıtlı özel profil yok — '+ PROFİL KAYDET' ile mevcut HUD düzenini sakla."), _fTiny, eb, new Rectangle(emptyR.X + 10, emptyR.Y, emptyR.Width - 20, emptyR.Height), sfL);
                 iy += 32 + 6;
             }
             else
@@ -1223,10 +1223,10 @@ namespace TempPulse
             int leftW = (int)(iw * 0.26f);
             int rightX = ix + leftW + 12;
             int rightW = iw - leftW - 12;
-            DrawSectionLabel(g, "HUD GÖRÜNÜMÜ", ix, iy);
-            DrawSectionLabel(g, "HUD KONUMU", rightX, iy);
+            DrawSectionLabel(g, UiText.Get("HUD GÖRÜNÜMÜ"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD KONUMU"), rightX, iy);
             iy += 18;
-            DrawChoiceRow(g, ix, leftW, iy, new[] { "KUTU", "ŞERİT" }, (int)_settings.HudLayout, idx =>
+            DrawChoiceRow(g, ix, leftW, iy, new[] { UiText.Get("KUTU"), UiText.Get("ŞERİT") }, (int)_settings.HudLayout, idx =>
             {
                 _settings.HudLayout = (OverlayLayout)idx;
                 _settings.Save();
@@ -1234,7 +1234,10 @@ namespace TempPulse
             });
             OverlayCorner[] allCorners = { OverlayCorner.TopLeft, OverlayCorner.TopCenter, OverlayCorner.TopRight, OverlayCorner.BottomLeft, OverlayCorner.BottomRight };
             int cIdx = Array.IndexOf(allCorners, _settings.HudCorner);
-            DrawChoiceRow(g, rightX, rightW, iy, new[] { "SOL ÜST", "ÜST ORTA", "SAĞ ÜST", "SOL ALT", "SAĞ ALT" }, cIdx, idx =>
+            string[] corners = UiText.English && rightW < 525
+                ? new[] { "Top left", "Top mid", "Top right", "Btm left", "Btm right" }
+                : new[] { UiText.Get("SOL ÜST"), UiText.Get("ÜST ORTA"), UiText.Get("SAĞ ÜST"), UiText.Get("SOL ALT"), UiText.Get("SAĞ ALT") };
+            DrawChoiceRow(g, rightX, rightW, iy, corners, cIdx, idx =>
             {
                 if (_getHudMoveMode != null && _getHudMoveMode() && _toggleHudMoveMode != null)
                     _toggleHudMoveMode();
@@ -1254,10 +1257,10 @@ namespace TempPulse
             Color mvFg = movingNow ? AccentFg : (isCustomPos ? Accent : TextPrimary);
             PanelDashboardRenderer.FillRoundRect(g, moveBtnR, 7f, mvBg, mvBdr, 1f);
             string moveText = movingNow
-                ? "✓ KONUMU KİLİTLE  (HUD'u fareyle sürükle · Sağ tık / Esc ile kilitle)"
+                ? UiText.Get("✓ KONUMU KİLİTLE  (HUD'u fareyle sürükle · Sağ tık / Esc ile kilitle)")
                 : (isCustomPos
-                    ? string.Format("✥ SERBEST KONUM AKTİF (X:{0}, Y:{1}) — Yeniden taşımak için tıkla", _settings.HudCustomX, _settings.HudCustomY)
-                    : "✥ SERBEST KONUM (HUD'u fareyle ekranda istediğin yere sürükle)");
+                    ? string.Format(UiText.Get("✥ SERBEST KONUM AKTİF (X:{0}, Y:{1}) — Yeniden taşımak için tıkla"), _settings.HudCustomX, _settings.HudCustomY)
+                    : UiText.Get("✥ SERBEST KONUM (HUD'u fareyle ekranda istediğin yere sürükle)"));
             using (SolidBrush mvb = new SolidBrush(mvFg))
             using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(moveText, _fMicro, mvb, new Rectangle(moveBtnR.X + 8, moveBtnR.Y, moveBtnR.Width - 16, moveBtnR.Height), sfC);
@@ -1271,16 +1274,16 @@ namespace TempPulse
             iy += 38;
 
             // Granular HUD Scale (70..160%)
-            DrawSectionLabel(g, "HUD BOYUTU (%70 – %160)", ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD BOYUTU (%70 – %160)"), ix, iy);
             using (SolidBrush sb = new SolidBrush(Accent))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString("%" + _settings.HudScalePercent, _fVal, sb, new Rectangle(ix + iw - 60, iy - 2, 60, 16), sf);
+                g.DrawString(UiText.Percent(_settings.HudScalePercent), _fVal, sb, new Rectangle(ix + iw - 60, iy - 2, 60, 16), sf);
             iy += 19;
             DrawHudScaleStepperAndBar(g, ix, iw, iy);
             iy += 32;
             int[] quickScales = { 75, 85, 95, 100, 115, 135, 150 };
             int qIdx = Array.IndexOf(quickScales, _settings.HudScalePercent);
-            DrawChoiceRow(g, ix, iw, iy, new[] { "%75", "%85", "%95", "%100", "%115", "%135", "%150" }, qIdx, idx =>
+            DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Get("%75"), UiText.Get("%85"), UiText.Get("%95"), UiText.Get("%100"), UiText.Get("%115"), UiText.Get("%135"), UiText.Get("%150") }, qIdx, idx =>
             {
                 _settings.HudScalePercent = quickScales[idx];
                 _settings.Save();
@@ -1298,14 +1301,14 @@ namespace TempPulse
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
             iy = c2.Y + 14;
-            DrawSectionLabel(g, "HUD ÖĞELERİ & BAĞIMSIZ SIRALAMA", ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD ÖĞELERİ & BAĞIMSIZ SIRALAMA"), ix, iy);
 
             Rectangle resetR = new Rectangle(c2.Right - 118, iy - 4, 102, 24);
             bool resetHov = _hoveredButtonId == "hud_order_reset";
             PanelDashboardRenderer.FillRoundRect(g, resetR, 6f, resetHov ? BgHover : BgSub, resetHov ? Accent : BorderCol, 1f);
             using (SolidBrush rb = new SolidBrush(resetHov ? Accent : TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString("SIRA SIFIRLA", _fTiny, rb, resetR, sf);
+                g.DrawString(UiText.Get("SIRA SIFIRLA"), _fTiny, rb, resetR, sf);
             _buttons.Add(new HitButton
             {
                 Id = "hud_order_reset",
@@ -1338,27 +1341,27 @@ namespace TempPulse
                     case HudSection.Perf:
                         DrawHudTile(g, "hud_fps", new Rectangle(secCol1X, ty, secColW, 28), "FPS", _settings.ShowFps,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowFps = !_settings.ShowFps; }));
-                        DrawHudTile(g, "hud_1p", new Rectangle(secCol2X, ty, secColW, 28), "%1 FPS", _settings.ShowFps1Percent,
+                        DrawHudTile(g, "hud_1p", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("%1 FPS"), _settings.ShowFps1Percent,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowFps1Percent = !_settings.ShowFps1Percent; }));
                         ty += 32;
-                        DrawHudTile(g, "hud_ftg", new Rectangle(secCol1X, ty, secColW, 28), "FRAMETIME ÇİZGİ", _settings.ShowFrametimeGraph,
+                        DrawHudTile(g, "hud_ftg", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("FRAMETIME ÇİZGİ"), _settings.ShowFrametimeGraph,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowFrametimeGraph = !_settings.ShowFrametimeGraph; }));
-                        DrawHudTile(g, "hud_ftm", new Rectangle(secCol2X, ty, secColW, 28), "FRAMETIME (MS)", _settings.ShowFrametimeMs,
+                        DrawHudTile(g, "hud_ftm", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("FRAMETIME (MS)"), _settings.ShowFrametimeMs,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowFrametimeMs = !_settings.ShowFrametimeMs; }));
                         break;
 
                     case HudSection.Gpu:
-                        DrawHudTile(g, "hud_gtemp", new Rectangle(secCol1X, ty, secColW, 28), "DERECE (°C)", _settings.ShowGpuTemp,
+                        DrawHudTile(g, "hud_gtemp", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("DERECE (°C)"), _settings.ShowGpuTemp,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuTemp = !_settings.ShowGpuTemp; }));
-                        DrawHudTile(g, "hud_gload", new Rectangle(secCol2X, ty, secColW, 28), "KULLANIM (%)", _settings.ShowGpuLoad,
+                        DrawHudTile(g, "hud_gload", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("KULLANIM (%)"), _settings.ShowGpuLoad,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuLoad = !_settings.ShowGpuLoad; }));
                         ty += 32;
-                        DrawHudTile(g, "hud_gclk", new Rectangle(secCol1X, ty, secColW, 28), "MHZ HIZI", _settings.ShowGpuClock,
+                        DrawHudTile(g, "hud_gclk", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("MHZ HIZI"), _settings.ShowGpuClock,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuClock = !_settings.ShowGpuClock; }));
-                        DrawHudTile(g, "hud_gwatt", new Rectangle(secCol2X, ty, secColW, 28), "WATT (W)", _settings.ShowGpuWatt,
+                        DrawHudTile(g, "hud_gwatt", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("WATT (W)"), _settings.ShowGpuWatt,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuWatt = !_settings.ShowGpuWatt; }));
                         ty += 32;
-                        DrawHudTile(g, "hud_gname", new Rectangle(secCol1X, ty, secFullW, 28), "GPU İSMİ", _settings.ShowGpuName,
+                        DrawHudTile(g, "hud_gname", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("GPU İSMİ"), _settings.ShowGpuName,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuName = !_settings.ShowGpuName; }));
                         break;
 
@@ -1368,17 +1371,17 @@ namespace TempPulse
                         break;
 
                     case HudSection.Cpu:
-                        DrawHudTile(g, "hud_ctemp", new Rectangle(secCol1X, ty, secColW, 28), "DERECE (°C)", _settings.ShowCpuTemp,
+                        DrawHudTile(g, "hud_ctemp", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("DERECE (°C)"), _settings.ShowCpuTemp,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowCpuTemp = !_settings.ShowCpuTemp; }));
-                        DrawHudTile(g, "hud_cload", new Rectangle(secCol2X, ty, secColW, 28), "KULLANIM (%)", _settings.ShowCpuLoad,
+                        DrawHudTile(g, "hud_cload", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("KULLANIM (%)"), _settings.ShowCpuLoad,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowCpuLoad = !_settings.ShowCpuLoad; }));
                         ty += 32;
-                        DrawHudTile(g, "hud_cclk", new Rectangle(secCol1X, ty, secColW, 28), "MHZ HIZI", _settings.ShowCpuClock,
+                        DrawHudTile(g, "hud_cclk", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("MHZ HIZI"), _settings.ShowCpuClock,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowCpuClock = !_settings.ShowCpuClock; }));
-                        DrawHudTile(g, "hud_cwatt", new Rectangle(secCol2X, ty, secColW, 28), "WATT (W)", _settings.ShowCpuWatt,
+                        DrawHudTile(g, "hud_cwatt", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("WATT (W)"), _settings.ShowCpuWatt,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowCpuWatt = !_settings.ShowCpuWatt; }));
                         ty += 32;
-                        DrawHudTile(g, "hud_cname", new Rectangle(secCol1X, ty, secFullW, 28), "CPU İSMİ", _settings.ShowCpuName,
+                        DrawHudTile(g, "hud_cname", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("CPU İSMİ"), _settings.ShowCpuName,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowCpuName = !_settings.ShowCpuName; }));
                         break;
 
@@ -1390,24 +1393,24 @@ namespace TempPulse
                     case HudSection.Vram:
                         DrawHudTile(g, "hud_vram", new Rectangle(secCol1X, ty, secColW, 28), "VRAM (GB)", _settings.ShowVram,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowVram = !_settings.ShowVram; }));
-                        DrawHudTile(g, "hud_vramclk", new Rectangle(secCol2X, ty, secColW, 28), "VRAM MHZ", _settings.ShowVramClock,
+                        DrawHudTile(g, "hud_vramclk", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("VRAM MHZ"), _settings.ShowVramClock,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowVramClock = !_settings.ShowVramClock; }));
                         break;
 
                     case HudSection.Ram:
                         DrawHudTile(g, "hud_ram", new Rectangle(secCol1X, ty, secColW, 28), "RAM (GB)", _settings.ShowRam,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowRam = !_settings.ShowRam; }));
-                        DrawHudTile(g, "hud_ramtemp", new Rectangle(secCol2X, ty, secColW, 28), "RAM DERECE (°C)", _settings.ShowRamTemp,
+                        DrawHudTile(g, "hud_ramtemp", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("RAM DERECE (°C)"), _settings.ShowRamTemp,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowRamTemp = !_settings.ShowRamTemp; }));
                         break;
 
                     case HudSection.Pch:
-                        DrawHudTile(g, "hud_pch", new Rectangle(secCol1X, ty, secFullW, 28), "PCH DERECE (°C)", _settings.ShowPchTemp,
+                        DrawHudTile(g, "hud_pch", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("PCH DERECE (°C)"), _settings.ShowPchTemp,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowPchTemp = !_settings.ShowPchTemp; }));
                         break;
 
                     case HudSection.Device:
-                        DrawHudTile(g, "hud_devname", new Rectangle(secCol1X, ty, secFullW, 28), "CİHAZ İSMİ", _settings.ShowDeviceName,
+                        DrawHudTile(g, "hud_devname", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("CİHAZ İSMİ"), _settings.ShowDeviceName,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowDeviceName = !_settings.ShowDeviceName; }));
                         break;
                 }
@@ -1431,6 +1434,20 @@ namespace TempPulse
             int y = startY + 14;
             int gap = 14;
 
+            Rectangle languageRow = new Rectangle(x, y, fullW, 54);
+            PanelDashboardRenderer.FillRoundRect(g, languageRow, 12f, BgCard, BorderCol, 1f);
+            DrawSectionLabel(g, UiText.Get("DİL"), x + 16, y + 20);
+            DrawChoiceRow(g, languageRow.Right - 224, 208, y + 14,
+                new[] { "Türkçe", "English" }, _settings.English ? 1 : 0, index =>
+            {
+                if (_settings.English == (index == 1)) return;
+                _settings.English = index == 1;
+                _settings.Save();
+                if (_onSettingsChanged != null) _onSettingsChanged();
+                Invalidate();
+            });
+            y += languageRow.Height + gap;
+
             // CARD 1: RENK TEMASI (10 TEMA)
             int c1H = 118;
             Rectangle c1 = new Rectangle(x, y, fullW, c1H);
@@ -1438,7 +1455,7 @@ namespace TempPulse
             int ix = c1.X + 16;
             int iw = c1.Width - 32;
             int iy = c1.Y + 14;
-            DrawSectionLabel(g, "RENK TEMASI (10 TEMA)", ix, iy);
+            DrawSectionLabel(g, UiText.Get("RENK TEMASI (10 TEMA)"), ix, iy);
             iy += 22;
             int tGap = 6;
             int tColW = (iw - tGap * 4) / 5;
@@ -1459,7 +1476,7 @@ namespace TempPulse
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
             iy = c2.Y + 14;
-            DrawSectionLabel(g, "TEPSİ İKONU GÖRÜNÜMÜ (10 STİL)", ix, iy);
+            DrawSectionLabel(g, UiText.Get("TEPSİ İKONU GÖRÜNÜMÜ (10 STİL)"), ix, iy);
             iy += 22;
             for (int r = 0; r < 2; r++)
             {
@@ -1478,10 +1495,10 @@ namespace TempPulse
             Rectangle c3 = new Rectangle(x, y, fullW, c3H);
             PanelDashboardRenderer.FillRoundRect(g, c3, 12f, BgCard, BorderCol, 1f);
             iy = c3.Y + 14;
-            DrawSectionLabel(g, "TEPSİ SENSÖRLERİ (ÇOKLU SEÇİM) & GÖREV ÇUBUĞU", ix, iy);
+            DrawSectionLabel(g, UiText.Get("TEPSİ SENSÖRLERİ (ÇOKLU SEÇİM) & GÖREV ÇUBUĞU"), ix, iy);
             iy += 20;
             int sColW = (iw - tGap * 4) / 5;
-            DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, sColW, 27), "EN YÜKSEK", Accent, _settings.TrayShowHighest, () =>
+            DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, sColW, 27), UiText.Get("EN YÜKSEK"), Accent, _settings.TrayShowHighest, () =>
             {
                 _settings.TrayShowHighest = !_settings.TrayShowHighest;
                 _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
@@ -1513,7 +1530,7 @@ namespace TempPulse
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
             iy += 35;
-            DrawToggleRow(g, "set_tb_embed", ix, iw, "Tepsi verilerini görev çubuğuna göm", _settings.TaskbarWidgetEnabled, iy, () =>
+            DrawToggleRow(g, "set_tb_embed", ix, iw, UiText.Get("Tepsi verilerini görev çubuğuna göm"), _settings.TaskbarWidgetEnabled, iy, () =>
             {
                 _settings.TaskbarWidgetEnabled = !_settings.TaskbarWidgetEnabled;
                 _settings.Save();
@@ -1527,7 +1544,7 @@ namespace TempPulse
                 PanelDashboardRenderer.FillRoundRect(g, resetTb, 7f, hTb ? BgHover : BgSub, hTb ? Accent : BorderCol, 1f);
                 using (SolidBrush tb = new SolidBrush(hTb ? TextPrimary : TextMuted))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("GÖREV ÇUBUĞU KONUMUNU SIFIRLA (SÜRÜKLEYEREK TAŞINABİLİR)", _fMicro, tb, resetTb, sf);
+                    g.DrawString(UiText.Get("GÖREV ÇUBUĞU KONUMUNU SIFIRLA (SÜRÜKLEYEREK TAŞINABİLİR)"), _fMicro, tb, resetTb, sf);
                 _buttons.Add(new HitButton
                 {
                     Id = "reset_tb_pos",
@@ -1543,7 +1560,7 @@ namespace TempPulse
             Rectangle c4 = new Rectangle(x, y, fullW, c4H);
             PanelDashboardRenderer.FillRoundRect(g, c4, 12f, BgCard, BorderCol, 1f);
             iy = c4.Y + 14;
-            DrawSectionLabel(g, "ANA SAYFA DÜZENİ (10 FARKLI GÖRÜNÜM)", ix, iy);
+            DrawSectionLabel(g, UiText.Get("ANA SAYFA DÜZENİ (10 FARKLI GÖRÜNÜM)"), ix, iy);
             iy += 22;
             int uiColW = (iw - 8) / 2;
             for (int r = 0; r < 5; r++)
@@ -1567,8 +1584,8 @@ namespace TempPulse
             int pollW = (int)(iw * 0.38f);
             int sizeX = ix + pollW + 12;
             int sizeW = iw - pollW - 12;
-            DrawSectionLabel(g, "YENİLEME HIZI", ix, iy);
-            DrawSectionLabel(g, "PENCERE BOYUTU (ORANTILI)", sizeX, iy);
+            DrawSectionLabel(g, UiText.Get("YENİLEME HIZI"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("PENCERE BOYUTU (ORANTILI)"), sizeX, iy);
             iy += 18;
             int pollIdx = _settings.PollIntervalMs <= 100 ? 0 : (_settings.PollIntervalMs <= 250 ? 1 : 2);
             DrawChoiceRow(g, ix, pollW, iy, new[] { "100 MS", "250 MS", "500 MS" }, pollIdx, idx =>
@@ -1590,7 +1607,7 @@ namespace TempPulse
             });
             iy += 38;
 
-            DrawSectionLabel(g, "ALARM EŞİĞİ (70°C – 99°C)", ix, iy);
+            DrawSectionLabel(g, UiText.Get("ALARM EŞİĞİ (70°C – 99°C)"), ix, iy);
             iy += 18;
             int[] allWarn = AppSettings.AllowedWarnThresholds;
             string[] warnLbls = { "70°", "75°", "80°", "85°", "90°", "95°", "96°", "97°", "98°", "99°" };
@@ -1603,7 +1620,7 @@ namespace TempPulse
             });
             iy += 40;
 
-            DrawToggleRow(g, "set_startup", ix, iw, "Windows ile otomatik başlat", _settings.StartWithWindows, iy, () =>
+            DrawToggleRow(g, "set_startup", ix, iw, UiText.Get("Windows ile otomatik başlat"), _settings.StartWithWindows, iy, () =>
             {
                 bool next = !_settings.StartWithWindows;
                 if (AppSettings.SetStartupEnabled(next, Application.ExecutablePath))
@@ -1614,33 +1631,33 @@ namespace TempPulse
                 }
             });
             iy += 32;
-            DrawToggleRow(g, "set_startmin", ix, iw, "Arka planda (tepside) başlat", _settings.StartMinimized, iy, () =>
+            DrawToggleRow(g, "set_startmin", ix, iw, UiText.Get("Arka planda (tepside) başlat"), _settings.StartMinimized, iy, () =>
             {
                 _settings.StartMinimized = !_settings.StartMinimized;
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
             iy += 32;
-            DrawToggleRow(g, "set_closetray", ix, iw, "Kapatırken tepsiye küçült", _settings.CloseToTray, iy, () =>
+            DrawToggleRow(g, "set_closetray", ix, iw, UiText.Get("Kapatırken tepsiye küçült"), _settings.CloseToTray, iy, () =>
             {
                 _settings.CloseToTray = !_settings.CloseToTray;
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
             iy += 32;
-            DrawToggleRow(g, "set_alert", ix, iw, "Aşırı ısınma bildirimi", _settings.AlertsEnabled, iy, () =>
+            DrawToggleRow(g, "set_alert", ix, iw, UiText.Get("Aşırı ısınma bildirimi"), _settings.AlertsEnabled, iy, () =>
             {
                 _settings.AlertsEnabled = !_settings.AlertsEnabled;
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
             iy += 32;
-            DrawToggleRow(g, "set_hud_a", ix, iw, "Oyun içi HUD aktif (Alt+O)", _settings.OverlayEnabled, iy, () =>
+            DrawToggleRow(g, "set_hud_a", ix, iw, UiText.Get("Oyun içi HUD aktif (Alt+O)"), _settings.OverlayEnabled, iy, () =>
             {
                 if (_onToggleOverlay != null) _onToggleOverlay();
             });
             iy += 32;
-            DrawToggleRow(g, "set_admin_prompt", ix, iw, "Yönetici değilse açılışta uyarı göster", !_settings.SkipAdminPrompt, iy, () =>
+            DrawToggleRow(g, "set_admin_prompt", ix, iw, UiText.Get("Yönetici değilse açılışta uyarı göster"), !_settings.SkipAdminPrompt, iy, () =>
             {
                 _settings.SkipAdminPrompt = !_settings.SkipAdminPrompt;
                 _settings.Save();
@@ -1689,9 +1706,9 @@ namespace TempPulse
             using (StringFormat sfEll = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
                 using (SolidBrush sb = new SolidBrush(TextMuted))
-                    g.DrawString("Hafif, ultra-hızlı Windows 10/11 donanım sensörü ve oyun içi FPS telemetri aracı.", _fUi, sb, new Rectangle(c1.X + 82, c1.Y + 46, descMaxW, 20), sfEll);
+                    g.DrawString(UiText.Get("Hafif, ultra-hızlı Windows 10/11 donanım sensörü ve oyun içi FPS telemetri aracı."), _fUi, sb, new Rectangle(c1.X + 82, c1.Y + 46, descMaxW, 20), sfEll);
                 using (SolidBrush mb = new SolidBrush(TextMicro))
-                    g.DrawString("Sıfır dış DLL · Native NVML / ADL2 / IGCL / ETW / PawnIO WHQL", _fMicro, mb, new Rectangle(c1.X + 82, c1.Y + 68, descMaxW, 18), sfEll);
+                    g.DrawString(UiText.Get("Sıfır dış DLL · Native NVML / ADL2 / IGCL / ETW / PawnIO WHQL"), _fMicro, mb, new Rectangle(c1.X + 82, c1.Y + 68, descMaxW, 18), sfEll);
             }
 
             // Action button row(s) inside card
@@ -1700,24 +1717,24 @@ namespace TempPulse
             int curBy = row1Y;
             int maxRight = c1.Right - 20;
 
-            DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), "MİN/MAKS SIFIRLA", TextPrimary, BorderCol, () => _engine.ResetMinMax());
+            DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), UiText.Get("MİN/MAKS SIFIRLA"), TextPrimary, BorderCol, () => _engine.ResetMinMax());
             curBx += 136;
 
             if (!snap.PawnIoInstalled)
             {
                 if (curBx + 176 > maxRight) { curBx = c1.X + 20; curBy += 36; }
-                DrawActionPill(g, "about_pawnio", new Rectangle(curBx, curBy, 176, 28), "PAWNIO KUR (CPU W / FAN)", Accent, Accent, () => { if (_onInstallPawnIo != null) _onInstallPawnIo(); });
+                DrawActionPill(g, "about_pawnio", new Rectangle(curBx, curBy, 176, 28), UiText.Get("PAWNIO KUR (CPU W / FAN)"), Accent, Accent, () => { if (_onInstallPawnIo != null) _onInstallPawnIo(); });
                 curBx += 186;
             }
             if (!snap.IsAdmin)
             {
                 if (curBx + 152 > maxRight) { curBx = c1.X + 20; curBy += 36; }
-                DrawActionPill(g, "about_admin", new Rectangle(curBx, curBy, 152, 28), "YÖNETİCİ OLARAK AÇ", Accent, Accent, () => { if (_onRestartAsAdmin != null) _onRestartAsAdmin(); });
+                DrawActionPill(g, "about_admin", new Rectangle(curBx, curBy, 152, 28), UiText.Get("YÖNETİCİ OLARAK AÇ"), Accent, Accent, () => { if (_onRestartAsAdmin != null) _onRestartAsAdmin(); });
                 curBx += 162;
             }
 
             int exitY = wrapActions ? (c1.Bottom - 42) : row1Y;
-            DrawActionPill(g, "about_exit", new Rectangle(c1.Right - 134, exitY, 114, 28), "UYGULAMADAN ÇIK", DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
+            DrawActionPill(g, "about_exit", new Rectangle(c1.Right - 134, exitY, 114, 28), UiText.Get("UYGULAMADAN ÇIK"), DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
 
             y += c1H + gap;
 
@@ -1733,26 +1750,26 @@ namespace TempPulse
             int ix = c2.X + 18;
             int iw = c2.Width - 36;
             int iy = c2.Y + 14;
-            DrawSectionLabel(g, "CANLI SİSTEM & SENSÖR TANILAMA", ix, iy);
+            DrawSectionLabel(g, UiText.Get("CANLI SİSTEM & SENSÖR TANILAMA"), ix, iy);
             iy += 24;
 
-            iy = DrawDiagRow(g, ix, iw, iy, "Cihaz", snap.DeviceName + (snap.IsDesktop ? " (Masaüstü)" : " (Laptop)"), TextPrimary);
-            iy = DrawDiagRow(g, ix, iw, iy, "İşlemci (CPU)", snap.Cpu != null ? snap.Cpu.Name : "--", TextPrimary);
-            iy = DrawDiagRow(g, ix, iw, iy, "Ekran Kartı (GPU)", snap.Gpu != null ? snap.Gpu.Name : "--", TextPrimary);
-            iy = DrawDiagRow(g, ix, iw, iy, "Yönetici / ETW FPS", snap.IsAdmin ? "Aktif (Yönetici)" : "Standart Kullanıcı (FPS için yönetici gerekir)", snap.IsAdmin ? T.StatusCool : T.StatusWarm);
-            iy = DrawDiagRow(g, ix, iw, iy, "PawnIO Donanım Sürücüsü", snap.PawnIoActive ? "Aktif (Gerçek RAPL / PCH / Fan)" : (snap.PawnIoInstalled ? "Kurulu (Yönetici izni ile aktifleşir)" : "Kurulu Değil"), snap.PawnIoActive ? T.StatusCool : T.StatusWarm);
-            iy = DrawDiagRow(g, ix, iw, iy, "Bellek (RAM)",
-                (snap.RamTotalGb > 0.1f ? string.Format("{0:0.0} / {1:0.0} GB (%{2:0})", snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent) : "--") +
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Cihaz"), snap.DeviceName + (snap.IsDesktop ? UiText.Get(" (Masaüstü)") : " (Laptop)"), TextPrimary);
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("İşlemci (CPU)"), snap.Cpu != null ? snap.Cpu.Name : "--", TextPrimary);
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Ekran Kartı (GPU)"), snap.Gpu != null ? snap.Gpu.Name : "--", TextPrimary);
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Yönetici / ETW FPS"), snap.IsAdmin ? UiText.Get("Aktif (Yönetici)") : UiText.Get("Standart Kullanıcı (FPS için yönetici gerekir)"), snap.IsAdmin ? T.StatusCool : T.StatusWarm);
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("PawnIO Donanım Sürücüsü"), snap.PawnIoActive ? UiText.Get("Aktif (Gerçek RAPL / PCH / Fan)") : (snap.PawnIoInstalled ? UiText.Get("Kurulu (Yönetici izni ile aktifleşir)") : UiText.Get("Kurulu Değil")), snap.PawnIoActive ? T.StatusCool : T.StatusWarm);
+            iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Bellek (RAM)"),
+                (snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("{0:0.0} / {1:0.0} GB (%{2:0})"), snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent) : "--") +
                 (!string.IsNullOrEmpty(snap.RamSpecLabel) && snap.RamSpecLabel != "RAM · PCH" ? ("  ·  " + snap.RamSpecLabel) : ""), TextPrimary);
 
             for (int i = 0; i < snap.Drives.Count; i++)
             {
                 var d = snap.Drives[i];
                 if (!d.Available && !d.HasDiskCapacity) continue;
-                string dKey = "Depolama · " + (!string.IsNullOrEmpty(d.DriveLetters) ? (d.DriveLetters + " ") : "") + d.Name;
-                string dVal = (d.HasDiskCapacity ? string.Format("{0:0}/{1:0} GB (%{2:0})", d.DiskUsedGb, d.DiskTotalGb, d.DiskUsedPercent) : "") +
+                string dKey = UiText.Get("Depolama · ") + (!string.IsNullOrEmpty(d.DriveLetters) ? (d.DriveLetters + " ") : "") + d.Name;
+                string dVal = (d.HasDiskCapacity ? string.Format(UiText.Get("{0:0}/{1:0} GB (%{2:0})"), d.DiskUsedGb, d.DiskTotalGb, d.DiskUsedPercent) : "") +
                               (d.HasDiskCapacity && d.Available ? "  ·  " : "") +
-                              (d.Available ? string.Format("{0:0}°C (Min {1:0}° / Maks {2:0}°)", d.CurrentC, d.MinC, d.MaxC) : "");
+                              (d.Available ? string.Format(UiText.Get("{0:0}°C (Min {1:0}° / Maks {2:0}°)"), d.CurrentC, d.MinC, d.MaxC) : "");
                 Color dCol = d.Available ? T.GetTempColor(d.CurrentC, _settings.WarnThresholdC) : TextPrimary;
                 iy = DrawDiagRow(g, ix, iw, iy, dKey, dVal, dCol);
             }
@@ -1794,7 +1811,7 @@ namespace TempPulse
             UiThemePalette th = T;
             using (var dlg = new Form())
             {
-                dlg.Text = "HUD Profilini Sil";
+                dlg.Text = UiText.Get("HUD Profilini Sil");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.MinimizeBox = false;
@@ -1806,7 +1823,7 @@ namespace TempPulse
 
                 var lbl = new Label
                 {
-                    Text = "\"" + profileName + "\" HUD profilini silmek istediğinize emin misiniz?",
+                    Text = string.Format(UiText.Get("\"{0}\" HUD profilini silmek istediğinize emin misiniz?"), profileName),
                     Left = 18, Top = 18, Width = 312, Height = 42,
                     ForeColor = th.TextPrimary,
                     BackColor = Color.Transparent,
@@ -1815,7 +1832,7 @@ namespace TempPulse
 
                 var btnCancel = new Button
                 {
-                    Text = "İptal",
+                    Text = UiText.Get("İptal"),
                     DialogResult = DialogResult.Cancel,
                     Left = 158, Top = 76, Width = 82, Height = 30,
                     FlatStyle = FlatStyle.Flat,
@@ -1827,7 +1844,7 @@ namespace TempPulse
 
                 var btnDel = new Button
                 {
-                    Text = "Sil",
+                    Text = UiText.Get("Sil"),
                     DialogResult = DialogResult.Yes,
                     Left = 248, Top = 76, Width = 82, Height = 30,
                     FlatStyle = FlatStyle.Flat,
@@ -1858,10 +1875,10 @@ namespace TempPulse
         private void PromptAndSaveHudProfile()
         {
             UiThemePalette th = T;
-            string initial = !string.IsNullOrEmpty(_settings.ActiveHudProfile) ? _settings.ActiveHudProfile : "Profil " + ((_hudProfiles != null ? _hudProfiles.Count : 0) + 1);
+            string initial = !string.IsNullOrEmpty(_settings.ActiveHudProfile) ? _settings.ActiveHudProfile : UiText.Get("Profil ") + ((_hudProfiles != null ? _hudProfiles.Count : 0) + 1);
             using (var dlg = new Form())
             {
-                dlg.Text = "HUD Profilini Kaydet";
+                dlg.Text = UiText.Get("HUD Profilini Kaydet");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.MinimizeBox = false;
@@ -1873,7 +1890,7 @@ namespace TempPulse
 
                 var lbl = new Label
                 {
-                    Text = "Mevcut HUD ayarları (öğeler, sıra, boyut, konum) için isim girin:",
+                    Text = UiText.Get("Mevcut HUD ayarları (öğeler, sıra, boyut, konum) için isim girin:"),
                     Left = 16, Top = 14, Width = 308, Height = 38,
                     ForeColor = th.TextMuted,
                     BackColor = Color.Transparent,
@@ -1893,7 +1910,7 @@ namespace TempPulse
 
                 var btnCancel = new Button
                 {
-                    Text = "İptal",
+                    Text = UiText.Get("İptal"),
                     DialogResult = DialogResult.Cancel,
                     Left = 152, Top = 98, Width = 80, Height = 30,
                     FlatStyle = FlatStyle.Flat,
@@ -1905,7 +1922,7 @@ namespace TempPulse
 
                 var btnOk = new Button
                 {
-                    Text = "Kaydet",
+                    Text = UiText.Get("Kaydet"),
                     DialogResult = DialogResult.OK,
                     Left = 240, Top = 98, Width = 84, Height = 30,
                     FlatStyle = FlatStyle.Flat,
@@ -2015,16 +2032,16 @@ namespace TempPulse
         {
             switch (sec)
             {
-                case HudSection.Perf: return "PERFORMANS";
+                case HudSection.Perf: return UiText.Get("PERFORMANS");
                 case HudSection.Gpu: return "GPU";
-                case HudSection.GpuFan: return "GPU FAN HIZI";
+                case HudSection.GpuFan: return UiText.Get("GPU FAN HIZI");
                 case HudSection.Cpu: return "CPU";
-                case HudSection.CpuFan: return "CPU FAN HIZI";
+                case HudSection.CpuFan: return UiText.Get("CPU FAN HIZI");
                 case HudSection.Vram: return "VRAM";
                 case HudSection.Ram: return "RAM";
-                case HudSection.Pch: return "ANAKART / PCH";
-                case HudSection.Device: return "SİSTEM / CİHAZ İSMİ";
-                default: return "BÖLÜM";
+                case HudSection.Pch: return UiText.Get("ANAKART / PCH");
+                case HudSection.Device: return UiText.Get("SİSTEM / CİHAZ İSMİ");
+                default: return UiText.Get("BÖLÜM");
             }
         }
 

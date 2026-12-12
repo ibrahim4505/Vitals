@@ -216,7 +216,7 @@ namespace TempPulse
         private readonly AppSettings _settings;
         private readonly NativeSensorEngine _engine;
         private readonly FpsTracker _fpsTracker;
-        private readonly ContextMenuStrip _contextMenu;
+        private ContextMenuStrip _contextMenu;
         private Font _menuFont;
         private readonly TraySlot _trayHighest;
         private readonly TraySlot _trayCpu;
@@ -250,6 +250,7 @@ namespace TempPulse
         {
             _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _settings = AppSettings.Load();
+            UiText.English = _settings.English;
             AppSettings.MigrateLegacyStartup(Application.ExecutablePath);
             _engine = new NativeSensorEngine();
             _fpsTracker = new FpsTracker();
@@ -336,7 +337,7 @@ namespace TempPulse
 
         private ContextMenuStrip BuildContextMenu()
         {
-            _menuFont = new Font("Consolas", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+            if (_menuFont == null) _menuFont = new Font("Consolas", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
             UiThemePalette initTheme = VitalsThemes.Get(_settings.UiTheme);
             var menu = new ContextMenuStrip
             {
@@ -350,14 +351,14 @@ namespace TempPulse
             };
             ApplySharpMenuCorners(menu);
 
-            var hudItem = new ToolStripMenuItem("OYUN İÇİ HUD  [ALT+O]") { Padding = new Padding(0, 3, 0, 3) };
+            var hudItem = new ToolStripMenuItem(UiText.Get("OYUN İÇİ HUD  [ALT+O]")) { Padding = new Padding(0, 3, 0, 3) };
             hudItem.Click += (s, e) => ToggleOverlay();
             menu.Items.Add(hudItem);
 
-            var layoutMenu = new ToolStripMenuItem("HUD GÖRÜNÜMÜ") { Padding = new Padding(0, 3, 0, 3) };
+            var layoutMenu = new ToolStripMenuItem(UiText.Get("HUD GÖRÜNÜMÜ")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(layoutMenu.DropDown);
-            var lBox = new ToolStripMenuItem("KUTU (DİKEY)") { Tag = OverlayLayout.Box, Padding = new Padding(0, 3, 0, 3) };
-            var lStrip = new ToolStripMenuItem("ŞERİT (TEK SATIR)") { Tag = OverlayLayout.Strip, Padding = new Padding(0, 3, 0, 3) };
+            var lBox = new ToolStripMenuItem(UiText.Get("KUTU (DİKEY)")) { Tag = OverlayLayout.Box, Padding = new Padding(0, 3, 0, 3) };
+            var lStrip = new ToolStripMenuItem(UiText.Get("ŞERİT (TEK SATIR)")) { Tag = OverlayLayout.Strip, Padding = new Padding(0, 3, 0, 3) };
             EventHandler layoutClick = (s, e) =>
             {
                 var item = (ToolStripMenuItem)s;
@@ -370,7 +371,7 @@ namespace TempPulse
             layoutMenu.DropDownItems.AddRange(new ToolStripItem[] { lBox, lStrip });
             menu.Items.Add(layoutMenu);
 
-            var scaleMenu = new ToolStripMenuItem("HUD BOYUTU") { Padding = new Padding(0, 3, 0, 3) };
+            var scaleMenu = new ToolStripMenuItem(UiText.Get("HUD BOYUTU")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(scaleMenu.DropDown);
             int[] menuScales = { 70, 75, 80, 85, 90, 95, 100, 110, 120, 125, 135, 150, 160 };
             var scaleItems = new ToolStripMenuItem[menuScales.Length];
@@ -384,7 +385,7 @@ namespace TempPulse
             for (int i = 0; i < menuScales.Length; i++)
             {
                 int sc = menuScales[i];
-                string lbl = sc == 100 ? "%100 (NORMAL)" : ("%" + sc);
+                string lbl = sc == 100 ? UiText.Get("%100 (NORMAL)") : UiText.Percent(sc);
                 var si = new ToolStripMenuItem(lbl) { Tag = sc, Padding = new Padding(0, 2, 0, 2) };
                 si.Click += scaleClick;
                 scaleItems[i] = si;
@@ -392,13 +393,13 @@ namespace TempPulse
             }
             menu.Items.Add(scaleMenu);
 
-            var cornerMenu = new ToolStripMenuItem("HUD KONUMU") { Padding = new Padding(0, 3, 0, 3) };
+            var cornerMenu = new ToolStripMenuItem(UiText.Get("HUD KONUMU")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(cornerMenu.DropDown);
-            var cTR = new ToolStripMenuItem("SAĞ ÜST") { Tag = OverlayCorner.TopRight, Padding = new Padding(0, 3, 0, 3) };
-            var cTC = new ToolStripMenuItem("ÜST ORTA") { Tag = OverlayCorner.TopCenter, Padding = new Padding(0, 3, 0, 3) };
-            var cTL = new ToolStripMenuItem("SOL ÜST") { Tag = OverlayCorner.TopLeft, Padding = new Padding(0, 3, 0, 3) };
-            var cBR = new ToolStripMenuItem("SAĞ ALT") { Tag = OverlayCorner.BottomRight, Padding = new Padding(0, 3, 0, 3) };
-            var cBL = new ToolStripMenuItem("SOL ALT") { Tag = OverlayCorner.BottomLeft, Padding = new Padding(0, 3, 0, 3) };
+            var cTR = new ToolStripMenuItem(UiText.Get("SAĞ ÜST")) { Tag = OverlayCorner.TopRight, Padding = new Padding(0, 3, 0, 3) };
+            var cTC = new ToolStripMenuItem(UiText.Get("ÜST ORTA")) { Tag = OverlayCorner.TopCenter, Padding = new Padding(0, 3, 0, 3) };
+            var cTL = new ToolStripMenuItem(UiText.Get("SOL ÜST")) { Tag = OverlayCorner.TopLeft, Padding = new Padding(0, 3, 0, 3) };
+            var cBR = new ToolStripMenuItem(UiText.Get("SAĞ ALT")) { Tag = OverlayCorner.BottomRight, Padding = new Padding(0, 3, 0, 3) };
+            var cBL = new ToolStripMenuItem(UiText.Get("SOL ALT")) { Tag = OverlayCorner.BottomLeft, Padding = new Padding(0, 3, 0, 3) };
             EventHandler cornerClick = (s, e) =>
             {
                 var item = (ToolStripMenuItem)s;
@@ -412,7 +413,7 @@ namespace TempPulse
             cTL.Click += cornerClick;
             cBR.Click += cornerClick;
             cBL.Click += cornerClick;
-            var cFree = new ToolStripMenuItem("SERBEST KONUM (SÜRÜKLE / KİLİTLE)") { Padding = new Padding(0, 3, 0, 3) };
+            var cFree = new ToolStripMenuItem(UiText.Get("SERBEST KONUM (SÜRÜKLE / KİLİTLE)")) { Padding = new Padding(0, 3, 0, 3) };
             cFree.Click += (s, e) =>
             {
                 if (!_exiting) _overlay.SetMoveMode(!_overlay.IsMoveMode);
@@ -420,46 +421,46 @@ namespace TempPulse
             cornerMenu.DropDownItems.AddRange(new ToolStripItem[] { cTL, cTC, cTR, cBL, cBR, new ToolStripSeparator(), cFree });
             menu.Items.Add(cornerMenu);
 
-            var profilesMenu = new ToolStripMenuItem("ÖZEL HUD PROFİLLERİ") { Padding = new Padding(0, 3, 0, 3) };
+            var profilesMenu = new ToolStripMenuItem(UiText.Get("ÖZEL HUD PROFİLLERİ")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(profilesMenu.DropDown);
             menu.Items.Add(profilesMenu);
 
-            var itemsMenu = new ToolStripMenuItem("HUD ÖĞELERİ") { Padding = new Padding(0, 3, 0, 3) };
+            var itemsMenu = new ToolStripMenuItem(UiText.Get("HUD ÖĞELERİ")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(itemsMenu.DropDown);
 
-            var p0 = new ToolStripMenuItem("HAZIR: SADECE FPS") { Padding = new Padding(0, 3, 0, 3) };
-            var p1 = new ToolStripMenuItem("HAZIR: FPS + %1 + MS") { Padding = new Padding(0, 3, 0, 3) };
-            var p2 = new ToolStripMenuItem("HAZIR: OYUN (TEMEL)") { Padding = new Padding(0, 3, 0, 3) };
-            var p3 = new ToolStripMenuItem("HAZIR: TÜMÜNÜ AÇ") { Padding = new Padding(0, 3, 0, 3) };
+            var p0 = new ToolStripMenuItem(UiText.Get("HAZIR: SADECE FPS")) { Padding = new Padding(0, 3, 0, 3) };
+            var p1 = new ToolStripMenuItem(UiText.Get("HAZIR: FPS + %1 + MS")) { Padding = new Padding(0, 3, 0, 3) };
+            var p2 = new ToolStripMenuItem(UiText.Get("HAZIR: OYUN (TEMEL)")) { Padding = new Padding(0, 3, 0, 3) };
+            var p3 = new ToolStripMenuItem(UiText.Get("HAZIR: TÜMÜNÜ AÇ")) { Padding = new Padding(0, 3, 0, 3) };
             p0.Click += (s, e) => { _settings.ApplyHudPreset(0); _settings.Save(); OnSettingsChanged(); };
             p1.Click += (s, e) => { _settings.ApplyHudPreset(1); _settings.Save(); OnSettingsChanged(); };
             p2.Click += (s, e) => { _settings.ApplyHudPreset(2); _settings.Save(); OnSettingsChanged(); };
             p3.Click += (s, e) => { _settings.ApplyHudPreset(3); _settings.Save(); OnSettingsChanged(); };
 
             var itFps = MakeHudToggleItem("FPS", HudSection.Perf, () => { _settings.ShowFps = !_settings.ShowFps; });
-            var it1p = MakeHudToggleItem("%1 FPS", HudSection.Perf, () => { _settings.ShowFps1Percent = !_settings.ShowFps1Percent; });
-            var itFtg = MakeHudToggleItem("FRAMETIME ÇİZGİ", HudSection.Perf, () => { _settings.ShowFrametimeGraph = !_settings.ShowFrametimeGraph; });
-            var itFtm = MakeHudToggleItem("FRAMETIME (MS)", HudSection.Perf, () => { _settings.ShowFrametimeMs = !_settings.ShowFrametimeMs; });
-            var itGTemp = MakeHudToggleItem("GPU DERECE (°C)", HudSection.Gpu, () => { _settings.ShowGpuTemp = !_settings.ShowGpuTemp; });
-            var itGLoad = MakeHudToggleItem("GPU KULLANIM (%)", HudSection.Gpu, () => { _settings.ShowGpuLoad = !_settings.ShowGpuLoad; });
-            var itGClk = MakeHudToggleItem("GPU MHZ", HudSection.Gpu, () => { _settings.ShowGpuClock = !_settings.ShowGpuClock; });
-            var itGWatt = MakeHudToggleItem("GPU WATT", HudSection.Gpu, () => { _settings.ShowGpuWatt = !_settings.ShowGpuWatt; });
-            var itGFan = MakeHudToggleItem("GPU FAN HIZI", HudSection.GpuFan, () => { _settings.ShowGpuFan = !_settings.ShowGpuFan; });
-            var itGName = MakeHudToggleItem("GPU İSMİ", HudSection.Gpu, () => { _settings.ShowGpuName = !_settings.ShowGpuName; });
-            var itCTemp = MakeHudToggleItem("CPU DERECE (°C)", HudSection.Cpu, () => { _settings.ShowCpuTemp = !_settings.ShowCpuTemp; });
-            var itCLoad = MakeHudToggleItem("CPU KULLANIM (%)", HudSection.Cpu, () => { _settings.ShowCpuLoad = !_settings.ShowCpuLoad; });
-            var itCClk = MakeHudToggleItem("CPU MHZ", HudSection.Cpu, () => { _settings.ShowCpuClock = !_settings.ShowCpuClock; });
-            var itCWatt = MakeHudToggleItem("CPU WATT", HudSection.Cpu, () => { _settings.ShowCpuWatt = !_settings.ShowCpuWatt; });
-            var itCFan = MakeHudToggleItem("CPU FAN HIZI", HudSection.CpuFan, () => { _settings.ShowCpuFan = !_settings.ShowCpuFan; });
-            var itCName = MakeHudToggleItem("CPU İSMİ", HudSection.Cpu, () => { _settings.ShowCpuName = !_settings.ShowCpuName; });
+            var it1p = MakeHudToggleItem(UiText.Get("%1 FPS"), HudSection.Perf, () => { _settings.ShowFps1Percent = !_settings.ShowFps1Percent; });
+            var itFtg = MakeHudToggleItem(UiText.Get("FRAMETIME ÇİZGİ"), HudSection.Perf, () => { _settings.ShowFrametimeGraph = !_settings.ShowFrametimeGraph; });
+            var itFtm = MakeHudToggleItem(UiText.Get("FRAMETIME (MS)"), HudSection.Perf, () => { _settings.ShowFrametimeMs = !_settings.ShowFrametimeMs; });
+            var itGTemp = MakeHudToggleItem(UiText.Get("GPU DERECE (°C)"), HudSection.Gpu, () => { _settings.ShowGpuTemp = !_settings.ShowGpuTemp; });
+            var itGLoad = MakeHudToggleItem(UiText.Get("GPU KULLANIM (%)"), HudSection.Gpu, () => { _settings.ShowGpuLoad = !_settings.ShowGpuLoad; });
+            var itGClk = MakeHudToggleItem(UiText.Get("GPU MHZ"), HudSection.Gpu, () => { _settings.ShowGpuClock = !_settings.ShowGpuClock; });
+            var itGWatt = MakeHudToggleItem(UiText.Get("GPU WATT"), HudSection.Gpu, () => { _settings.ShowGpuWatt = !_settings.ShowGpuWatt; });
+            var itGFan = MakeHudToggleItem(UiText.Get("GPU FAN HIZI"), HudSection.GpuFan, () => { _settings.ShowGpuFan = !_settings.ShowGpuFan; });
+            var itGName = MakeHudToggleItem(UiText.Get("GPU İSMİ"), HudSection.Gpu, () => { _settings.ShowGpuName = !_settings.ShowGpuName; });
+            var itCTemp = MakeHudToggleItem(UiText.Get("CPU DERECE (°C)"), HudSection.Cpu, () => { _settings.ShowCpuTemp = !_settings.ShowCpuTemp; });
+            var itCLoad = MakeHudToggleItem(UiText.Get("CPU KULLANIM (%)"), HudSection.Cpu, () => { _settings.ShowCpuLoad = !_settings.ShowCpuLoad; });
+            var itCClk = MakeHudToggleItem(UiText.Get("CPU MHZ"), HudSection.Cpu, () => { _settings.ShowCpuClock = !_settings.ShowCpuClock; });
+            var itCWatt = MakeHudToggleItem(UiText.Get("CPU WATT"), HudSection.Cpu, () => { _settings.ShowCpuWatt = !_settings.ShowCpuWatt; });
+            var itCFan = MakeHudToggleItem(UiText.Get("CPU FAN HIZI"), HudSection.CpuFan, () => { _settings.ShowCpuFan = !_settings.ShowCpuFan; });
+            var itCName = MakeHudToggleItem(UiText.Get("CPU İSMİ"), HudSection.Cpu, () => { _settings.ShowCpuName = !_settings.ShowCpuName; });
             var itVram = MakeHudToggleItem("VRAM (GB)", HudSection.Vram, () => { _settings.ShowVram = !_settings.ShowVram; });
-            var itVramClk = MakeHudToggleItem("VRAM MHZ", HudSection.Vram, () => { _settings.ShowVramClock = !_settings.ShowVramClock; });
+            var itVramClk = MakeHudToggleItem(UiText.Get("VRAM MHZ"), HudSection.Vram, () => { _settings.ShowVramClock = !_settings.ShowVramClock; });
             var itRam = MakeHudToggleItem("RAM (GB)", HudSection.Ram, () => { _settings.ShowRam = !_settings.ShowRam; });
-            var itRamTemp = MakeHudToggleItem("RAM DERECE (°C)", HudSection.Ram, () => { _settings.ShowRamTemp = !_settings.ShowRamTemp; });
-            var itDevName = MakeHudToggleItem("CİHAZ İSMİ", HudSection.Device, () => { _settings.ShowDeviceName = !_settings.ShowDeviceName; });
-            var itPchTemp = MakeHudToggleItem("ANAKART / PCH (°C)", HudSection.Pch, () => { _settings.ShowPchTemp = !_settings.ShowPchTemp; });
+            var itRamTemp = MakeHudToggleItem(UiText.Get("RAM DERECE (°C)"), HudSection.Ram, () => { _settings.ShowRamTemp = !_settings.ShowRamTemp; });
+            var itDevName = MakeHudToggleItem(UiText.Get("CİHAZ İSMİ"), HudSection.Device, () => { _settings.ShowDeviceName = !_settings.ShowDeviceName; });
+            var itPchTemp = MakeHudToggleItem(UiText.Get("ANAKART / PCH (°C)"), HudSection.Pch, () => { _settings.ShowPchTemp = !_settings.ShowPchTemp; });
 
-            var resetOrderItem = new ToolStripMenuItem("HUD SIRASINI SIFIRLA") { Padding = new Padding(0, 3, 0, 3) };
+            var resetOrderItem = new ToolStripMenuItem(UiText.Get("HUD SIRASINI SIFIRLA")) { Padding = new Padding(0, 3, 0, 3) };
             resetOrderItem.Click += (s, e) => { _settings.ResetHudOrder(); _settings.Save(); OnSettingsChanged(); };
 
             itemsMenu.DropDownItems.AddRange(new ToolStripItem[]
@@ -480,11 +481,11 @@ namespace TempPulse
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var openItem = new ToolStripMenuItem("PANELİ AÇ / KAPAT") { Padding = new Padding(0, 3, 0, 3) };
+            var openItem = new ToolStripMenuItem(UiText.Get("PANELİ AÇ / KAPAT")) { Padding = new Padding(0, 3, 0, 3) };
             openItem.Click += (s, e) => _panel.TogglePopup();
             menu.Items.Add(openItem);
 
-            var resetItem = new ToolStripMenuItem("MİN / MAKS SIFIRLA") { Padding = new Padding(0, 3, 0, 3) };
+            var resetItem = new ToolStripMenuItem(UiText.Get("MİN / MAKS SIFIRLA")) { Padding = new Padding(0, 3, 0, 3) };
             resetItem.Click += (s, e) =>
             {
                 _engine.ResetMinMax();
@@ -492,14 +493,14 @@ namespace TempPulse
             };
             menu.Items.Add(resetItem);
 
-            var modeMenu = new ToolStripMenuItem("TEPSİ SENSÖRLERİ (ÇOKLU)") { Padding = new Padding(0, 3, 0, 3) };
+            var modeMenu = new ToolStripMenuItem(UiText.Get("TEPSİ SENSÖRLERİ (ÇOKLU)")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(modeMenu.DropDown);
-            var mHigh = new ToolStripMenuItem("EN YÜKSEK (°C)") { Padding = new Padding(0, 3, 0, 3) };
+            var mHigh = new ToolStripMenuItem(UiText.Get("EN YÜKSEK (°C)")) { Padding = new Padding(0, 3, 0, 3) };
             var mCpu = new ToolStripMenuItem("CPU (°C)") { Padding = new Padding(0, 3, 0, 3) };
             var mGpu = new ToolStripMenuItem("GPU (°C)") { Padding = new Padding(0, 3, 0, 3) };
             var mRam = new ToolStripMenuItem("RAM (%)") { Padding = new Padding(0, 3, 0, 3) };
             var mFps = new ToolStripMenuItem("FPS") { Padding = new Padding(0, 3, 0, 3) };
-            var mTaskbar = new ToolStripMenuItem("GÖREV ÇUBUĞUNA GÖM") { Padding = new Padding(0, 3, 0, 3) };
+            var mTaskbar = new ToolStripMenuItem(UiText.Get("GÖREV ÇUBUĞUNA GÖM")) { Padding = new Padding(0, 3, 0, 3) };
 
             mHigh.Click += (s, e) => { _settings.TrayShowHighest = !_settings.TrayShowHighest; _settings.EnsureAtLeastOneTrayIcon(); _settings.Save(); OnSettingsChanged(); };
             mCpu.Click += (s, e) => { _settings.TrayShowCpu = !_settings.TrayShowCpu; _settings.EnsureAtLeastOneTrayIcon(); _settings.Save(); OnSettingsChanged(); };
@@ -516,13 +517,13 @@ namespace TempPulse
             });
             menu.Items.Add(modeMenu);
 
-            var panelUiMenu = new ToolStripMenuItem("PANEL UI TÜRÜ (10)") { Padding = new Padding(0, 3, 0, 3) };
+            var panelUiMenu = new ToolStripMenuItem(UiText.Get("PANEL UI TÜRÜ (10)")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(panelUiMenu.DropDown);
             var panelUiItems = new ToolStripMenuItem[VitalsThemes.PanelUiNames.Length];
             for (int i = 0; i < VitalsThemes.PanelUiNames.Length; i++)
             {
                 PanelUiStyle ps = (PanelUiStyle)i;
-                var pi = new ToolStripMenuItem(VitalsThemes.PanelUiNames[i]) { Tag = ps, Padding = new Padding(0, 2, 0, 2) };
+                var pi = new ToolStripMenuItem(VitalsThemes.GetPanelUiName(ps)) { Tag = ps, Padding = new Padding(0, 2, 0, 2) };
                 pi.Click += (s, e) =>
                 {
                     _settings.PanelUi = (PanelUiStyle)((ToolStripMenuItem)s).Tag;
@@ -534,11 +535,11 @@ namespace TempPulse
             }
             menu.Items.Add(panelUiMenu);
 
-            var panelWidthMenu = new ToolStripMenuItem("PENCERE BOYUTU") { Padding = new Padding(0, 3, 0, 3) };
+            var panelWidthMenu = new ToolStripMenuItem(UiText.Get("PENCERE BOYUTU")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(panelWidthMenu.DropDown);
             int[] menuPanelWidths = { 760, 880, 1040, 1200 };
             int[] menuPanelHeights = { 540, 582, 660, 740 };
-            string[] menuPanelWidthNames = { "KOMPAKT (760×540)", "NORMAL (880×582)", "GENİŞ (1040×660)", "ULTRA (1200×740)" };
+            string[] menuPanelWidthNames = { UiText.Get("KOMPAKT (760×540)"), "NORMAL (880×582)", UiText.Get("GENİŞ (1040×660)"), "ULTRA (1200×740)" };
             var panelWidthItems = new ToolStripMenuItem[menuPanelWidths.Length];
             for (int i = 0; i < menuPanelWidths.Length; i++)
             {
@@ -556,11 +557,11 @@ namespace TempPulse
             }
             menu.Items.Add(panelWidthMenu);
 
-            var startupMenu = new ToolStripMenuItem("BAŞLANGIÇ & PENCERE") { Padding = new Padding(0, 3, 0, 3) };
+            var startupMenu = new ToolStripMenuItem(UiText.Get("BAŞLANGIÇ & PENCERE")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(startupMenu.DropDown);
-            var stWin = new ToolStripMenuItem("WINDOWS İLE BAŞLAT") { Padding = new Padding(0, 2, 0, 2) };
-            var stMin = new ToolStripMenuItem("ARKA PLANDA (TEPSİDE) BAŞLAT") { Padding = new Padding(0, 2, 0, 2) };
-            var stClose = new ToolStripMenuItem("KAPATIRKEN TEPSİYE KÜÇÜLT") { Padding = new Padding(0, 2, 0, 2) };
+            var stWin = new ToolStripMenuItem(UiText.Get("WINDOWS İLE BAŞLAT")) { Padding = new Padding(0, 2, 0, 2) };
+            var stMin = new ToolStripMenuItem(UiText.Get("ARKA PLANDA (TEPSİDE) BAŞLAT")) { Padding = new Padding(0, 2, 0, 2) };
+            var stClose = new ToolStripMenuItem(UiText.Get("KAPATIRKEN TEPSİYE KÜÇÜLT")) { Padding = new Padding(0, 2, 0, 2) };
             stWin.Click += (s, e) =>
             {
                 bool next = !_settings.StartWithWindows;
@@ -573,7 +574,7 @@ namespace TempPulse
             startupMenu.DropDownItems.AddRange(new ToolStripItem[] { stWin, stMin, stClose });
             menu.Items.Add(startupMenu);
 
-            var uiThemeMenu = new ToolStripMenuItem("RENK TEMASI (10)") { Padding = new Padding(0, 3, 0, 3) };
+            var uiThemeMenu = new ToolStripMenuItem(UiText.Get("RENK TEMASI (10)")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(uiThemeMenu.DropDown);
             var uiThemeItems = new ToolStripMenuItem[VitalsThemes.All.Length];
             for (int i = 0; i < VitalsThemes.All.Length; i++)
@@ -591,13 +592,13 @@ namespace TempPulse
             }
             menu.Items.Add(uiThemeMenu);
 
-            var trayStyleMenu = new ToolStripMenuItem("TEPSİ GÖRÜNÜMÜ (10)") { Padding = new Padding(0, 3, 0, 3) };
+            var trayStyleMenu = new ToolStripMenuItem(UiText.Get("TEPSİ GÖRÜNÜMÜ (10)")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(trayStyleMenu.DropDown);
             var trayStyleItems = new ToolStripMenuItem[VitalsThemes.TrayStyleNames.Length];
             for (int i = 0; i < VitalsThemes.TrayStyleNames.Length; i++)
             {
                 TrayIconStyle st = (TrayIconStyle)i;
-                var si = new ToolStripMenuItem(VitalsThemes.TrayStyleNames[i]) { Tag = st, Padding = new Padding(0, 2, 0, 2) };
+                var si = new ToolStripMenuItem(VitalsThemes.GetTrayStyleName(st)) { Tag = st, Padding = new Padding(0, 2, 0, 2) };
                 si.Click += (s, e) =>
                 {
                     _settings.TrayStyle = (TrayIconStyle)((ToolStripMenuItem)s).Tag;
@@ -609,7 +610,7 @@ namespace TempPulse
             }
             menu.Items.Add(trayStyleMenu);
 
-            var warnMenu = new ToolStripMenuItem("ALARM EŞİĞİ") { Padding = new Padding(0, 3, 0, 3) };
+            var warnMenu = new ToolStripMenuItem(UiText.Get("ALARM EŞİĞİ")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(warnMenu.DropDown);
             var warnItems = new ToolStripMenuItem[AppSettings.AllowedWarnThresholds.Length];
             for (int i = 0; i < AppSettings.AllowedWarnThresholds.Length; i++)
@@ -627,7 +628,7 @@ namespace TempPulse
             }
             menu.Items.Add(warnMenu);
 
-            var pawnItem = new ToolStripMenuItem("PAWNIO KUR (CPU W / FAN)")
+            var pawnItem = new ToolStripMenuItem(UiText.Get("PAWNIO KUR (CPU W / FAN)"))
             {
                 ForeColor = Color.FromArgb(255, 107, 26),
                 Padding = new Padding(0, 3, 0, 3)
@@ -637,14 +638,14 @@ namespace TempPulse
 
             if (!_engine.Snapshot.IsAdmin)
             {
-                var adminItem = new ToolStripMenuItem("YÖNETİCİ OLARAK AÇ (FPS)") { Padding = new Padding(0, 3, 0, 3) };
+                var adminItem = new ToolStripMenuItem(UiText.Get("YÖNETİCİ OLARAK AÇ (FPS)")) { Padding = new Padding(0, 3, 0, 3) };
                 adminItem.Click += (s, e) => RestartAsAdmin();
                 menu.Items.Add(adminItem);
             }
 
             menu.Items.Add(new ToolStripSeparator());
 
-            var exitItem = new ToolStripMenuItem("ÇIKIŞ")
+            var exitItem = new ToolStripMenuItem(UiText.Get("ÇIKIŞ"))
             {
                 ForeColor = Color.FromArgb(255, 85, 85),
                 Padding = new Padding(0, 3, 0, 3)
@@ -681,7 +682,7 @@ namespace TempPulse
                 cTL.Checked = _settings.HudCorner == OverlayCorner.TopLeft;
                 cBR.Checked = _settings.HudCorner == OverlayCorner.BottomRight;
                 cBL.Checked = _settings.HudCorner == OverlayCorner.BottomLeft;
-                cFree.Text = _overlay.IsMoveMode ? "KONUMU KİLİTLE (SÜRÜKLENİYOR)" : "SERBEST KONUM (SÜRÜKLE)";
+                cFree.Text = _overlay.IsMoveMode ? UiText.Get("KONUMU KİLİTLE (SÜRÜKLENİYOR)") : UiText.Get("SERBEST KONUM (SÜRÜKLE)");
                 cFree.Checked = _overlay.IsMoveMode || _settings.HudCorner == OverlayCorner.Custom;
 
                 // Refresh custom HUD profiles submenu dynamically (dispose previous items to avoid component leaks)
@@ -694,7 +695,7 @@ namespace TempPulse
                 var savedProfiles = HudProfileStore.LoadAll();
                 if (savedProfiles.Count == 0)
                 {
-                    var emptyP = new ToolStripMenuItem("(Kayıtlı profil yok)") { Enabled = false, Padding = new Padding(0, 2, 0, 2) };
+                    var emptyP = new ToolStripMenuItem(UiText.Get("(Kayıtlı profil yok)")) { Enabled = false, Padding = new Padding(0, 2, 0, 2) };
                     profilesMenu.DropDownItems.Add(emptyP);
                 }
                 else
@@ -811,6 +812,16 @@ namespace TempPulse
         private void OnSettingsChanged()
         {
             if (_exiting) return;
+            if (UiText.English != _settings.English)
+            {
+                UiText.English = _settings.English;
+                // All tray icons share one menu. Replace the cached captions together.
+                ContextMenuStrip previous = _contextMenu;
+                _contextMenu = BuildContextMenu();
+                foreach (TraySlot slot in new[] { _trayHighest, _trayCpu, _trayGpu, _trayRam, _trayFps })
+                    slot.Icon.ContextMenuStrip = _contextMenu;
+                previous.Dispose();
+            }
             UpdateTrayVisuals();
             _panel.RefreshData();
             _overlay.RefreshData();
@@ -951,7 +962,7 @@ namespace TempPulse
             string cpuTxt = snap.Cpu.Available ? Math.Min(199, (int)Math.Round(snap.Cpu.CurrentC)).ToString() : "--";
             bool cpuCrit = snap.Cpu.Available && snap.Cpu.CurrentC >= warn;
             float cpuFill = snap.Cpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-            string cpuTip = string.Format("Vitals CPU | {0} | %{1:0}{2}",
+            string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
                 snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
                 snap.CpuLoadPercent,
                 snap.CpuPowerAvailable ? string.Format(" | {0:0}W", snap.CpuPowerWatts) : "");
@@ -963,7 +974,7 @@ namespace TempPulse
             float gpuFill = snap.Gpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Gpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
             string gpuTip = string.Format("Vitals GPU | {0}{1}{2}",
                 snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--",
-                snap.GpuLoadAvailable ? string.Format(" | %{0:0}", snap.GpuLoadPercent) : "",
+                snap.GpuLoadAvailable ? string.Format(UiText.Get(" | %{0:0}"), snap.GpuLoadPercent) : "",
                 snap.GpuPowerAvailable ? string.Format(" | {0:0}W", snap.GpuPowerWatts) : "");
             UpdateTraySlot(_trayGpu, _settings.TrayShowGpu, gpuTxt, "GPU", baseTxt, TrayAccentGpu, gpuFill, gpuCrit, gpuTip);
 
@@ -972,7 +983,7 @@ namespace TempPulse
             bool ramCrit = snap.RamPercent >= 95f;
             float ramFill = snap.RamTotalGb > 0.1f ? Math.Max(0.05f, Math.Min(1f, snap.RamPercent / 100f)) : 0f;
             string ramTip = snap.RamTotalGb > 0.1f
-                ? string.Format("Vitals RAM | {0:0.0}/{1:0.0} GB (%{2:0})", snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent)
+                ? string.Format(UiText.Get("Vitals RAM | {0:0.0}/{1:0.0} GB (%{2:0})"), snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent)
                 : "Vitals RAM | --";
             UpdateTraySlot(_trayRam, _settings.TrayShowRam, ramTxt, "RAM", baseTxt, TrayAccentRam, ramFill, ramCrit, ramTip);
 
@@ -982,9 +993,9 @@ namespace TempPulse
             float fpsFill = snap.Fps >= 0 ? Math.Max(0.08f, Math.Min(1f, snap.Fps / 144f)) : 0f;
             string fpsTip = snap.Fps >= 0
                 ? (snap.FpsOnePercentLow > 0
-                    ? string.Format("Vitals FPS | {0} (%1: {1}) | {2:0.0}ms", snap.Fps, snap.FpsOnePercentLow, snap.FrameTimeMs)
+                    ? string.Format(UiText.Get("Vitals FPS | {0} (%1: {1}) | {2:0.0}ms"), snap.Fps, snap.FpsOnePercentLow, snap.FrameTimeMs)
                     : string.Format("Vitals FPS | {0}", snap.Fps))
-                : "Vitals FPS | Oyun bekleniyor";
+                : UiText.Get("Vitals FPS | Oyun bekleniyor");
             UpdateTraySlot(_trayFps, _settings.TrayShowFps, fpsTxt, "FPS", fpsValCol, TrayAccentFps, fpsFill, false, fpsTip);
         }
 
@@ -1026,8 +1037,8 @@ namespace TempPulse
                 {
                     target.ShowBalloonTip(
                         4000,
-                        "Vitals — Aşırı Isınma Uyarısı!",
-                        string.Format("{0} sıcaklığı {1:0}°C seviyesine ulaştı (Eşik: {2}°C).",
+                        UiText.Get("Vitals — Aşırı Isınma Uyarısı!"),
+                        string.Format(UiText.Get("{0} sıcaklığı {1:0}°C seviyesine ulaştı (Eşik: {2}°C)."),
                             hotName, hotTemp, _settings.WarnThresholdC),
                         ToolTipIcon.Warning);
                 }
@@ -1061,7 +1072,7 @@ namespace TempPulse
             using (var fBody = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fBtn = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
             {
-                dlg.Text = "Vitals — Yönetici İzni";
+                dlg.Text = UiText.Get("Vitals — Yönetici İzni");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.StartPosition = FormStartPosition.CenterScreen;
                 dlg.MinimizeBox = false;
@@ -1074,7 +1085,7 @@ namespace TempPulse
 
                 var hdr = new Label
                 {
-                    Text = "Vitals yönetici olarak çalıştırılmadı",
+                    Text = UiText.Get("Vitals yönetici olarak çalıştırılmadı"),
                     Left = 20, Top = 16, Width = 388, Height = 24,
                     ForeColor = th.Accent,
                     BackColor = Color.Transparent,
@@ -1083,7 +1094,7 @@ namespace TempPulse
 
                 var body = new Label
                 {
-                    Text = "Sistem verilerini (oyun içi FPS, CPU Watt, RAM/PCH sıcaklığı ve tüm fan hızları) tam okuyabilmesi için uygulamayı yönetici olarak çalıştırmak ister misiniz?",
+                    Text = UiText.Get("Sistem verilerini (oyun içi FPS, CPU Watt, RAM/PCH sıcaklığı ve tüm fan hızları) tam okuyabilmesi için uygulamayı yönetici olarak çalıştırmak ister misiniz?"),
                     Left = 20, Top = 46, Width = 388, Height = 58,
                     ForeColor = th.TextPrimary,
                     BackColor = Color.Transparent,
@@ -1092,7 +1103,7 @@ namespace TempPulse
 
                 var chkSkip = new CheckBox
                 {
-                    Text = "Bir daha sorma",
+                    Text = UiText.Get("Bir daha sorma"),
                     Left = 20, Top = 110, Width = 200, Height = 22,
                     ForeColor = th.TextMuted,
                     BackColor = Color.Transparent,
@@ -1101,7 +1112,7 @@ namespace TempPulse
 
                 var btnNo = new Button
                 {
-                    Text = "Şimdi Değil",
+                    Text = UiText.Get("Şimdi Değil"),
                     DialogResult = DialogResult.No,
                     Left = 178, Top = 140, Width = 104, Height = 32,
                     FlatStyle = FlatStyle.Flat,
@@ -1113,7 +1124,7 @@ namespace TempPulse
 
                 var btnYes = new Button
                 {
-                    Text = "Yönetici Aç",
+                    Text = UiText.Get("Yönetici Aç"),
                     DialogResult = DialogResult.Yes,
                     Left = 290, Top = 140, Width = 118, Height = 32,
                     FlatStyle = FlatStyle.Flat,

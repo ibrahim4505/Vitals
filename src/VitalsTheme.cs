@@ -172,21 +172,21 @@ namespace TempPulse
         {
             int idx = (int)style;
             if (idx < 0 || idx >= TrayStyleNames.Length) idx = 0;
-            return TrayStyleNames[idx];
+            return UiText.Get(TrayStyleNames[idx]);
         }
 
         public static string GetPanelUiName(PanelUiStyle style)
         {
             int idx = (int)style;
             if (idx < 0 || idx >= PanelUiNames.Length) idx = 0;
-            return PanelUiNames[idx];
+            return UiText.Get(PanelUiNames[idx]);
         }
 
         public static string GetPanelUiDescription(PanelUiStyle style)
         {
             int idx = (int)style;
             if (idx < 0 || idx >= PanelUiDescriptions.Length) idx = 0;
-            return PanelUiDescriptions[idx];
+            return UiText.Get(PanelUiDescriptions[idx]);
         }
 
         private static UiThemePalette[] CreateThemes()
