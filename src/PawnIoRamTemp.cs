@@ -56,6 +56,9 @@ namespace TempPulse
         private float _lastMaxTemp = -1f;
         private int _readFailStreak;
         private int _emptyScans;
+        private int _partialScans;
+        private long _lastScanTicks;
+        internal int ExpectedModules { get; set; }
         private long _lastGoodTicks;
         internal static int RetrySeconds(int scans)
         {
@@ -156,7 +159,15 @@ namespace TempPulse
 
         public void TryAutoAttach()
         {
-            if (_disposed || _handle != INVALID_HANDLE_VALUE) return;
+            if (_disposed) return;
+            if (_handle != INVALID_HANDLE_VALUE)
+            {
+                // Retry a partially detected bank without discarding known good slots.
+                if (_scanComplete && _slots.Count < ExpectedModules && _partialScans < 2 &&
+                    Stopwatch.GetTimestamp() - _lastScanTicks >= Stopwatch.Frequency * (_partialScans == 0 ? 15 : 60))
+                    ScanDimmsOnce(true);
+                return;
+            }
             int delay = RetrySeconds(_emptyScans);
             if (delay < 0) return;
             long now = Stopwatch.GetTimestamp();
@@ -218,9 +229,9 @@ namespace TempPulse
             ScanDimmsOnce();
         }
 
-        private void ScanDimmsOnce()
+        private void ScanDimmsOnce(bool partial = false)
         {
-            if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
+            if ((_scanComplete && !partial) || _handle == INVALID_HANDLE_VALUE) return;
             if (!AcquireSmbusMutex())
             {
                 Status = "bus-busy";
@@ -229,12 +240,18 @@ namespace TempPulse
 
             try
             {
-                _slots.Clear();
-                _lastMaxTemp = -1f;
+                _lastScanTicks = Stopwatch.GetTimestamp();
+                if (partial) _partialScans++;
+                else
+                {
+                    _slots.Clear();
+                    _lastMaxTemp = -1f;
+                }
 
                 // 1. Scan DDR5 SPD5118 hubs (7-bit addresses 0x50..0x57)
                 for (byte addr = 0x50; addr <= 0x57; addr++)
                 {
+                    if (partial && HasAddress(addr)) continue;
                     float t;
                     if (ProbeSpd5118(addr, out t))
                     {
@@ -246,6 +263,7 @@ namespace TempPulse
                 // 2. Scan DDR4/DDR3 JC-42.4 thermal sensors (7-bit addresses 0x18..0x1F)
                 for (byte addr = 0x18; addr <= 0x1F; addr++)
                 {
+                    if (partial && HasAddress(addr)) continue;
                     float t;
                     if (ProbeJc42(addr, out t))
                     {
@@ -255,12 +273,13 @@ namespace TempPulse
                 }
 
                 _scanComplete = true;
-                if (_lastMaxTemp > 0f)
+                if (partial) _lastReadTicks = 0;
+                else if (_lastMaxTemp > 0f)
                     _lastGoodTicks = _lastReadTicks = Stopwatch.GetTimestamp();
             }
             catch
             {
-                _slots.Clear();
+                if (!partial) _slots.Clear();
                 _scanComplete = true;
             }
             finally
@@ -280,6 +299,13 @@ namespace TempPulse
             }
         }
 
+        private bool HasAddress(byte address)
+        {
+            foreach (var slot in _slots)
+                if ((slot.Address & 7) == (address & 7)) return true;
+            return false;
+        }
+
         private void Disconnect(string reason)
         {
             if (_handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
@@ -296,6 +322,7 @@ namespace TempPulse
         public void ResetRateLimit()
         {
             Disconnect("resume");
+            _partialScans = 0;
             _scanComplete = false;
             _emptyScans = 0;
             _lastAttachTicks = 0;
@@ -389,8 +416,14 @@ namespace TempPulse
         {
             tempC = 0f;
             byte mr0, mr1, cap, cfg;
-            if (!ReadByteData(addr, 0x00, out mr0) || mr0 != 0x51) return false;
-            if (!ReadByteData(addr, 0x01, out mr1) || mr1 != 0x18) return false;
+            bool readFirst = ReadByteData(addr, 0x00, out mr0);
+            if (readFirst && mr0 != 0x51) return false;
+            if (!readFirst || !ReadByteData(addr, 0x01, out mr1))
+            {
+                ushort id;
+                if (!ReadWordSwapped(addr, 0x00, out id) || id != 0x5118) return false;
+            }
+            else if (mr1 != 0x18) return false;
             if (!ReadByteData(addr, 0x05, out cap) || (cap & 0x02) == 0) return false;
             if (!ReadByteData(addr, 0x1A, out cfg) || (cfg & 0x01) != 0) return false;
 
@@ -400,11 +433,18 @@ namespace TempPulse
         private bool ReadSpd5118Temp(byte addr, out float tempC)
         {
             tempC = 0f;
-            byte mr49, mr50;
-            if (!ReadByteData(addr, 0x31, out mr49)) return false;
-            if (!ReadByteData(addr, 0x32, out mr50)) return false;
+            // Keep the byte path on working hosts. MR49:MR50 can also be read as a little-endian word.
+            byte lo, hi;
+            if (ReadByteData(addr, 0x31, out lo) && ReadByteData(addr, 0x32, out hi) &&
+                DecodeSpd5118((ushort)((hi << 8) | lo), out tempC)) return true;
+            uint word;
+            return SmbusXferRead(addr, 0x31, I2C_SMBUS_WORD_DATA, out word) &&
+                DecodeSpd5118((ushort)word, out tempC);
+        }
 
-            ushort reg = (ushort)((mr50 << 8) | mr49);
+        internal static bool DecodeSpd5118(ushort reg, out float tempC)
+        {
+            tempC = 0f;
             int raw = (reg >> 2) & 0x7FF;
             if ((raw & 0x400) != 0) raw -= 0x800;
             float t = raw * 0.25f;

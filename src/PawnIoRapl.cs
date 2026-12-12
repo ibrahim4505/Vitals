@@ -122,16 +122,7 @@ namespace TempPulse
                         if (_isAmd)
                         {
                             string procName = (key.GetValue("ProcessorNameString") ?? "").ToString();
-                            if (procName.IndexOf("1600X", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                procName.IndexOf("1700X", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                procName.IndexOf("1800X", StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                _amdTctlOffset = -20.0f;
-                            }
-                            else if (procName.IndexOf("2700X", StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                _amdTctlOffset = -10.0f;
-                            }
+                            _amdTctlOffset = AmdTemperatureOffset(procName);
                         }
                     }
                 }
@@ -140,6 +131,16 @@ namespace TempPulse
             {
                 _isIntel = true;
             }
+        }
+
+        // CPU-specific Tctl offsets documented by Linux k10temp. Do not match unrelated SKUs.
+        internal static float AmdTemperatureOffset(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return 0;
+            string model = name.Trim().ToUpperInvariant();
+            if (model.Contains("RYZEN THREADRIPPER 19") || model.Contains("RYZEN THREADRIPPER 29")) return -27f;
+            if (model.Contains("RYZEN 5 1600X") || model.Contains("RYZEN 7 1700X") || model.Contains("RYZEN 7 1800X")) return -20f;
+            return model.Contains("RYZEN 7 2700X") ? -10f : 0f;
         }
 
         public void TryAutoAttach()
@@ -400,11 +401,10 @@ namespace TempPulse
             if (!IsHandleOpen || !_isIntel) return false;
 
             // Primary: IA32_PACKAGE_THERM_STATUS (0x1B1); Fallback: IA32_THERM_STATUS (0x19C) for older/Pentium/Xeon/VM CPUs
-            uint[] msrs = { MSR_INTEL_PACKAGE_THERM_STATUS, 0x19Cu };
-            for (int i = 0; i < msrs.Length; i++)
+            for (int i = 0; i < 2; i++)
             {
                 ulong thermMsr;
-                if (!ReadMsr(msrs[i], out thermMsr))
+                if (!ReadMsr(i == 0 ? MSR_INTEL_PACKAGE_THERM_STATUS : 0x19Cu, out thermMsr))
                     continue;
 
                 // Bit 31 = Reading Valid, Bits 22:16 = Digital Readout (degrees below TjMax)
