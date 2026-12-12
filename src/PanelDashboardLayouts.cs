@@ -1044,14 +1044,14 @@ namespace TempPulse
             FillRoundRect(g, memCard, 12f, t.BgHeader, t.BorderOuter, 1f);
 
             string ramSpec = !string.IsNullOrEmpty(snap.RamSpecLabel) ? snap.RamSpecLabel : "RAM · PCH";
-            int ramChipMaxW = Math.Max(72, Math.Min(172, memCard.Width - 134));
+            int ramChipMaxW = Math.Max(72, Math.Min(172, memCard.Width - (memCard.Width < 300 ? 86 : 146)));
             int ramChipW = Math.Max(72, Math.Min(ramChipMaxW, (int)Math.Ceiling(g.MeasureString(ramSpec, _fMicro, 220, _typographic).Width) + 22));
             Rectangle ramChipR = new Rectangle(memCard.Right - ramChipW - 16, memCard.Y + 11, ramChipW, 25);
             DrawStudioChip(g, t, ramChipR, ramSpec);
 
             using (SolidBrush tb = new SolidBrush(t.TextMuted))
             using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(UiText.Get("BELLEK & DEPOLAMA"), _fMicro, tb, new Rectangle(memCard.X + 18, memCard.Y + 16, Math.Max(40, ramChipR.X - memCard.X - 24), 18), sfH);
+                g.DrawString(memCard.Width < 300 ? "RAM" : UiText.Get("BELLEK & DEPOLAMA"), _fMicro, tb, new Rectangle(memCard.X + 18, memCard.Y + 16, Math.Max(40, ramChipR.X - memCard.X - 24), 18), sfH);
 
             var drives = new System.Collections.Generic.List<SensorMetric>();
             if (snap.Drives != null)
@@ -1075,7 +1075,7 @@ namespace TempPulse
             Color subBadgeCol = t.StatusCool;
             if (snap.RamTempAvailable && snap.PchTempAvailable)
             {
-                subBadges = string.Format("RAM {0:0}° · {2} {1:0}°", snap.RamTempC, snap.PchTempC, snap.ChipLabel);
+                subBadges = string.Format("RAM {0} · {2} {1:0}°", snap.RamDegrees, snap.PchTempC, snap.ChipLabel);
                 subBadgeCol = (snap.PchTempC >= 85f || snap.RamTempC >= 55f) ? t.StatusCritical : ((snap.PchTempC >= 75f || snap.RamTempC >= 45f) ? t.StatusWarm : t.StatusCool);
             }
             else if (snap.PchTempAvailable)
@@ -1085,11 +1085,13 @@ namespace TempPulse
             }
             else if (snap.RamTempAvailable)
             {
-                subBadges = string.Format("RAM {0:0}°C", snap.RamTempC);
+                subBadges = "RAM " + snap.RamUnitText;
                 subBadgeCol = snap.RamTempC >= 55f ? t.StatusCritical : (snap.RamTempC >= 45f ? t.StatusWarm : t.StatusCool);
             }
 
-            int subBadgeW = subBadges.Length > 0 ? Math.Min(150, (int)Math.Ceiling(g.MeasureString(subBadges, _fTiny, 160, _typographic).Width) + 8) : 0;
+            int subBadgeW = subBadges.Length > 0 ? (int)Math.Ceiling(g.MeasureString(subBadges, _fTiny, 250, _typographic).Width) + 8 : 0;
+            if (subBadgeW > 0 && memCard.Width - 36 - subBadgeW < 130)
+                ramSub = snap.RamTotalGb > 0 ? UiText.Percent((int)Math.Round(snap.RamPercent)) : "";
             using (SolidBrush rb = new SolidBrush(t.TextMuted))
             using (StringFormat sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(ramSub, _fUiSub, rb, new Rectangle(memCard.X + 18, memTop, Math.Max(60, memCard.Width - 36 - subBadgeW), 18), sfL);
@@ -1387,7 +1389,7 @@ namespace TempPulse
                 snap.VramClockAvailable ? (snap.VramClockMhz + " MHz") : null, t.TextMuted);
             Color ramBadgeCol = snap.RamTempC >= 55f ? t.StatusCritical : (snap.RamTempC >= 45f ? t.StatusWarm : t.StatusCool);
             DrawSegmentedMemoryRow(g, t, 18, row1Y + 52, width - 36, "RAM", snap.RamTotalGb > 0.1f, snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent,
-                snap.RamTempAvailable ? string.Format("{0:0}°C", snap.RamTempC) : null, ramBadgeCol);
+                snap.RamTempAvailable ? snap.RamUnitText : null, ramBadgeCol);
             y += memH;
 
             y = DrawOptionalPchAndSsd(g, t, snap, settings, width, y, hasDrive, hoveredId, addBtn);
@@ -1444,7 +1446,7 @@ namespace TempPulse
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                     g.DrawString(pctText, _fMicro, pb, new Rectangle(x + width - 42, y, 42, 15), sf);
 
-                int gbStart = hasBadge ? (x + 116) : (x + 52);
+                int gbStart = hasBadge ? (x + Math.Max(116, 56 + badgeText.Length * 8)) : (x + 52);
                 using (SolidBrush vb = new SolidBrush(t.TextPrimary))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                     g.DrawString(valText, _fSub, vb, new Rectangle(gbStart, y - 1, width - (gbStart - x) - 48, 16), sf);
@@ -2038,7 +2040,7 @@ namespace TempPulse
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
                 "RAM", snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--", snap.RamTotalGb > 0.1f ? GetMemCol(t, snap.RamPercent) : t.TextMicro,
                 snap.RamTotalGb > 0.1f ? string.Format("{0:0.0} / {1:0.0} GB", snap.RamUsedGb, snap.RamTotalGb) : "--",
-                snap.RamTempAvailable ? string.Format("{0:0}°C", snap.RamTempC) : (snap.RamSpecLabel ?? "--"), t.TextMuted);
+                snap.RamTempAvailable ? snap.RamUnitText : (snap.RamSpecLabel ?? "--"), t.TextMuted);
 
             if (snap.PchTempAvailable)
             {
