@@ -54,6 +54,25 @@ class Checks
         Check(NativeSensorEngine.ClassifyNvml(false, 0, 40, 1) == State.Lost, "driver reset");
         Check(NativeSensorEngine.ClassifyNvml(true, 0, 40, 3) == State.Ready, "optional pstate");
 
+        var policy = new NativeSensorEngine.GpuPollPolicy();
+        long hz = Stopwatch.Frequency;
+        Check(policy.ShouldRead(0, 1), "D0 active");
+        policy.Observe(0, true);
+        Check(policy.ShouldRead(hz / 2, 1), "brief idle keeps normal cadence");
+        policy.Observe(hz, true);
+        Check(policy.Quiet && !policy.ShouldRead(hz + hz / 2, 1), "stop frequent idle probes");
+        Check(policy.ShouldRead(3 * hz, 1), "D0 sample due");
+        policy.Observe(3 * hz, true);
+        Check(!policy.ShouldRead(4 * hz, 4), "D3 stops polling");
+        Check(!policy.ShouldRead(10 * hz, 4), "no timer wakeup");
+        Check(policy.ShouldRead(10 * hz + 1, 1), "D0 resumes immediately");
+        Check(!policy.ShouldRead(11 * hz, 2) && !policy.ShouldRead(12 * hz, 3), "D1 and D2");
+        Check(policy.ShouldRead(13 * hz, 0), "missing power data falls back");
+        policy.Observe(13 * hz, true);
+        policy.Observe(14 * hz, true);
+        policy.Observe(16 * hz, false);
+        Check(!policy.Quiet && policy.ShouldRead(16 * hz + 1, 1), "active restores normal cadence");
+
         var snap = new SystemSnapshot { CpuPowerWatts = 20 };
         Check(snap.FormatCpuPower("{0:0}W") == "20W", "measured");
         snap.CpuPowerEstimated = true;
