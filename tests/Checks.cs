@@ -1,0 +1,86 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using TempPulse;
+using State = TempPulse.NativeSensorEngine.GpuState;
+
+namespace TempPulse
+{
+    // Compiled into tests only. Feed synthetic DXGI Present_Start records without opening ETW.
+    public sealed partial class FpsTracker
+    {
+        internal FpsTracker(uint pid)
+        {
+            _foregroundPid = pid;
+            IsRunning = true;
+        }
+
+        internal void Present(long ticks)
+        {
+            var data = new byte[128];
+            BitConverter.GetBytes(_foregroundPid).CopyTo(data, 12);
+            BitConverter.GetBytes(ticks).CopyTo(data, 16);
+            DxgiProviderGuid.ToByteArray().CopyTo(data, 24);
+            data[40] = 42;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try { OnEventRecord(pin.AddrOfPinnedObject()); }
+            finally { pin.Free(); }
+        }
+    }
+}
+
+class Checks
+{
+    static int passed;
+    static void Check(bool ok, string name)
+    {
+        if (!ok) throw new Exception(name);
+        passed++;
+    }
+
+    static void Main()
+    {
+        Size screen = new Size(1366, 768);
+        Check(OverlayForm.FitHud(1785, 34, screen) == new Size(1366, 26), "strip");
+        Check(OverlayForm.FitHud(500, 1000, screen) == new Size(384, 768), "box");
+        Check(OverlayForm.FitHud(420, 200, screen) == new Size(420, 200), "no upscale");
+
+        Check(NativeSensorEngine.ClassifyNvml(false, 0, 0, 0) == State.Sleeping, "sleep hint");
+        Check(NativeSensorEngine.ClassifyNvml(false, 0, 41, 0) == State.Ready, "wake");
+        Check(NativeSensorEngine.ClassifyNvml(true, 0, 0, 0) == State.Unknown, "desktop");
+        Check(NativeSensorEngine.ClassifyNvml(false, 999, 0, 0) == State.Unknown, "ambiguous");
+        Check(NativeSensorEngine.ClassifyNvml(false, 15, 0, 0) == State.Lost, "lost device");
+        Check(NativeSensorEngine.ClassifyNvml(false, 0, 40, 1) == State.Lost, "driver reset");
+        Check(NativeSensorEngine.ClassifyNvml(true, 0, 40, 3) == State.Ready, "optional pstate");
+
+        var snap = new SystemSnapshot { CpuPowerWatts = 20 };
+        Check(snap.FormatCpuPower("{0:0}W") == "20W", "measured");
+        snap.CpuPowerEstimated = true;
+        Check(snap.FormatCpuPower("{0:0}W") == "~20W", "estimate");
+
+        using (var tracker = new FpsTracker(42))
+        {
+            long now = Stopwatch.GetTimestamp(), step = Stopwatch.Frequency / 100;
+            float[] history = new float[72];
+            int count, low;
+            float ms;
+            for (int i = 600; i >= 0; i--) tracker.Present(now - i * step);
+            tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
+            Check(count == 72 && low == 100 && Math.Abs(ms - 10) < 0.01, "wrapped history");
+            tracker.CopyFrameTimes(history, out count, out ms, out low, 70);
+            Check(low == 70, "cached percentile cap");
+            tracker.Present(now - step);
+            tracker.Present(now + 35 * step);
+            tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
+            Check(Math.Abs(history[71] - 350) < 0.1, "stutter and out-of-order");
+            tracker.Present(now + 300 * step);
+            tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
+            Check(count == 0 && low == -1, "gap resets history");
+            tracker.Present(now + 301 * step);
+            tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
+            Check(count == 1 && low == -1 && Math.Abs(ms - 10) < 0.01, "resume");
+        }
+        Console.WriteLine("{0} checks passed", passed);
+    }
+}
