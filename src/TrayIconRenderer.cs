@@ -204,7 +204,7 @@ namespace TempPulse
         {
             using (Font f = new Font("Consolas", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush b = new SolidBrush(color))
-            using (StringFormat sf = StringFormat.GenericTypographic)
+            using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
