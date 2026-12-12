@@ -82,6 +82,8 @@ namespace TempPulse
         private const byte AC_SRC_ALPHA = 0x01;
 
         private bool _moveMode;
+        private readonly float[] _graphSamples = new float[FpsTracker.FrameTimeHistoryCapacity];
+        private PointF[] _graphPoints;
         private bool _draggingHud;
         private Point _dragStartMouse;
         private Point _dragStartHud;
@@ -485,7 +487,9 @@ namespace TempPulse
                 ComputeBoxSize(out targetW, out targetH);
             }
 
-            EnsureSurface(targetW, targetH);
+            Rectangle area = HudArea();
+            Size fit = FitHud(targetW, targetH, area.Size);
+            EnsureSurface(fit.Width, fit.Height);
 
             using (Graphics g = Graphics.FromImage(_surface))
             {
@@ -494,6 +498,9 @@ namespace TempPulse
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
+
+                if (fit.Width != targetW || fit.Height != targetH)
+                    g.ScaleTransform((float)fit.Width / targetW, (float)fit.Height / targetH);
 
                 // Translucent dark glass background + subtle 1px border
                 using (SolidBrush bg = new SolidBrush(BgGlass))
@@ -517,9 +524,9 @@ namespace TempPulse
                 }
             }
 
-            Point pos = _draggingHud ? _lastPresentedPos : ComputeCornerPosition(targetW, targetH);
+            Point pos = _draggingHud ? _lastPresentedPos : ComputeCornerPosition(area, fit.Width, fit.Height);
             _lastPresentedPos = pos;
-            PresentLayeredBitmap(_surface, pos.X, pos.Y, targetW, targetH);
+            PresentLayeredBitmap(_surface, pos.X, pos.Y, fit.Width, fit.Height);
         }
 
         private void EnsureSurface(int w, int h)
@@ -570,32 +577,40 @@ namespace TempPulse
             workArea = Screen.PrimaryScreen.WorkingArea;
         }
 
-        private Point ComputeCornerPosition(int w, int h)
+        internal static Size FitHud(int w, int h, Size area)
         {
-            if (_settings.HudCorner == OverlayCorner.Custom &&
-                _settings.HudCustomX != int.MinValue &&
-                _settings.HudCustomY != int.MinValue)
-            {
-                int cx = _settings.HudCustomX;
-                int cy = _settings.HudCustomY;
-                Rectangle mon = Screen.FromPoint(new Point(cx, cy)).Bounds;
-                if (mon.Width <= 0 || mon.Height <= 0)
-                    mon = Screen.PrimaryScreen.Bounds;
-                if (cx > mon.Right - w) cx = mon.Right - w;
-                if (cy > mon.Bottom - h) cy = mon.Bottom - h;
-                if (cx < mon.Left) cx = mon.Left;
-                if (cy < mon.Top) cy = mon.Top;
-                return new Point(cx, cy);
-            }
+            if (w <= area.Width && h <= area.Height) return new Size(w, h);
+            double ratio = Math.Min((double)area.Width / w, (double)area.Height / h);
+            return new Size(Math.Max(1, (int)Math.Round(w * ratio)),
+                            Math.Max(1, (int)Math.Round(h * ratio)));
+        }
 
-            Rectangle bounds;
-            Rectangle wa;
+        private Rectangle HudArea()
+        {
+            if (_draggingHud) return Screen.FromPoint(Cursor.Position).Bounds;
+            if (_settings.HudCorner == OverlayCorner.Custom &&
+                _settings.HudCustomX != int.MinValue && _settings.HudCustomY != int.MinValue)
+                return Screen.FromPoint(new Point(_settings.HudCustomX, _settings.HudCustomY)).Bounds;
+
+            Rectangle bounds, wa;
             GetPrimaryMonitorBounds(out bounds, out wa);
+            bool bottom = _settings.HudCorner == OverlayCorner.BottomRight ||
+                          _settings.HudCorner == OverlayCorner.BottomLeft;
+            return bottom && wa.Width > 0 && wa.Height > 0 ? wa : bounds;
+        }
+
+        private Point ComputeCornerPosition(Rectangle bounds, int w, int h)
+        {
             int x;
             int y;
 
             switch (_settings.HudCorner)
             {
+                case OverlayCorner.Custom:
+                    x = _settings.HudCustomX;
+                    y = _settings.HudCustomY;
+                    if (x == int.MinValue || y == int.MinValue) goto default;
+                    break;
                 case OverlayCorner.TopLeft:
                     x = bounds.Left;
                     y = bounds.Top;
@@ -605,12 +620,12 @@ namespace TempPulse
                     y = bounds.Top;
                     break;
                 case OverlayCorner.BottomRight:
-                    x = wa.Right - w;
-                    y = wa.Bottom - h;
+                    x = bounds.Right - w;
+                    y = bounds.Bottom - h;
                     break;
                 case OverlayCorner.BottomLeft:
-                    x = wa.Left;
-                    y = wa.Bottom - h;
+                    x = bounds.Left;
+                    y = bounds.Bottom - h;
                     break;
                 default: // TopRight — flush to corner
                     x = bounds.Right - w;
@@ -786,7 +801,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowCpuWatt)
                             {
-                                string cw = snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--";
+                                string cw = snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--";
                                 Color cwc = snap.CpuPowerAvailable ? WattColor : LabelColor;
                                 x = InlineFixedLeftToken(g, cw, _fVal, cwc, x, ty, S(42), S(4), draw);
                             }
@@ -1153,7 +1168,7 @@ namespace TempPulse
 
                             if (_settings.ShowCpuWatt)
                             {
-                                string cWatt = snap.CpuPowerAvailable ? string.Format("{0:0}W", snap.CpuPowerWatts) : "--";
+                                string cWatt = snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--";
                                 Color cwc = snap.CpuPowerAvailable ? WattColor : LabelColor;
                                 DrawRightShadowText(g, cWatt, _fVal, cwc, rx - S(44), y, S(44), S(24));
                                 rx -= S(48);
@@ -1438,15 +1453,14 @@ namespace TempPulse
 
             float[] data = snap.FrameTimeHistory;
             int n = 0;
-            float[] copy = null;
+            float[] copy = _graphSamples;
             if (data != null)
             {
                 lock (data)
                 {
-                    n = Math.Min(snap.FrameTimeHistoryCount, data.Length);
+                    n = Math.Min(snap.FrameTimeHistoryCount, Math.Min(data.Length, copy.Length));
                     if (n >= 2)
                     {
-                        copy = new float[n];
                         Array.Copy(data, copy, n);
                     }
                 }
@@ -1466,7 +1480,8 @@ namespace TempPulse
             }
             if (maxMs > 66.7f) maxMs = 66.7f;
 
-            PointF[] pts = new PointF[n];
+            if (_graphPoints == null || _graphPoints.Length != n) _graphPoints = new PointF[n];
+            PointF[] pts = _graphPoints;
             for (int i = 0; i < n; i++)
             {
                 float val = copy[i];

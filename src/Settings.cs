@@ -317,6 +317,32 @@ namespace TempPulse
                 ShowFps = true;
         }
 
+        internal static volatile bool DiagnosticsEnabled;
+        private static readonly Dictionary<string, DateTime> NextLog = new Dictionary<string, DateTime>();
+
+        // Local only. Do not persist exception messages, file paths or stack traces.
+        internal static void LogError(string area, Exception ex)
+        {
+            if (!DiagnosticsEnabled) return;
+            try
+            {
+                lock (NextLog)
+                {
+                    DateTime now = DateTime.UtcNow;
+                    DateTime next;
+                    if (NextLog.TryGetValue(area, out next) && now < next) return;
+                    NextLog[area] = now.AddMinutes(1);
+                    Directory.CreateDirectory(SettingsDir);
+                    string path = Path.Combine(SettingsDir, "diagnostics.log");
+                    string line = now.ToString("o") + " " + area + " " + ex.GetType().Name + Environment.NewLine;
+                    bool append = !File.Exists(path) || new FileInfo(path).Length + Encoding.UTF8.GetByteCount(line) <= 65536;
+                    using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
+                        writer.Write(line);
+                }
+            }
+            catch { } // Diagnostics must also work with a read-only profile.
+        }
+
         public static AppSettings Load()
         {
             var s = new AppSettings();
@@ -335,6 +361,7 @@ namespace TempPulse
                     }
                     else
                     {
+                        s.English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "tr";
                         s.Save();
                         return s;
                     }
@@ -354,6 +381,8 @@ namespace TempPulse
                     bool boolVal;
                     if (key == "Version" && int.TryParse(val, out intVal))
                         version = intVal;
+                    else if (key == "Diagnostics" && bool.TryParse(val, out boolVal))
+                        DiagnosticsEnabled = boolVal;
                     else if (key == "Language")
                         s.English = string.Equals(val, "en", StringComparison.OrdinalIgnoreCase);
                     else if (key == "UiTheme" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.All.Length)
@@ -513,9 +542,9 @@ namespace TempPulse
                 s.EnsureAtLeastOneHudMetric();
                 if (needsSave) s.Save();
             }
-            catch
+            catch (Exception ex)
             {
-                // Keep safe defaults on any I/O error
+                LogError("Settings.Load", ex);
             }
             s.StartWithWindows = IsStartupEnabled();
             return s;
@@ -532,6 +561,7 @@ namespace TempPulse
 
                 string content =
                     "Version=5" + Environment.NewLine +
+                    "Diagnostics=" + DiagnosticsEnabled + Environment.NewLine +
                     "Language=" + (English ? "en" : "tr") + Environment.NewLine +
                     "UiTheme=" + (int)UiTheme + Environment.NewLine +
                     "TrayStyle=" + (int)TrayStyle + Environment.NewLine +
@@ -595,9 +625,9 @@ namespace TempPulse
                     File.Move(tmpPath, SettingsPath);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Non-fatal
+                LogError("Settings.Save", ex);
             }
         }
 

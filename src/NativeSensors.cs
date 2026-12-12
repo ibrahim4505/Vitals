@@ -253,6 +253,12 @@ namespace TempPulse
         public float CpuPowerWatts { get; set; }
         public bool CpuPowerAvailable { get; set; }
         public bool CpuPowerEstimated { get; set; }
+
+        public string FormatCpuPower(string format)
+        {
+            return (CpuPowerEstimated ? "~" : "") + string.Format(format, CpuPowerWatts);
+        }
+
         public RunningStats CpuPowerStats { get; set; }
 
         // GPU detailed metrics
@@ -343,7 +349,6 @@ namespace TempPulse
         private int _igclFanRpm = -1;
         private string _cpuName = "İşlemci (CPU)";
         private PerformanceCounter _thermalCounter;
-        private PerformanceCounter _powerMeterCounter;
         private PerformanceCounter _cpuPerfCounter;
         private bool _thermalCounterTried;
         private ulong _prevIdle;
@@ -441,7 +446,6 @@ namespace TempPulse
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
             InitThermalCounter();
-            InitPowerMeterCounter();
             InitCpuPerfCounter();
             InitNvml();
             if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
@@ -531,8 +535,11 @@ namespace TempPulse
                 // 2b. CPU & GPU Fan Speeds (rate-limited >= 1s)
                 PollFanSpeeds();
 
-                // 3. CPU Clock & Power (HWiNFO SM2 -> MSI Afterburner MAHM -> Power Meter -> Calibrated Model)
+                // 3. CPU Clock & Power (RAPL -> HWiNFO -> Afterburner -> estimate)
+                bool wasEstimated = Snapshot.CpuPowerEstimated;
                 ReadCpuClockAndPower();
+                if (wasEstimated != Snapshot.CpuPowerEstimated)
+                    Snapshot.CpuPowerStats = new RunningStats();
                 if (Snapshot.CpuPowerAvailable)
                     Snapshot.CpuPowerStats.Record(Snapshot.CpuPowerWatts);
 
@@ -1034,54 +1041,6 @@ namespace TempPulse
             }
         }
 
-        private void InitPowerMeterCounter()
-        {
-            try
-            {
-                // Try English "Power Meter" first (works on non-English Windows via PDH), fallback to Turkish
-                string[] categories = { "Power Meter", "Güç Ölçer" };
-                string[] counters = { "Power", "Güç" };
-                for (int i = 0; i < categories.Length; i++)
-                {
-                    if (!PerformanceCounterCategory.Exists(categories[i])) continue;
-                    var cat = new PerformanceCounterCategory(categories[i]);
-                    string[] insts = cat.GetInstanceNames();
-                    if (insts != null && insts.Length > 0)
-                    {
-                        string chosen = insts[0];
-                        for (int j = 0; j < insts.Length; j++)
-                        {
-                            if (insts[j].Equals("_Total", StringComparison.OrdinalIgnoreCase))
-                            {
-                                chosen = insts[j];
-                                break;
-                            }
-                        }
-                        PerformanceCounter pc = null;
-                        try
-                        {
-                            pc = new PerformanceCounter(categories[i], counters[i], chosen, true);
-                            float v = pc.NextValue();
-                            if (v > 0f)
-                            {
-                                _powerMeterCounter = pc;
-                                return;
-                            }
-                            pc.Dispose();
-                        }
-                        catch
-                        {
-                            if (pc != null) { try { pc.Dispose(); } catch { } }
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                _powerMeterCounter = null;
-            }
-        }
-
         private void InitCpuPerfCounter()
         {
             PerformanceCounter pc = null;
@@ -1339,27 +1298,8 @@ namespace TempPulse
                 return;
             }
 
-            // 4. Hardware Windows Power Meter if active (> 0 mW)
-            if (_powerMeterCounter != null)
-            {
-                try
-                {
-                    float mw = _powerMeterCounter.NextValue();
-                    if (mw > 100f && mw < 500000f)
-                    {
-                        Snapshot.CpuPowerWatts = mw / 1000f;
-                        Snapshot.CpuPowerAvailable = true;
-                        Snapshot.CpuPowerEstimated = false;
-                        return;
-                    }
-                }
-                catch
-                {
-                    // Fall through
-                }
-            }
-
-            // 5. Standalone calibrated Turbo % + GPU Dynamic Boost model (zero Ring-0 driver required)
+            // Windows Power Meter may report whole-system power, not CPU package power.
+            // 4. Standalone calibrated Turbo % + GPU Dynamic Boost model (zero Ring-0 driver required)
             double loadNorm = Math.Max(0.0, Math.Min(1.0, _rawCpuLoad / 100.0));
             double idleW = _cpuIdleWatts * (0.75 + 0.25 * Math.Min(perfRatio, 1.30));
             double perfScale = Math.Max(0.45, Math.Min(1.45, perfRatio / 1.25));
@@ -2065,43 +2005,77 @@ namespace TempPulse
                     _nvmlClockFailStreak = 0;
                     _nvmlMemClockFailStreak = 0;
                     _nvmlMemInfoFailStreak = 0;
+                    _nvmlFanV2Unsupported = false;
                     _nvmlFanUnsupported = false;
                     _nvmlFanFailStreak = 0;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                _nvmlInitialized = false;
-                _nvmlDevice = IntPtr.Zero;
+                if (_nvmlWasActive) AppSettings.LogError("NVML.Init", ex);
+                ReleaseNvml();
             }
+        }
+
+        private void ReleaseNvml()
+        {
+            if (_nvmlInitialized)
+            {
+                try { nvmlShutdown(); } catch { }
+            }
+            _nvmlInitialized = false;
+            _nvmlDevice = IntPtr.Zero;
+        }
+
+        private void ClearGpuReadings(string reason)
+        {
+            Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
+            Snapshot.GpuClockMhz = 0;
+            Snapshot.GpuLoadAvailable = Snapshot.GpuPowerAvailable = false;
+            Snapshot.GpuClockAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
+            _gpuPowerHistCount = _gpuPowerHistIdx = 0;
+            _smoothedGpuWatts = -1f;
+            _nvmlFanPercent = -1;
+            Snapshot.Gpu.SetUnavailable(reason);
+        }
+
+        private void ReconnectNvml()
+        {
+            _nvmlGpuSleeping = true; // Suppress NVAPI fan probes until a successful poll.
+            ClearGpuReadings("GPU yeniden bağlanıyor");
+            ReleaseNvml();
+            long now = Stopwatch.GetTimestamp();
+            if (_lastNvmlReinitTicks != 0 && now - _lastNvmlReinitTicks < Stopwatch.Frequency * 5)
+                return;
+            _lastNvmlReinitTicks = now;
+            InitNvml();
+        }
+
+        internal enum GpuState { Ready, Sleeping, Lost, Unknown }
+
+        internal static GpuState ClassifyNvml(bool desktop, int rt, uint temp, int rps)
+        {
+            if (rt == 15 || rt == 1 || rps == 15 || rps == 1) return GpuState.Lost;
+            if (rt == 0 && temp >= 5 && temp <= 130 && (rps == 0 || rps == 3))
+                return GpuState.Ready;
+            // A zero reading on Optimus is a hint. NVML error 999 alone is ambiguous.
+            if (!desktop && rt == 0 && temp == 0) return GpuState.Sleeping;
+            return GpuState.Unknown;
         }
 
         private void PollNvml()
         {
             if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
             {
-                Snapshot.GpuLoadAvailable = false;
-                Snapshot.GpuClockAvailable = false;
-                Snapshot.GpuPowerAvailable = false;
-                Snapshot.VramAvailable = false;
-                Snapshot.VramClockAvailable = false;
-                _nvmlFanPercent = -1;
-
                 if (_nvmlWasActive)
                 {
-                    Snapshot.Gpu.SetUnavailable("GPU yeniden bağlanıyor");
-                    long now = Stopwatch.GetTimestamp();
-                    if (_lastNvmlReinitTicks == 0 || (now - _lastNvmlReinitTicks) >= Stopwatch.Frequency * 5)
-                    {
-                        _lastNvmlReinitTicks = now;
-                        try { nvmlShutdown(); } catch { }
-                        _nvmlInitialized = false;
-                        _nvmlDevice = IntPtr.Zero;
-                        InitNvml();
-                    }
+                    ReconnectNvml();
                     return;
                 }
 
+                Snapshot.GpuLoadAvailable = Snapshot.GpuClockAvailable = false;
+                Snapshot.GpuPowerAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
+                _nvmlFanPercent = -1;
                 if (_gpuFallbackActive)
                 {
                     PollGenericGpuFallback();
@@ -2115,10 +2089,7 @@ namespace TempPulse
 
             try
             {
-                // Non-waking Optimus RTD3/D3Cold check FIRST (0ms, never wakes a sleeping laptop dGPU):
-                // When an NVIDIA laptop dGPU is powered off in D3Cold, GetTemperature returns 0C
-                // and GetPowerState returns NVML_ERROR_UNKNOWN (999) in 0ms. Calling GetClockInfo or
-                // GetPowerUsage while asleep forcibly wakes the dGPU and stalls the loop for ~500ms!
+                // Avoid additional clock and power probes when the dGPU may be asleep.
                 uint temp = 0;
                 int rt = nvmlDeviceGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out temp);
                 bool tempValid = (rt == 0 && temp >= 5u && temp <= 130u);
@@ -2131,44 +2102,17 @@ namespace TempPulse
                     catch (EntryPointNotFoundException) { rps = 3; }
                 }
 
-                bool fatalLost = (rt == 15 /* GPU_IS_LOST */ || rt == 1 /* UNINITIALIZED */ ||
-                                  rps == 15 || rps == 1);
-                bool gpuAsleep = !tempValid || (rps != 0 && rps != 3 /* NOT_SUPPORTED */);
-
-                if (gpuAsleep)
+                GpuState state = ClassifyNvml(_isDesktop, rt, temp, rps);
+                if (state == GpuState.Lost)
+                {
+                    ReconnectNvml();
+                    return;
+                }
+                if (state != GpuState.Ready)
                 {
                     _nvmlGpuSleeping = true;
-                    _nvmlFailStreak++;
-                    if (_nvmlFailStreak >= 2)
-                    {
-                        Snapshot.GpuLoadPercent = 0f;
-                        Snapshot.GpuLoadAvailable = false;
-                        Snapshot.GpuClockMhz = 0;
-                        Snapshot.GpuClockAvailable = false;
-                        Snapshot.GpuPowerWatts = 0f;
-                        Snapshot.GpuPowerAvailable = false;
-                        Snapshot.VramAvailable = false;
-                        Snapshot.VramClockAvailable = false;
-                        _gpuPowerHistCount = 0;
-                        _gpuPowerHistIdx = 0;
-                        _smoothedGpuWatts = -1f;
-                        _nvmlFanPercent = -1;
-                        Snapshot.Gpu.SetUnavailable(fatalLost ? "GPU yeniden bağlanıyor" : "Uyku modunda");
-                    }
-
-                    // Auto-recover cleanly if NVIDIA driver reset (TDR) invalidated the NVML handle
-                    if (fatalLost)
-                    {
-                        long now = Stopwatch.GetTimestamp();
-                        if (_lastNvmlReinitTicks == 0 || (now - _lastNvmlReinitTicks) >= Stopwatch.Frequency * 5)
-                        {
-                            _lastNvmlReinitTicks = now;
-                            try { nvmlShutdown(); } catch { }
-                            _nvmlInitialized = false;
-                            _nvmlDevice = IntPtr.Zero;
-                            InitNvml();
-                        }
-                    }
+                    if (++_nvmlFailStreak >= 2)
+                        ClearGpuReadings(state == GpuState.Sleeping ? "Uyku modunda" : "GPU sensör okuma hatası");
                     return;
                 }
 
@@ -2318,9 +2262,11 @@ namespace TempPulse
 
                 Snapshot.Gpu.UpdateTemp((float)temp, sub);
             }
-            catch
+            catch (Exception ex)
             {
-                Snapshot.Gpu.SetUnavailable("GPU sensör okuma hatası");
+                AppSettings.LogError("NVML.Poll", ex);
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("GPU sensör okuma hatası");
             }
         }
 
@@ -3849,12 +3795,6 @@ namespace TempPulse
                 {
                     try { _thermalCounter.Dispose(); } catch { }
                     _thermalCounter = null;
-                }
-
-                if (_powerMeterCounter != null)
-                {
-                    try { _powerMeterCounter.Dispose(); } catch { }
-                    _powerMeterCounter = null;
                 }
 
                 if (_cpuPerfCounter != null)

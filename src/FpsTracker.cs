@@ -11,7 +11,7 @@ namespace TempPulse
     /// Covers DX8/DX9 (e.g. GTA IV), DX10/11/12, Vulkan/DXVK, and OpenGL.
     /// Requires Administrator privileges (or Performance Log Users group).
     /// </summary>
-    public sealed class FpsTracker : IDisposable
+    public sealed partial class FpsTracker : IDisposable
     {
         private const string SessionName = "TempPulse_ETW_FPS_Session";
 
@@ -31,6 +31,8 @@ namespace TempPulse
         private const uint EVENT_TRACE_CONTROL_STOP = 1;
         private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
 
+        // ClientContext=1 uses QPC. Without RAW_TIMESTAMP ETW converts ticks to FILETIME.
+        private const uint PROCESS_TRACE_MODE_RAW_TIMESTAMP = 0x00001000;
         private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
         private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
         private const byte TRACE_LEVEL_VERBOSE = 5;
@@ -70,6 +72,9 @@ namespace TempPulse
 
         public bool IsRunning { get; private set; }
         public bool RequiresAdmin { get; private set; }
+
+        private bool _lowDirty;
+        private int _cachedLow;
 
         public FpsTracker()
         {
@@ -144,7 +149,6 @@ namespace TempPulse
             long nowQpc = Stopwatch.GetTimestamp();
             long maxStaleTicks = Stopwatch.Frequency * 22 / 10;
 
-            int lowN = 0;
             lock (_lock)
             {
                 if (_ftCount == 0 || _lastFrameQpc == 0 || (nowQpc - _lastFrameQpc) > maxStaleTicks)
@@ -152,34 +156,32 @@ namespace TempPulse
 
                 int toCopy = Math.Min(_ftCount, dest.Length);
                 int start = (_ftHead - toCopy + _frameTimesMs.Length) % _frameTimesMs.Length;
-                for (int i = 0; i < toCopy; i++)
-                {
-                    dest[i] = _frameTimesMs[(start + i) % _frameTimesMs.Length];
-                }
+                int first = Math.Min(toCopy, _frameTimesMs.Length - start);
+                Array.Copy(_frameTimesMs, start, dest, 0, first);
+                if (first < toCopy) Array.Copy(_frameTimesMs, 0, dest, first, toCopy - first);
                 count = toCopy;
                 currentMs = _smoothedFrameTimeMs;
 
-                lowN = _lowCount;
-                if (lowN >= 10)
+                if (_lowCount < 10) return;
+                if (_lowDirty)
                 {
-                    int lStart = (_lowHead - lowN + _lowBuf.Length) % _lowBuf.Length;
-                    for (int i = 0; i < lowN; i++)
-                    {
-                        _sortScratch[i] = _lowBuf[(lStart + i) % _lowBuf.Length];
-                    }
-                    Array.Sort(_sortScratch, 0, lowN);
-                    int p99Idx = (int)(lowN * 0.99);
-                    if (p99Idx >= lowN) p99Idx = lowN - 1;
-                    float p99Ms = _sortScratch[p99Idx];
-                    if (p99Ms > 0.1f)
-                    {
-                        int low = (int)Math.Round(1000.0 / p99Ms);
-                        if (low < 1) low = 1;
-                        if (currentFps > 0 && low > currentFps) low = currentFps;
-                        onePercentLowFps = low;
-                    }
+                    // Order is irrelevant for a percentile. Only sort when new samples arrive.
+                    Array.Copy(_lowBuf, _sortScratch, _lowCount);
+                    Array.Sort(_sortScratch, 0, _lowCount);
+                    float p99Ms = _sortScratch[(int)(_lowCount * 0.99)];
+                    _cachedLow = Math.Max(1, (int)Math.Round(1000.0 / p99Ms));
+                    _lowDirty = false;
                 }
+                onePercentLowFps = currentFps > 0 ? Math.Min(_cachedLow, currentFps) : _cachedLow;
             }
+        }
+
+        private void ResetHistory()
+        {
+            _frameHead = _frameCount = _ftHead = _ftCount = _lowHead = _lowCount = 0;
+            _lastFrameQpc = _lastDxgiTick = _lastD3d9Tick = _lastDxg184Tick = 0;
+            _smoothedFrameTimeMs = 0f;
+            _lowDirty = false;
         }
 
         private void RefreshForegroundPid()
@@ -198,17 +200,7 @@ namespace TempPulse
                     lock (_lock)
                     {
                         _foregroundPid = pid;
-                        _frameHead = 0;
-                        _frameCount = 0;
-                        _lastFrameQpc = 0;
-                        _ftHead = 0;
-                        _ftCount = 0;
-                        _lowHead = 0;
-                        _lowCount = 0;
-                        _smoothedFrameTimeMs = 0f;
-                        _lastDxgiTick = 0;
-                        _lastD3d9Tick = 0;
-                        _lastDxg184Tick = 0;
+                        ResetHistory();
                     }
                 }
             }
@@ -263,7 +255,7 @@ namespace TempPulse
 
                 EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
                 logfile.LoggerName = SessionName;
-                logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+                logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
                 logfile.EventCallback = _eventCallback;
 
                 _traceHandle = OpenTraceW(ref logfile);
@@ -284,8 +276,9 @@ namespace TempPulse
                 };
                 _traceThread.Start();
             }
-            catch
+            catch (Exception ex)
             {
+                AppSettings.LogError("ETW.Start", ex);
                 if (_traceHandle != ulong.MaxValue)
                 {
                     try { CloseTrace(_traceHandle); } catch { }
@@ -307,10 +300,11 @@ namespace TempPulse
                 ulong[] handles = new ulong[] { _traceHandle };
                 ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
             }
-            catch
+            catch (Exception ex)
             {
-                // Exiting trace loop
+                if (!_disposed) AppSettings.LogError("ETW.Trace", ex);
             }
+            finally { IsRunning = false; }
         }
 
         private void OnEventRecord(IntPtr eventRecordPtr)
@@ -356,6 +350,10 @@ namespace TempPulse
                     if (_foregroundPid == 0 || header.ProcessId != _foregroundPid)
                         return;
 
+                    if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc) return;
+                    if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
+                        ResetHistory();
+
                     // Strict priority hierarchy prevents double-counting while guaranteeing universal coverage:
                     // Tier 1: DXGI -> Tier 2: D3D9 -> Tier 3: DxgKrnl 184 -> Tier 4: DxgKrnl 171
                     if (isDxgi)
@@ -383,20 +381,17 @@ namespace TempPulse
                             return;
                     }
 
-                    // Discard out-of-order ETW timestamps so _lastFrameQpc never moves backwards
-                    if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc)
-                        return;
-
                     // Record frametime delta in milliseconds
                     if (_lastFrameQpc > 0)
                     {
                         float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
-                        if (dtMs >= 0.15f && dtMs <= 250f)
+                        if (dtMs >= 0.15f)
                         {
                             _frameTimesMs[_ftHead] = dtMs;
                             _ftHead = (_ftHead + 1) % _frameTimesMs.Length;
                             if (_ftCount < _frameTimesMs.Length) _ftCount++;
 
+                            _lowDirty = true;
                             _lowBuf[_lowHead] = dtMs;
                             _lowHead = (_lowHead + 1) % _lowBuf.Length;
                             if (_lowCount < _lowBuf.Length) _lowCount++;

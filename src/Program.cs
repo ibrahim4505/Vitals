@@ -231,12 +231,10 @@ namespace TempPulse
         private readonly ManualResetEventSlim _stopEvent = new ManualResetEventSlim(false);
         private readonly Thread _pollThread;
 
-        private static readonly Color TrayAccentMax = Color.FromArgb(255, 255, 107, 26);
         private static readonly Color TrayAccentCpu = Color.FromArgb(255, 0, 212, 255);
         private static readonly Color TrayAccentGpu = Color.FromArgb(255, 0, 255, 136);
         private static readonly Color TrayAccentRam = Color.FromArgb(255, 179, 136, 255);
         private static readonly Color TrayAccentFps = Color.FromArgb(255, 255, 224, 0);
-        private static readonly Color TrayTextLight = Color.FromArgb(255, 240, 240, 244);
 
         private DateTime _lastAlertUtc = DateTime.MinValue;
         private int _tickCount;
@@ -872,12 +870,17 @@ namespace TempPulse
 
                     if (Interlocked.CompareExchange(ref _uiUpdatePending, 1, 0) == 0)
                     {
-                        _uiContext.Post(OnUiRefresh, null);
+                        try { _uiContext.Post(OnUiRefresh, null); }
+                        catch
+                        {
+                            Interlocked.Exchange(ref _uiUpdatePending, 0);
+                            throw;
+                        }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Never crash on transient driver/sensor hiccup
+                    AppSettings.LogError("Poll", ex);
                 }
             }
         }
@@ -903,9 +906,9 @@ namespace TempPulse
                     CheckOverheatAlert();
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Non-fatal
+                AppSettings.LogError("Refresh", ex);
             }
         }
 
@@ -965,7 +968,7 @@ namespace TempPulse
             string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
                 snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
                 snap.CpuLoadPercent,
-                snap.CpuPowerAvailable ? string.Format(" | {0:0}W", snap.CpuPowerWatts) : "");
+                snap.CpuPowerAvailable ? " | " + snap.FormatCpuPower("{0:0}W") : "");
             UpdateTraySlot(_trayCpu, _settings.TrayShowCpu, cpuTxt, "CPU", baseTxt, TrayAccentCpu, cpuFill, cpuCrit, cpuTip);
 
             // 3. GPU Temp Slot

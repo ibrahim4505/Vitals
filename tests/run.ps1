@@ -1,0 +1,12 @@
+$ErrorActionPreference = "Stop"
+$csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$sources = (Get-ChildItem "$PSScriptRoot\..\src\*.cs").FullName
+$out = Join-Path $env:TEMP ("VitalsChecks-" + [Guid]::NewGuid() + ".exe")
+try {
+    & $csc /nologo /codepage:65001 /platform:x64 /main:Checks /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll "/out:$out" $sources "$PSScriptRoot\Checks.cs"
+    if ($LASTEXITCODE) { throw "Test build failed" }
+    & $out
+    if ($LASTEXITCODE) { throw "Tests failed" }
+} finally {
+    if (Test-Path $out) { Remove-Item -LiteralPath $out }
+}

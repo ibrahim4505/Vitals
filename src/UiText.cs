@@ -255,6 +255,7 @@ namespace TempPulse
             { "Yönetici", "Admin" },
             { "Yönetici / ETW FPS", "Admin / ETW FPS" },
             { "Yönetici Aç", "Run as admin" },
+            { "Yerel hata kaydı", "Local error log" },
             { "Yönetici değilse açılışta uyarı göster", "Show a startup warning without admin rights" },
             { "Yük", "Load" },
             { "\"{0}\" HUD profilini silmek istediğinize emin misiniz?", "Delete HUD profile \"{0}\"?" },

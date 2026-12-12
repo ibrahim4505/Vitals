@@ -1576,7 +1576,7 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            int c5H = 358;
+            int c5H = 390;
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
             iy = c5.Y + 14;
@@ -1662,6 +1662,14 @@ namespace TempPulse
                 _settings.SkipAdminPrompt = !_settings.SkipAdminPrompt;
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
+            });
+
+            iy += 32;
+            DrawToggleRow(g, "set_diagnostics", ix, iw, UiText.Get("Yerel hata kaydı"), AppSettings.DiagnosticsEnabled, iy, () =>
+            {
+                AppSettings.DiagnosticsEnabled = !AppSettings.DiagnosticsEnabled;
+                _settings.Save();
+                Invalidate();
             });
 
             y += c5H + 18;

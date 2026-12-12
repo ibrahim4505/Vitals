@@ -53,7 +53,6 @@ namespace TempPulse
         private float _cachedMbTemp = -1f;
 
         private ChipKind _chipKind = ChipKind.None;
-        private ushort _baseAddr;
         private ushort _bankPort;
         private ushort _indexPort;
         private ushort _dataPort;
@@ -74,8 +73,6 @@ namespace TempPulse
         private readonly byte[] _inBuf = new byte[FN_NAME_LENGTH + 24];
         private readonly byte[] _outBuf = new byte[8];
 
-        private static readonly ushort[] IteLoDefaults = { 0x0D, 0x0E, 0x0F, 0x80, 0x82 };
-        private static readonly ushort[] IteHiDefaults = { 0x18, 0x19, 0x1A, 0x81, 0x83 };
         private static readonly ushort[] KnownIteIds =
         {
             0x8613, 0x8620, 0x8625, 0x8628, 0x8655, 0x8665, 0x8686, 0x8688,
@@ -270,7 +267,6 @@ namespace TempPulse
                 if (addr == verify && addr >= 0x100 && (addr & 0xF007) == 0)
                 {
                     _chipKind = ChipKind.Fintek;
-                    _baseAddr = addr;
                     _indexPort = (ushort)(addr + 0x05);
                     _dataPort = (ushort)(addr + 0x06);
                     _fanRegs = new ushort[] { 0xA0, 0xB0, 0xC0, 0xD0 };
@@ -404,7 +400,6 @@ namespace TempPulse
                 return false;
 
             _chipKind = kind;
-            _baseAddr = baseWord;
             _indexPort = (ushort)(baseWord + 0x05);
             _dataPort = (ushort)(baseWord + 0x06);
             _bankPort = (kind == ChipKind.Nct668x) ? (ushort)(baseWord + 0x04) : _dataPort;
@@ -525,7 +520,6 @@ namespace TempPulse
                 return false;
 
             _chipKind = ChipKind.Ite;
-            _baseAddr = baseAddr;
             _indexPort = (ushort)(baseAddr + 0x05);
             _dataPort = (ushort)(baseAddr + 0x06);
 
