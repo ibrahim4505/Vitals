@@ -172,7 +172,7 @@ namespace TempPulse
             _toggleHudMoveMode = toggleHudMoveMode;
             _hudProfiles = HudProfileStore.LoadAll();
 
-            Text = "Vitals";
+            Text = "Vitals PC";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = true;
             TopMost = false;
@@ -891,16 +891,11 @@ namespace TempPulse
             using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString(devName, _fMicro, db, new Rectangle(18, 0, Width / 2 - 90, HeaderH), sf);
 
-            // Center: Rounded Orange V-Logo Square + Bold VITALS Wordmark
-            int centerBlockW = 104;
-            int centerX = (Width - centerBlockW) / 2;
-            Rectangle logoBadge = new Rectangle(centerX, 13, 24, 24);
-            PanelDashboardRenderer.FillRoundRect(g, logoBadge, 6f, Accent, Color.Transparent, 0f);
-            VitalsBranding.DrawVLogo(g, new RectangleF(logoBadge.X + 2.5f, logoBadge.Y + 2.5f, 19f, 19f), AccentFg, AccentFg, false);
-
+            int centerX = (Width - 130) / 2;
+            VitalsBranding.DrawVLogo(g, new RectangleF(centerX, 0, 33, HeaderH));
             using (SolidBrush vb = new SolidBrush(TextPrimary))
-            using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center })
-                g.DrawString("V I T A L S", _fBrand, vb, new Rectangle(centerX + 32, 0, 90, HeaderH), sf);
+            using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString("VITALS PC", _fBrand, vb, new Rectangle(centerX + 39, 0, 100, HeaderH), sf);
 
             // Right: HUD AÇIK / KAPALI rounded pill + Minimize (—) + Close (✕)
             bool hudOn = _settings.OverlayEnabled;
@@ -1679,14 +1674,12 @@ namespace TempPulse
             Rectangle c1 = new Rectangle(x, y, fullW, c1H);
             PanelDashboardRenderer.FillRoundRect(g, c1, 12f, BgCard, BorderCol, 1f);
 
-            Rectangle bigLogo = new Rectangle(c1.X + 20, c1.Y + 20, 48, 48);
-            PanelDashboardRenderer.FillRoundRect(g, bigLogo, 10f, Accent, Color.Transparent, 0f);
-            VitalsBranding.DrawVLogo(g, new RectangleF(bigLogo.X + 5f, bigLogo.Y + 5f, 38f, 38f), AccentFg, AccentFg, false);
+            VitalsBranding.DrawVLogo(g, new RectangleF(c1.X + 16, c1.Y + 16, 55, 54));
 
             using (SolidBrush tb = new SolidBrush(TextPrimary))
-                g.DrawString("VITALS  v1.0", _fTitle, tb, c1.X + 82, c1.Y + 18);
+                g.DrawString("VITALS PC  v1.0", _fTitle, tb, c1.X + 82, c1.Y + 18);
 
-            Rectangle aboutBeta = new Rectangle(c1.X + 206, c1.Y + 20, 52, 21);
+            Rectangle aboutBeta = new Rectangle(c1.X + 244, c1.Y + 20, 52, 21);
             PanelDashboardRenderer.FillRoundRect(g, aboutBeta, 5f, Color.FromArgb(30, Accent), Accent, 1f);
             using (SolidBrush bb = new SolidBrush(Accent))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
