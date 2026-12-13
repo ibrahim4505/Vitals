@@ -835,6 +835,10 @@ class Checks
         Check(!UpdateChecker.VerifySha256(System.Text.Encoding.ASCII.GetBytes("tampered"), sampleHash), "verify sha256 mismatch");
         string swapScript = UpdateChecker.BuildSwapScript(1234, @"C:\Vitals\Vitals.exe", @"C:\Vitals\Vitals.exe.new");
         Check(swapScript.Contains("--update-failed") && swapScript.Contains("exit /b 1"), "swap script handles failure");
+        Check(swapScript.Contains("for /L %%w in (1,1,20)") && !swapScript.Contains("goto wait"), "swap script wait loop bounded");
+        Check(!UpdateChecker.IsNewerVersion("0.6.0", "git-abc", "not-a-version"), "invalid version tag rejected");
+        Version dummyVer;
+        Check(!UpdateChecker.TryParseLooseVersion("not-a-version", out dummyVer) && UpdateChecker.TryParseLooseVersion("v0.6.1", out dummyVer), "version tag parser strict");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

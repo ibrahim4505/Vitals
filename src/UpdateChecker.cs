@@ -146,7 +146,8 @@ namespace TempPulse
                     if (silent) Thread.Sleep(3000);
                     EnsureTls12();
                     UpdateInfo info = FetchLatestFromRedirect(10000);
-                    if (info == null || string.IsNullOrEmpty(info.Tag))
+                    Version parsedTag;
+                    if (info == null || string.IsNullOrEmpty(info.Tag) || !TryParseLooseVersion(info.Tag, out parsedTag))
                     {
                         SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
                             silent ? UpdateStatusKind.None : UpdateStatusKind.UnexpectedResponse, "");
@@ -166,7 +167,7 @@ namespace TempPulse
                     var resp = wex.Response as HttpWebResponse;
                     if (resp != null && resp.StatusCode == HttpStatusCode.NotFound)
                     {
-                        SetResult(UpdateState.UpToDate, null,
+                        SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
                             silent ? UpdateStatusKind.None : UpdateStatusKind.NoReleaseYet, "");
                     }
                     else
@@ -529,24 +530,22 @@ namespace TempPulse
             }
 
             Version curV, relV;
-            if (TryParseLooseVersion(currentVersion, out curV) && TryParseLooseVersion(tagBase, out relV))
-            {
-                int cmp = relV.CompareTo(curV);
-                if (cmp > 0) return true;
-                if (cmp < 0) return false;
-                // Same numeric version: check git-<sha> tag mismatch if present
-                if (!string.IsNullOrEmpty(tagSuffix) && tagSuffix.StartsWith("git-", StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrEmpty(currentBuildId) && currentBuildId.StartsWith("git-", StringComparison.OrdinalIgnoreCase))
-                {
-                    return !string.Equals(tagSuffix, currentBuildId, StringComparison.OrdinalIgnoreCase);
-                }
+            if (!TryParseLooseVersion(currentVersion, out curV) || !TryParseLooseVersion(tagBase, out relV))
                 return false;
-            }
 
-            return !string.Equals(cleanTag, currentVersion, StringComparison.OrdinalIgnoreCase);
+            int cmp = relV.CompareTo(curV);
+            if (cmp > 0) return true;
+            if (cmp < 0) return false;
+            // Same numeric version: check git-<sha> tag mismatch if present
+            if (!string.IsNullOrEmpty(tagSuffix) && tagSuffix.StartsWith("git-", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrEmpty(currentBuildId) && currentBuildId.StartsWith("git-", StringComparison.OrdinalIgnoreCase))
+            {
+                return !string.Equals(tagSuffix, currentBuildId, StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
         }
 
-        private static bool TryParseLooseVersion(string text, out Version version)
+        internal static bool TryParseLooseVersion(string text, out Version version)
         {
             version = null;
             if (string.IsNullOrWhiteSpace(text)) return false;
@@ -569,12 +568,11 @@ namespace TempPulse
                 "set \"PID=" + pid + "\"\r\n" +
                 "set \"DST=" + targetExe + "\"\r\n" +
                 "set \"SRC=" + stagedExe + "\"\r\n" +
-                ":wait\r\n" +
-                "tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul\r\n" +
-                "if not errorlevel 1 (\r\n" +
+                "for /L %%w in (1,1,20) do (\r\n" +
+                "  tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul || goto swap\r\n" +
                 "  timeout /t 1 /nobreak >nul\r\n" +
-                "  goto wait\r\n" +
                 ")\r\n" +
+                ":swap\r\n" +
                 "for /L %%i in (1,1,10) do (\r\n" +
                 "  move /Y \"%SRC%\" \"%DST%\" >nul 2>&1 && goto launch\r\n" +
                 "  timeout /t 1 /nobreak >nul\r\n" +
