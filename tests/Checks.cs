@@ -116,6 +116,15 @@ class Checks
             samples = new RamSamples();
             NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board, samples);
             Check(samples.Format(false) == "43°/43°", "equal numbered modules in one group");
+            view.Write(40, 3);
+            int third = 2048 + 2 * 328;
+            view.Write(third + 4, 0);
+            byte[] module = Encoding.ASCII.GetBytes("Temperature\0");
+            view.WriteArray(third + 12, module, 0, module.Length);
+            view.Write(third + 284, 39.0);
+            samples = new RamSamples();
+            NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board, samples);
+            Check(samples.Format(false) == "43°/43°" && samples.Count == 2, "prefer complete DIMM set without duplicates");
             view.Write(36, int.MaxValue);
             NativeSensorEngine.ReadSharedThermals(view, buf, out ram, out chip, out board);
             Check(ram < 0 && chip < 0 && board < 0, "malformed SM2 table");
@@ -177,8 +186,80 @@ class Checks
         Check(!NativeSensorEngine.DecodeNvmeHealth(log, 560, out c), "invalid NVMe offset");
     }
 
+    static void FallbackChecks()
+    {
+        var samples = new RamSamples();
+        samples.Add(0, 33);
+        samples.Add(1, -1);
+        Check(NativeSensorEngine.NeedsRamFallback(2, samples), "invalid DIMM still needs alternate source");
+        samples.Add(1, 40);
+        Check(!NativeSensorEngine.NeedsRamFallback(2, samples), "complete DIMMs avoid extra probes");
+        Check(NativeSensorEngine.NeedsRamFallback(4, samples), "four-slot host");
+        var snap = new SystemSnapshot();
+        snap.SetCounterVram(2, 8, false);
+        Check(snap.VramRatioAvailable && snap.VramPercent == 25, "dedicated VRAM");
+        snap.SetCounterVram(2, 0, false);
+        Check(snap.VramAvailable && !snap.VramRatioAvailable && snap.VramTotalGb == 0, "unknown capacity");
+        Check(!SystemSnapshot.MemoryText(2, 0).Contains("/") && !SystemSnapshot.MemoryText(2, 0, true).Contains("/"), "show only use");
+        snap.SetCounterVram(5, 4, false);
+        Check(snap.VramUsedGb == 5 && !snap.VramRatioAvailable, "contradictory capacity");
+        snap.SetCounterVram(2, 8, true);
+        Check(snap.VramAvailable && !snap.VramRatioAvailable, "shared use is not dedicated capacity");
+        snap.SetCounterVram(float.NaN, 8, false);
+        Check(!snap.VramAvailable && snap.VramUsedGb == 0 && snap.VramPercent == 0, "invalid clears VRAM");
+        Check(NativeSensorEngine.DedicatedBytes(0, uint.MaxValue) == 0, "DWORD saturation");
+        Check(NativeSensorEngine.DedicatedBytes(8UL << 30, uint.MaxValue) == 8UL << 30, "64-bit capacity");
+
+        using (var f = MemoryMappedFile.CreateNew("VitalsGPU-" + Guid.NewGuid().ToString("N"), 8192))
+        using (var v = f.CreateViewAccessor())
+        {
+            v.Write(0, 0x53695748);
+            v.Write(20, 64); v.Write(24, 272); v.Write(28, 2);
+            v.Write(32, 1024); v.Write(36, 328); v.Write(40, 6);
+            Action<int, string> writeName = (pos, label) => {
+                byte[] bytes = Encoding.ASCII.GetBytes(label + "\0");
+                v.WriteArray(pos, bytes, 0, bytes.Length);
+            };
+            writeName(72, "GPU [#0]: Intel(R) UHD Graphics");
+            writeName(344, "GPU [#1]: AMD Radeon RX 7600");
+            string[] labels = { "GPU Temperature", "GPU Power", "GPU Memory Clock", "GPU Temperature", "GPU Clock", "GPU Power" };
+            int[] types = { 1, 5, 6, 1, 6, 5 };
+            double[] values = { 36, 4, 700, 68, 2000, 111 };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int row = 1024 + i * 328;
+                v.Write(row, types[i]); v.Write(row + 4, i < 3 ? 0 : 1);
+                writeName(row + 12, labels[i]); v.Write(row + 284, values[i]);
+            }
+            bool t = false, c = false, m = false, p = false;
+            int clock = 0, memory = 0;
+            float temp = 0, watts = 0;
+            var buffer = new byte[128];
+            Action<string,int> read = (model,count) => NativeSensorEngine.ReadGpuGroup(v,buffer,model,count,
+                out t,out temp,out c,out clock,out m,out memory,out p,out watts);
+            read("AMD Radeon RX 7600", 2);
+            Check(t && c && p && temp == 68 && clock == 2000 && watts == 111 && !m, "no mixed GPU memory clock");
+            read("Intel UHD Graphics", 2);
+            Check(t && m && temp == 36 && memory == 700 && !c, "normalized Intel group");
+            read("AMD Radeon RX 7600 XT", 2);
+            Check(!t && !m && !p && !c, "reject near match");
+            writeName(72, "GPU [#0]: AMD Radeon RX 7600");
+            read("AMD Radeon RX 7600", 2);
+            Check(!t && !p, "identical adapters ambiguous");
+            v.Write(28, 1); writeName(72, "GPU [#0]");
+            read("Intel UHD Graphics", 2);
+            Check(!t, "ambiguous unnamed group");
+            read("Intel UHD Graphics", 1);
+            Check(t && temp == 36, "single generic GPU");
+            v.Write(40, 999);
+            read("Intel UHD Graphics", 1);
+            Check(!t && !p && !m, "truncated GPU mapping");
+        }
+    }
+
     static void Main()
     {
+        FallbackChecks();
         CompatibilityChecks();
         ThermalChecks();
         var settings = new AppSettings();
