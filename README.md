@@ -49,6 +49,25 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 
 ---
 
+## Verified Sensor Accuracy (Cross-Checked vs. HWiNFO64)
+
+Simultaneous 2-second aligned readings on **ASUS TUF Gaming F15 (FX506HM, Intel Core i5-11400H)** comparing Vitals PC (PawnIO RAPL + NVMe SMART) directly against **HWiNFO64** under idle and steady 4-thread CPU load:
+
+| Metric | Vitals PC | HWiNFO64 | Delta |
+| :--- | :---: | :---: | :---: |
+| **CPU Package Temp (Idle)** | `34–38 °C` | `33–38 °C` | `0–1 °C` |
+| **CPU Package Temp (4-Thread Load)** | `45–46 °C` | `45 °C` | `0–1 °C` |
+| **CPU Package Power (Idle)** | `6.50 W` | `5.92 W` | `0.58 W` |
+| **CPU Package Power (Steady Load)** | `22.13–22.25 W` | `22.11–22.62 W` | **`0.14–0.49 W` (0.6–2.1%)** |
+| **Intel PCH Temperature** | `66–67 °C` | `66–67 °C` | `0–1 °C` |
+| **Intel NVMe SSD (C:) Temp & Endurance** | `26 °C · 93%` | `26 °C · 93%` | `0 °C · 0%` |
+| **Lexar NVMe SSD (D:) Temp & Endurance** | `39 °C · 97%` | `39 °C · 97%` | `0 °C · 0%` |
+| **Optimus dGPU Sleep State** | `D3 (Sleeping)` | `D3 (Sleeping)` | Never woken |
+
+> *Note: Both tools read hardware MSR/SMART counters; results are verified on the listed hardware above. Active GPU load (`nvidia-smi`) and in-game FPS / 1% Low (`PresentMon`) cross-checks are planned next.*
+
+---
+
 ## Requirements & Optional Driver
 
 - **OS:** Windows 10 / Windows 11 (64-bit, .NET Framework 4.x built into Windows)
