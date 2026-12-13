@@ -146,12 +146,12 @@ namespace TempPulse
                 g.DrawLine(hp, 1, y + h, width - 2, y + h);
 
             // Right utility actions: RAM Temizle + Min/Ort/Maks Sıfırla (compute rects first so leftTxt never overlaps)
-            Rectangle resetR = new Rectangle(width - 96, y + 5, 82, 24);
+            Rectangle resetR = new Rectangle(width - 118, y + 5, 104, 24);
             bool resetHov = hoveredId == "dash_reset_stats";
             FillRoundRect(g, resetR, 6f, resetHov ? t.BgHover : t.BgHeader, resetHov ? t.TextMuted : t.BorderOuter, 1f);
             using (SolidBrush rb = new SolidBrush(resetHov ? t.TextPrimary : t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(UiText.Get("↺ SIFIRLA"), _fTiny, rb, resetR, sf);
+                g.DrawString(UiText.Get("Min/Maks sıfırla"), _fTiny, rb, resetR, sf);
             if (addBtn != null && _onResetStats != null)
                 addBtn("dash_reset_stats", resetR, _onResetStats);
 
@@ -854,8 +854,10 @@ namespace TempPulse
                 g.FillEllipse(db, fpsBar.X + 14, fpsBar.Y + 18, 8, 8);
             g.SmoothingMode = prevSm;
 
-            // Subtle right-side reset stats pill (↺)
-            Rectangle resetR = new Rectangle(fpsBar.Right - 84, fpsBar.Y + 9, 72, 26);
+            // Clear right-side reset stats pill (no crooked unicode arrow)
+            string resetLbl = UiText.Get("Min/Maks sıfırla");
+            int resetW = Math.Max(108, (int)Math.Ceiling(g.MeasureString(resetLbl, _fUiSub, 180, _typographic).Width) + 20);
+            Rectangle resetR = new Rectangle(fpsBar.Right - resetW - 12, fpsBar.Y + 9, resetW, 26);
             int fpsRightEdge = resetR.X - 14;
             int rightContentStart = fpsRightEdge - (snap.FpsRequiresAdmin && !snap.IsAdmin ? 242 : snap.Fps < 0 ? 190 : 278);
             int fpsTitleMaxW = Math.Max(76, rightContentStart - (fpsBar.X + 28));
@@ -868,7 +870,7 @@ namespace TempPulse
             FillRoundRect(g, resetR, 7f, resetHov ? t.BgHover : t.BgSubBar, resetHov ? t.TextMuted : t.Hairline, 1f);
             using (SolidBrush rb = new SolidBrush(resetHov ? t.TextPrimary : t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                g.DrawString(UiText.Get("↺ Sıfırla"), _fUiSub, rb, resetR, sf);
+                g.DrawString(resetLbl, _fUiSub, rb, resetR, sf);
             if (addBtn != null && _onResetStats != null)
                 addBtn("studio_reset_stats", resetR, _onResetStats);
             if (snap.FpsRequiresAdmin && !snap.IsAdmin)

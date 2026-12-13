@@ -80,10 +80,10 @@ namespace TempPulse
         // Desktop-grade fixed-pixel typography guarantees crisp legibility across Win10 & Win11 DPIs
         private readonly Font _fBrand = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         private readonly Font _fNav = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        private readonly Font _fMicro = new Font("Consolas", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        private readonly Font _fTiny = new Font("Consolas", 11.0f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fMicro = new Font("Segoe UI", 12.0f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fTiny = new Font("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         private readonly Font _fVal = new Font("Consolas", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        private readonly Font _fSub = new Font("Consolas", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        private readonly Font _fSub = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         private readonly Font _fUi = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel);
         private readonly Font _fUiBold = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         private readonly Font _fTitle = new Font("Segoe UI", 18.0f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1151,7 +1151,7 @@ namespace TempPulse
             int ix = c1.X + 16;
             int iy = c1.Y + 14;
 
-            DrawSectionLabel(g, UiText.Get("HAZIR MODLAR"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Hazır modlar"), ix, iy);
             iy += 18;
             DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Get("SADECE FPS"), UiText.Get("DETAYLI FPS"), UiText.Get("OYUN (TEMEL)"), UiText.Get("HEPSİ") }, DetectActivePreset(), idx =>
             {
@@ -1163,7 +1163,7 @@ namespace TempPulse
             iy += 36;
 
             // CUSTOM HUD PROFILES SECTION
-            DrawSectionLabel(g, UiText.Get("ÖZEL HUD PROFİLLERİM"), ix, iy + 2);
+            DrawSectionLabel(g, UiText.Get("Özel HUD profillerim"), ix, iy + 2);
             Rectangle saveProfR = new Rectangle(ix + iw - 126, iy - 3, 126, 23);
             bool saveProfHov = _hoveredButtonId == "hud_prof_save";
             PanelDashboardRenderer.FillRoundRect(g, saveProfR, 6f, saveProfHov ? Color.FromArgb(46, Accent) : Color.FromArgb(26, Accent), Accent, 1f);
@@ -1270,8 +1270,8 @@ namespace TempPulse
             int leftW = stackPosition ? iw : (int)(iw * 0.26f);
             int rightX = stackPosition ? ix : ix + leftW + 12;
             int rightW = stackPosition ? iw : iw - leftW - 12;
-            DrawSectionLabel(g, UiText.Get("HUD GÖRÜNÜMÜ"), ix, iy);
-            DrawSectionLabel(g, UiText.Get("HUD KONUMU"), rightX, iy + (stackPosition ? 52 : 0));
+            DrawSectionLabel(g, UiText.Get("HUD görünümü"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD konumu"), rightX, iy + (stackPosition ? 52 : 0));
             iy += 18;
             DrawChoiceRow(g, ix, leftW, iy, new[] { UiText.Get("KUTU"), UiText.Get("ŞERİT") }, (int)_settings.HudLayout, idx =>
             {
@@ -1322,7 +1322,7 @@ namespace TempPulse
             iy += 38;
 
             // Granular HUD Scale (70..160%)
-            DrawSectionLabel(g, UiText.Get("HUD BOYUTU (%70 – %160)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD boyutu (%70 – %160)"), ix, iy);
             using (SolidBrush sb = new SolidBrush(Accent))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                 g.DrawString(UiText.Percent(_settings.HudScalePercent), _fVal, sb, new Rectangle(ix + iw - 60, iy - 2, 60, 16), sf);
@@ -1349,7 +1349,7 @@ namespace TempPulse
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
             iy = c2.Y + 14;
-            DrawSectionLabel(g, UiText.Get("HUD ÖĞELERİ VE SIRALAMA"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("HUD öğeleri ve sıralama"), ix, iy);
 
             Rectangle resetR = new Rectangle(c2.Right - 144, iy - 4, 128, 24);
             bool resetHov = _hoveredButtonId == "hud_order_reset";
@@ -1484,7 +1484,7 @@ namespace TempPulse
 
             Rectangle languageRow = new Rectangle(x, y, fullW, 54);
             PanelDashboardRenderer.FillRoundRect(g, languageRow, 12f, BgCard, BorderCol, 1f);
-            DrawSectionLabel(g, UiText.Get("DİL"), x + 16, y + 20);
+            DrawSectionLabel(g, UiText.Get("Dil"), x + 16, y + 20);
             DrawChoiceRow(g, languageRow.Right - 224, 208, y + 14,
                 new[] { "Türkçe", "English" }, _settings.English ? 1 : 0, index =>
             {
@@ -1505,7 +1505,7 @@ namespace TempPulse
             int ix = c1.X + 16;
             int iw = c1.Width - 32;
             int iy = c1.Y + 14;
-            DrawSectionLabel(g, UiText.Get("RENK TEMASI (10 TEMA)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Renk teması (10 tema)"), ix, iy);
             iy += 22;
             int tGap = 6;
             int tColW = (iw + tGap) / tileColumns - tGap;
@@ -1527,7 +1527,7 @@ namespace TempPulse
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
             iy = c2.Y + 14;
-            DrawSectionLabel(g, UiText.Get("TEPSİ SİMGESİ (10 STİL)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Tepsi simgesi (10 stil)"), ix, iy);
             iy += 22;
             for (int r = 0; r < tileRows; r++)
             {
@@ -1547,7 +1547,7 @@ namespace TempPulse
             Rectangle c3 = new Rectangle(x, y, fullW, c3H);
             PanelDashboardRenderer.FillRoundRect(g, c3, 12f, BgCard, BorderCol, 1f);
             iy = c3.Y + 14;
-            DrawSectionLabel(g, UiText.Get("TEPSİ SENSÖRLERİ (ÇOKLU SEÇİM) VE GÖREV ÇUBUĞU"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Tepsi sensörleri ve görev çubuğu"), ix, iy);
             iy += 20;
             int sColW = (iw - tGap * 4) / 5;
             DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, sColW, 27), UiText.Get("EN YÜKSEK"), Accent, _settings.TrayShowHighest, () =>
@@ -1612,7 +1612,7 @@ namespace TempPulse
             Rectangle c4 = new Rectangle(x, y, fullW, c4H);
             PanelDashboardRenderer.FillRoundRect(g, c4, 12f, BgCard, BorderCol, 1f);
             iy = c4.Y + 14;
-            DrawSectionLabel(g, UiText.Get("ANA SAYFA DÜZENİ (10 FARKLI GÖRÜNÜM)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Ana sayfa düzeni (10 görünüm)"), ix, iy);
             iy += 22;
             int uiColW = (iw - 8) / 2;
             for (int r = 0; r < 5; r++)
@@ -1636,8 +1636,8 @@ namespace TempPulse
             int pollW = (int)(iw * 0.38f);
             int sizeX = ix + pollW + 12;
             int sizeW = iw - pollW - 12;
-            DrawSectionLabel(g, UiText.Get("YENİLEME ARALIĞI"), ix, iy);
-            DrawSectionLabel(g, UiText.Get("PENCERE BOYUTU (ORANTILI)"), sizeX, iy);
+            DrawSectionLabel(g, UiText.Get("Yenileme aralığı"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Pencere boyutu (orantılı)"), sizeX, iy);
             iy += 18;
             int pollIdx = Array.IndexOf(new[] { 100, 250, 500 }, _settings.PollIntervalMs);
             DrawChoiceRow(g, ix, pollW, iy, new[] { "100 ms", "250 ms", "500 ms" }, pollIdx, idx =>
@@ -1660,7 +1660,7 @@ namespace TempPulse
             });
             iy += 38;
 
-            DrawSectionLabel(g, UiText.Get("ALARM EŞİĞİ (70°C – 99°C)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Alarm eşiği (70°C – 99°C)"), ix, iy);
             iy += 18;
             int[] allWarn = AppSettings.AllowedWarnThresholds;
             string[] warnLbls = { "70°", "75°", "80°", "85°", "90°", "95°", "96°", "97°", "98°", "99°" };
@@ -1778,24 +1778,24 @@ namespace TempPulse
             int curBy = row1Y;
             int maxRight = c1.Right - 20;
 
-            DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), UiText.Get("MİN/MAKS SIFIRLA"), TextPrimary, BorderCol, () => _engine.ResetMinMax());
+            DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), UiText.Get("Min/Maks sıfırla"), TextPrimary, BorderCol, () => _engine.ResetMinMax());
             curBx += 136;
 
             if (!snap.PawnIoInstalled)
             {
                 if (curBx + 176 > maxRight) { curBx = c1.X + 20; curBy += 36; }
-                DrawActionPill(g, "about_pawnio", new Rectangle(curBx, curBy, 176, 28), UiText.Get("PAWNIO KUR (CPU W / FAN)"), Accent, Accent, () => { if (_onInstallPawnIo != null) _onInstallPawnIo(); });
+                DrawActionPill(g, "about_pawnio", new Rectangle(curBx, curBy, 176, 28), UiText.Get("PawnIO kur (CPU W / Fan)"), Accent, Accent, () => { if (_onInstallPawnIo != null) _onInstallPawnIo(); });
                 curBx += 186;
             }
             if (!snap.IsAdmin)
             {
                 if (curBx + 152 > maxRight) { curBx = c1.X + 20; curBy += 36; }
-                DrawActionPill(g, "about_admin", new Rectangle(curBx, curBy, 152, 28), UiText.Get("YÖNETİCİ OLARAK AÇ"), Accent, Accent, () => { if (_onRestartAsAdmin != null) _onRestartAsAdmin(); });
+                DrawActionPill(g, "about_admin", new Rectangle(curBx, curBy, 152, 28), UiText.Get("Yönetici olarak aç"), Accent, Accent, () => { if (_onRestartAsAdmin != null) _onRestartAsAdmin(); });
                 curBx += 162;
             }
 
             int exitY = wrapActions ? (c1.Bottom - 42) : row1Y;
-            DrawActionPill(g, "about_exit", new Rectangle(c1.Right - 134, exitY, 114, 28), UiText.Get("UYGULAMADAN ÇIK"), DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
+            DrawActionPill(g, "about_exit", new Rectangle(c1.Right - 134, exitY, 114, 28), UiText.Get("Uygulamadan çık"), DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
 
             y += c1H + gap;
 
@@ -1812,9 +1812,9 @@ namespace TempPulse
             int ix = c2.X + 18;
             int iw = c2.Width - 36;
             int iy = c2.Y + 14;
-            DrawSectionLabel(g, UiText.Get("CANLI SİSTEM & SENSÖR TANILAMA"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Canlı sistem ve sensör tanılama"), ix, iy);
             DrawActionPill(g, "about_report", new Rectangle(ix + iw - 148, iy - 5, 148, 28),
-                UiText.English ? "HARDWARE REPORT" : "DONANIM RAPORU", Accent, Accent, ShowHardwareReport);
+                UiText.English ? "Hardware report" : "Donanım raporu", Accent, Accent, ShowHardwareReport);
             iy += 36;
 
             iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Cihaz"), snap.DeviceName + (snap.IsDesktop ? UiText.Get(" (Masaüstü)") : " (Laptop)"), TextPrimary);
@@ -1830,7 +1830,7 @@ namespace TempPulse
                 (!string.IsNullOrEmpty(snap.RamSpecLabel) && snap.RamSpecLabel != "RAM · PCH" ? ("  ·  " + snap.RamSpecLabel) : ""), TextPrimary, 112);
 
             if (modules != null)
-                iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("RAM SICAKLIĞI (°C)"), modules, TextPrimary, 158);
+                iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("RAM sıcaklığı (°C)"), modules, TextPrimary, 158);
 
             for (int i = 0; i < snap.Drives.Count; i++)
             {
@@ -2312,7 +2312,7 @@ namespace TempPulse
 
         private void DrawSectionLabel(Graphics g, string text, int x, int y)
         {
-            using (SolidBrush sb = new SolidBrush(TextMicro))
+            using (SolidBrush sb = new SolidBrush(TextMuted))
                 g.DrawString(text, _fMicro, sb, x, y);
         }
 
