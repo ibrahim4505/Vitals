@@ -2233,6 +2233,14 @@ namespace TempPulse
             _nvmlDevice = IntPtr.Zero;
         }
 
+        internal static void ClearGpuFanPercentIfNoRpm(SystemSnapshot snap)
+        {
+            if (snap == null) return;
+            snap.GpuFanPercent = -1;
+            if (!ValidFanRpm(snap.GpuFanRpm))
+                snap.GpuFanAvailable = false;
+        }
+
         private void ClearGpuReadings(string reason)
         {
             Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
@@ -2244,7 +2252,7 @@ namespace TempPulse
             _gpuPowerHistCount = _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
             _nvmlFanPercent = -1;
-            Snapshot.GpuFanPercent = -1;
+            ClearGpuFanPercentIfNoRpm(Snapshot);
             Snapshot.Gpu.SetUnavailable(reason);
         }
 

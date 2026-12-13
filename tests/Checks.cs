@@ -400,7 +400,7 @@ class Checks
                 Cpu = new SensorMetric("cpu","CPU","i5"), Gpu = new SensorMetric("gpu","GPU","RTX 3060"),
                 Drives = new System.Collections.Generic.List<SensorMetric>(),
                 CpuPowerAvailable = true, CpuPowerEstimated = true, PawnIoInstalled = true,
-                CpuFanAvailable = true, GpuFanAvailable = true
+                CpuFanAvailable = true, CpuFanRpm = 3100, GpuFanAvailable = true, GpuFanRpm = 3200
             };
             s.Cpu.UpdateTemp(34, "");
             s.Gpu.SetUnavailable("Uyku modunda");
@@ -840,11 +840,41 @@ class Checks
         Version dummyVer;
         Check(!UpdateChecker.TryParseLooseVersion("not-a-version", out dummyVer) && UpdateChecker.TryParseLooseVersion("v0.6.1", out dummyVer), "version tag parser strict");
 
-        // Fault simulations: NVML TDR reset required (16), GPU lost (15), out-of-range temps, SMART warning, multi-locale sweep
+        // Fault simulations: NVML TDR reset required (16), GPU lost (15), percent-only fan clear (no OK (-1%)), recovery
         Check(NativeSensorEngine.ClassifyNvml(false, 16, 0, 0) == State.Lost &&
             NativeSensorEngine.ClassifyNvml(true, 0, 45, 16) == State.Lost, "NVML_ERROR_RESET_REQUIRED triggers reconnect");
         Check(NativeSensorEngine.ClassifyNvml(true, 0, 0, 0) == State.Unknown &&
             NativeSensorEngine.ClassifyNvml(false, 0, 200, 0) == State.Unknown, "reject desktop 0C and 200C");
+        var pctOnlyFan = new SystemSnapshot {
+            Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "RTX"),
+            GpuFanAvailable = true, GpuFanRpm = -1, GpuFanPercent = 47
+        };
+        NativeSensorEngine.ClearGpuFanPercentIfNoRpm(pctOnlyFan);
+        string pctClearedRep = HardwareReport.Format(pctOnlyFan, new ReportState { Sources = ReportGpu.NVML, GpuFanSource = "NVML" }, "--");
+        Check(!pctOnlyFan.GpuFanAvailable && !pctClearedRep.Contains("-1%") && pctClearedRep.Contains("GPU fan                UNAVAILABLE"), "percent-only GPU fan cleared cleanly without -1%");
+        // Second defense in report even if a caller leaves GpuFanAvailable=true with invalid values
+        pctOnlyFan.GpuFanAvailable = true;
+        pctOnlyFan.GpuFanRpm = -1;
+        pctOnlyFan.GpuFanPercent = -1;
+        string defenseRep = HardwareReport.Format(pctOnlyFan, new ReportState { Sources = ReportGpu.NVML, GpuFanSource = "NVML" }, "--");
+        Check(!defenseRep.Contains("-1%") && defenseRep.Contains("GPU fan                UNAVAILABLE"), "report rejects invalid GPU fan values");
+        // Valid EC/ACPI RPM is preserved when NVML fan percent is cleared
+        var rpmAndPctFan = new SystemSnapshot {
+            Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "RTX"),
+            GpuFanAvailable = true, GpuFanRpm = 3100, GpuFanPercent = 47
+        };
+        NativeSensorEngine.ClearGpuFanPercentIfNoRpm(rpmAndPctFan);
+        string rpmKeptRep = HardwareReport.Format(rpmAndPctFan, new ReportState { Sources = ReportGpu.NVML, GpuFanSource = "ASUS ACPI" }, "--");
+        Check(rpmAndPctFan.GpuFanAvailable && rpmKeptRep.Contains("GPU fan                OK (3100 RPM)"), "valid RPM preserved when GPU fan percent cleared");
+        // Simulate Lost (16) -> clear -> subsequent valid Ready sample recovery
+        Check(NativeSensorEngine.ClassifyNvml(false, 16, 0, 0) == State.Lost &&
+            NativeSensorEngine.ClassifyNvml(false, 0, 44, 0) == State.Ready, "NVML reset recovery transition");
+        rpmAndPctFan.Gpu.SetUnavailable("GPU yeniden bağlanıyor");
+        Check(!rpmAndPctFan.Gpu.Available, "GPU unavailable during reconnect");
+        rpmAndPctFan.Gpu.UpdateTemp(44, "recovered");
+        rpmAndPctFan.GpuFanPercent = 38;
+        string recoveredRep = HardwareReport.Format(rpmAndPctFan, new ReportState { Sources = ReportGpu.NVML, GpuFanSource = "ASUS ACPI" }, "--");
+        Check(rpmAndPctFan.Gpu.Available && recoveredRep.Contains("44 °C") && recoveredRep.Contains("3100 RPM (38%)"), "GPU recovers cleanly after reset");
         var warnHealth = new DiskHealth(85, 4, true);
         Check(warnHealth.Remaining == 15 && warnHealth.WarningText(true) == "SMART warning" &&
             warnHealth.WarningText(false) == "SMART uyarısı", "NVMe SMART critical warning");

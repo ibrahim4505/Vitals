@@ -235,13 +235,15 @@ namespace TempPulse
                 (s.PchTempAvailable && !s.IsBoardTemperature ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
             if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
             sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
-            sensor("GPU fan", State(s.GpuFanAvailable, !s.GpuFanAvailable ? null :
+            bool gpuFanOk = s.GpuFanAvailable &&
+                (s.GpuFanRpm >= 0 || (s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100));
+            sensor("GPU fan", State(gpuFanOk, !gpuFanOk ? null :
                 s.GpuFanRpm >= 0 && s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100
                     ? s.GpuFanRpm + " RPM (" + s.GpuFanPercent + "%)"
                     : s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
             // Only reader-controlled labels. No exception messages or WMI payloads.
             row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (s.CpuFanAvailable ? info.CpuFanSource ?? "--" : "--") +
-                "  GPU=" + (s.GpuFanAvailable ? info.GpuFanSource ?? "--" : "--"));
+                "  GPU=" + (gpuFanOk ? info.GpuFanSource ?? "--" : "--"));
             if (info.LenovoStatus != null) row("Lenovo WMI", info.LenovoStatus);
             if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);
             if (s.Drives != null)

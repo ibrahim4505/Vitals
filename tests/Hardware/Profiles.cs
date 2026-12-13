@@ -16,6 +16,7 @@ internal static partial class HardwareReplay
                 RamType = "DDR5", Modules = 1, RamGb = 7.2f, Speed = 4800, Dimms = new[] { 38 },
                 UsedTenths = 11, Bus = "ok", Pch = "non-intel", Disks = new[] { 39 }, Measured = 9 },
             new Profile { Model = "ASUS TUF Gaming A16 FA617NSR", CpuName = "AMD Ryzen 7 7435HS",
+                GpuSource = ReportGpu.ADL2 | ReportGpu.Counters,
                 Cpu = 65, Gpu = 52, CpuFan = 2900, GpuFan = 2400, FanSource = "ASUS ACPI", AsusAvailable = true,
                 RamType = "DDR5", Modules = 1, RamGb = 15.7f, Speed = 4800, Dimms = new[] { 49 },
                 VramGb = 8, UsedTenths = 26, Bus = "ok", Pch = "non-intel", Disks = new[] { 55 }, Measured = 9 },

@@ -25,7 +25,7 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
-      - name: Verify lightweight EXE size budget & PE header
+      - name: Verify lightweight EXE size budget & PE32+ AMD64 header
         shell: pwsh
         run: |
           $exe = Get-Item ".\Vitals.exe"
@@ -37,7 +37,12 @@ jobs:
           $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
           $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
           if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A -or $bytes[$peOff] -ne 0x50 -or $bytes[$peOff + 1] -ne 0x45) {
-            throw "Invalid PE header in compiled Vitals.exe"
+            throw "Invalid PE signature in compiled Vitals.exe"
+          }
+          $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          $optMagic = [BitConverter]::ToUInt16($bytes, $peOff + 24)
+          if ($machine -ne 0x8664 -or $optMagic -ne 0x020B) {
+            throw ("Expected AMD64 PE32+ (0x8664 / 0x020B), got 0x{0:X4} / 0x{1:X4}" -f $machine, $optMagic)
           }
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          Write-Host "Vitals.exe SHA-256: $hash"
+          Write-Host "Computed Vitals.exe SHA-256: $hash"

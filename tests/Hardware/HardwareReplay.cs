@@ -10,6 +10,7 @@ internal static partial class HardwareReplay
     private sealed class Profile
     {
         public string Model, CpuName, RamType, Pch, Bus, FanSource;
+        public ReportGpu GpuSource = ReportGpu.NVML;
         public bool AsusAvailable;
         public int Modules = 2, Speed;
         public float RamGb;
@@ -102,7 +103,7 @@ internal static partial class HardwareReplay
         var info = new ReportState {
             Model = p.Model, Asus = p.AsusAvailable, Modules = p.Modules, Slots = p.Dimms.Length, RamSource = "PawnIO",
             ChipSource = "PawnIO", Pch = p.Pch, Smbus = p.Bus,
-            Sources = ReportGpu.NVML, PowerState = p.Gpu < 0 ? 4 : 1
+            Sources = p.GpuSource, PowerState = p.Gpu < 0 ? 4 : 1
         };
         if (p.FanSource != null)
         {
@@ -114,6 +115,8 @@ internal static partial class HardwareReplay
         check(Row(report, en ? "CPU temperature" : "CPU sıcaklığı") == "OK (" + p.Cpu + " °C)", "CPU");
         check(Row(report, en ? "GPU temperature" : "GPU sıcaklığı") ==
             (p.Gpu < 0 ? "SLEEPING" : "OK (" + p.Gpu + " °C)"), "GPU");
+        if ((p.GpuSource & ReportGpu.ADL2) != 0)
+            check(Row(report, en ? "GPU source" : "GPU kaynağı").Contains("ADL2"), "AMD ADL2 source");
         check(!report.Contains("private"), "no private fields");
         string totals = string.Format(en ?
             "Measured {0}  |  Unavailable {1}  |  Estimated 0  |  Sleeping {2}" :
