@@ -188,6 +188,66 @@ class Checks
         Check(!NativeSensorEngine.DecodeNvmeHealth(log, 560, out c), "invalid NVMe offset");
     }
 
+    static void DiskHealthChecks()
+    {
+        var page = new byte[560];
+        page[8] = 3; page[12] = 2; page[24] = 40; page[29] = 2;
+        float c;
+        DiskHealth health;
+        Check(!NativeSensorEngine.DecodeNvmeHealth(page, 560, out c, out health) && !health.Available,
+            "no life from empty SMART");
+        page[51] = 100; page[52] = 10;
+        foreach (byte used in new byte[] { 0, 4, 99, 100, 101, 255 })
+        {
+            page[53] = used;
+            Check(!NativeSensorEngine.DecodeNvmeHealth(page, 560, out c, out health) && health.Available &&
+                health.Nvme && health.Remaining == Math.Max(0, 100 - used), "independent NVMe wear " + used);
+        }
+        page[48] = 5; page[49] = 54; page[50] = 1; page[53] = 4;
+        Check(NativeSensorEngine.DecodeNvmeHealth(page, 560, out c, out health) && c == 37 &&
+            health.Warning == 5 && health.Remaining == 96, "warning independent of wear and temp");
+        Check(health.LifeText(true).Contains("96%") && health.LifeText(false).Contains("%96"), "localized endurance");
+        var disk = new SensorMetric("ssd_0", "SSD", "PRIVATE") { Health = health };
+        disk.UpdateDiskCapacity(70, 100, 70);
+        disk.UpdateTemp(37, "");
+        var snapshot = new SystemSnapshot { Drives = new System.Collections.Generic.List<SensorMetric> { disk } };
+        bool lang = UiText.English;
+        foreach (bool english in new[] { false, true })
+        {
+            UiText.English = english;
+            string report = HardwareReport.Format(snapshot, new ReportState(), "--");
+            Check(report.Contains(health.LifeText(english)) && report.Contains(health.WarningText(english)) &&
+                report.Contains("0x05") && !report.Contains("PRIVATE"), "safe SSD warning report");
+            Check(report.Contains(english ? "Measured 1 " : "Okunan 1 "), "wear not counted as a temperature");
+        }
+        UiText.English = lang;
+        disk.Health = new DiskHealth();
+        Check(!disk.Health.Available && disk.DiskUsedPercent == 70 && disk.CurrentC == 37, "independent resets");
+        Check(NativeSensorEngine.DecodeNvmeHealth(page, 559, out c, out health) && !health.Available, "short SMART keeps temperature");
+        page[51] = 255;
+        Check(NativeSensorEngine.DecodeNvmeHealth(page, 560, out c, out health) && !health.Available, "bad spare");
+        page[51] = 100; page[29] = 0; page[28] = 6;
+        Check(NativeSensorEngine.DecodeNvmeHealth(page, 560, out c, out health) && !health.Available, "short declared length");
+        Check(DiskHealth.IsMx500("CT500MX500SSD1") && DiskHealth.IsMx500("CT1000MX500SSD4 ATA Device"), "MX500 model mapping");
+        Check(!DiskHealth.IsMx500("SATA SSD") && !DiskHealth.IsMx500("CT500BX500SSD1") &&
+            !DiskHealth.IsMx500("CT500MX500SSD1 USB Device"), "do not guess ATA attributes");
+        foreach (int start in new[] { 16, 48 })
+        {
+            byte[] smart = new byte[start + 512];
+            int pos = start + 2 + 12 * 29;
+            smart[start] = 1; smart[pos] = 202; smart[pos + 3] = 87; smart[pos + 5] = 13;
+            smart[start + 511] = 209;
+            uint count = (uint)smart.Length;
+            DiskHealth ata = DiskHealth.Ata(smart, start, count);
+            Check(ata.Available && !ata.Nvme && ata.Remaining == 87, "ATA endurance");
+            Check(!DiskHealth.Ata(smart, start, count - 1).Available, "ATA truncated");
+            smart[pos + 3]++;
+            Check(!DiskHealth.Ata(smart, start, count).Available, "ATA checksum");
+            smart[start + 511]--;
+            Check(!DiskHealth.Ata(smart, start, count).Available, "ATA inconsistent usage");
+        }
+    }
+
     static void FallbackChecks()
     {
         var samples = new RamSamples();
@@ -512,6 +572,7 @@ class Checks
 
     static void Main()
     {
+        DiskHealthChecks();
         SensorGuardChecks();
         LaptopFanChecks();
         ReportChecks();

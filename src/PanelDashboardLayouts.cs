@@ -1064,7 +1064,7 @@ namespace TempPulse
             }
             bool hasAnyDriveInfo = drives.Count > 0;
 
-            int ssdBoxH = hasAnyDriveInfo ? 66 : pillH;
+            int ssdBoxH = hasAnyDriveInfo ? 88 : pillH;
             int memTop = hasAnyDriveInfo
                 ? (memCard.Y + 42)
                 : (memCard.Y + 46 + Math.Max(6, (memCard.Height - 46 - pillH - 22 - 70) / 2));
@@ -1208,6 +1208,25 @@ namespace TempPulse
                     if (dClamped > 0f && dFill < 6) dFill = 6;
                     if (dFill > 0)
                         FillRoundRect(g, new Rectangle(ssdTrack.X, ssdTrack.Y, dFill, ssdTrack.Height), 3f, capCol, Color.Transparent, 0f);
+                }
+
+                // Endurance is separate from the capacity bar and the SMART warning flag.
+                DiskHealth health = drv.Health;
+                Color lifeColor = !health.Available ? t.TextMicro : health.Remaining == 0 ? t.StatusWarm : t.TextPrimary;
+                bool compactLife = ssdTrack.Width < 248;
+                int rightWidth = health.Nvme ? (compactLife ? 86 : 108) : 0;
+                string lifeText = compactLife && health.Available ?
+                    (UiText.English ? "Life ~" : "Ömür ~") + UiText.Percent(health.Remaining) : health.LifeText(UiText.English);
+                using (SolidBrush life = new SolidBrush(lifeColor))
+                using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(lifeText, _fTiny, life,
+                        new Rectangle(ssdTrack.X, ssdBox.Y + 62, Math.Max(1, ssdTrack.Width - rightWidth), 18), sf);
+                if (health.Nvme)
+                {
+                    using (SolidBrush status = new SolidBrush(health.Warning == 0 ? t.TextMuted : t.StatusCritical))
+                    using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                        g.DrawString(compactLife && health.Warning != 0 ? "SMART !" : health.WarningText(UiText.English), _fTiny, status,
+                            new Rectangle(ssdTrack.Right - rightWidth, ssdBox.Y + 62, rightWidth, 18), sf);
                 }
             }
             else if (snap.PchTempAvailable)
