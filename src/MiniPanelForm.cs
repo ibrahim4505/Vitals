@@ -943,9 +943,9 @@ namespace TempPulse
             using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
                 g.DrawString("VITALS PC", _fBrand, vb, new Rectangle(centerX + 39, 0, 100, HeaderH), sf);
 
-            // Right: HUD AÇIK / KAPALI rounded pill + Minimize (—) + Close (✕)
+            // Right: HUD Açık / Kapalı fixed-width rounded pill + Minimize (—) + Close (✕)
             bool hudOn = _settings.OverlayEnabled;
-            Rectangle hudBtn = new Rectangle(Width - 188, 11, 102, 28);
+            Rectangle hudBtn = new Rectangle(Width - 190, 11, 104, 28);
             bool hudHover = _hoveredButtonId == "hud_toggle";
             Color hudBg = hudOn ? Color.FromArgb(36, Accent) : (hudHover ? BgHover : BgCard);
             Color hudBorder = hudOn ? Accent : BorderCol;
@@ -959,8 +959,8 @@ namespace TempPulse
             g.SmoothingMode = prevSm;
 
             using (SolidBrush tb = new SolidBrush(hudTxt))
-            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
-                g.DrawString(hudOn ? UiText.Get("HUD AÇIK") : UiText.Get("HUD KAPALI"), _fMicro, tb, new Rectangle(hudBtn.X + 23, hudBtn.Y, hudBtn.Width - 26, hudBtn.Height), sf);
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString(hudOn ? UiText.Get("HUD Açık") : UiText.Get("HUD Kapalı"), _fMicro, tb, new Rectangle(hudBtn.X + 24, hudBtn.Y, hudBtn.Width - 28, hudBtn.Height), sf);
 
             _buttons.Add(new HitButton
             {
@@ -1542,46 +1542,89 @@ namespace TempPulse
             }
             y += c2H + gap;
 
-            // CARD 3: TEPSİ SENSÖRLERİ & GÖREV ÇUBUĞU GÖMME
-            int c3H = _settings.TaskbarWidgetEnabled ? 132 : 104;
+            // CARD 3: TEPSİ SENSÖRLERİ & GÖREV ÇUBUĞU GÖMME (wraps 5 tiles to 3+2 on narrow widths)
+            bool wrapTrayTiles = iw < 430;
+            int c3H = (_settings.TaskbarWidgetEnabled ? 132 : 104) + (wrapTrayTiles ? 33 : 0);
             Rectangle c3 = new Rectangle(x, y, fullW, c3H);
             PanelDashboardRenderer.FillRoundRect(g, c3, 12f, BgCard, BorderCol, 1f);
             iy = c3.Y + 14;
             DrawSectionLabel(g, UiText.Get("Tepsi sensörleri ve görev çubuğu"), ix, iy);
             iy += 20;
-            int sColW = (iw - tGap * 4) / 5;
-            DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, sColW, 27), UiText.Get("EN YÜKSEK"), Accent, _settings.TrayShowHighest, () =>
+            if (!wrapTrayTiles)
             {
-                _settings.TrayShowHighest = !_settings.TrayShowHighest;
-                _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
-                if (_onSettingsChanged != null) _onSettingsChanged();
-            });
-            DrawTraySensorTile(g, "tray_cpu", new Rectangle(ix + (sColW + tGap), iy, sColW, 27), "CPU °C", DotCpu, _settings.TrayShowCpu, () =>
+                int sColW = (iw - tGap * 4) / 5;
+                DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, sColW, 27), UiText.Get("En yüksek"), Accent, _settings.TrayShowHighest, () =>
+                {
+                    _settings.TrayShowHighest = !_settings.TrayShowHighest;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                DrawTraySensorTile(g, "tray_cpu", new Rectangle(ix + (sColW + tGap), iy, sColW, 27), "CPU °C", DotCpu, _settings.TrayShowCpu, () =>
+                {
+                    _settings.TrayShowCpu = !_settings.TrayShowCpu;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                DrawTraySensorTile(g, "tray_gpu", new Rectangle(ix + (sColW + tGap) * 2, iy, sColW, 27), "GPU °C", DotGpu, _settings.TrayShowGpu, () =>
+                {
+                    _settings.TrayShowGpu = !_settings.TrayShowGpu;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                DrawTraySensorTile(g, "tray_ram", new Rectangle(ix + (sColW + tGap) * 3, iy, sColW, 27), "RAM %", DotRam, _settings.TrayShowRam, () =>
+                {
+                    _settings.TrayShowRam = !_settings.TrayShowRam;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                int fpsX = ix + (sColW + tGap) * 4;
+                DrawTraySensorTile(g, "tray_fps", new Rectangle(fpsX, iy, ix + iw - fpsX, 27), "FPS", DotFps, _settings.TrayShowFps, () =>
+                {
+                    _settings.TrayShowFps = !_settings.TrayShowFps;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                iy += 35;
+            }
+            else
             {
-                _settings.TrayShowCpu = !_settings.TrayShowCpu;
-                _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
-                if (_onSettingsChanged != null) _onSettingsChanged();
-            });
-            DrawTraySensorTile(g, "tray_gpu", new Rectangle(ix + (sColW + tGap) * 2, iy, sColW, 27), "GPU °C", DotGpu, _settings.TrayShowGpu, () =>
-            {
-                _settings.TrayShowGpu = !_settings.TrayShowGpu;
-                _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
-                if (_onSettingsChanged != null) _onSettingsChanged();
-            });
-            DrawTraySensorTile(g, "tray_ram", new Rectangle(ix + (sColW + tGap) * 3, iy, sColW, 27), "RAM %", DotRam, _settings.TrayShowRam, () =>
-            {
-                _settings.TrayShowRam = !_settings.TrayShowRam;
-                _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
-                if (_onSettingsChanged != null) _onSettingsChanged();
-            });
-            int fpsX = ix + (sColW + tGap) * 4;
-            DrawTraySensorTile(g, "tray_fps", new Rectangle(fpsX, iy, ix + iw - fpsX, 27), "FPS", DotFps, _settings.TrayShowFps, () =>
-            {
-                _settings.TrayShowFps = !_settings.TrayShowFps;
-                _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
-                if (_onSettingsChanged != null) _onSettingsChanged();
-            });
-            iy += 35;
+                int w3 = (iw - tGap * 2) / 3;
+                DrawTraySensorTile(g, "tray_high", new Rectangle(ix, iy, w3, 27), UiText.Get("En yüksek"), Accent, _settings.TrayShowHighest, () =>
+                {
+                    _settings.TrayShowHighest = !_settings.TrayShowHighest;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                DrawTraySensorTile(g, "tray_cpu", new Rectangle(ix + w3 + tGap, iy, w3, 27), "CPU °C", DotCpu, _settings.TrayShowCpu, () =>
+                {
+                    _settings.TrayShowCpu = !_settings.TrayShowCpu;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                int g3X = ix + (w3 + tGap) * 2;
+                DrawTraySensorTile(g, "tray_gpu", new Rectangle(g3X, iy, ix + iw - g3X, 27), "GPU °C", DotGpu, _settings.TrayShowGpu, () =>
+                {
+                    _settings.TrayShowGpu = !_settings.TrayShowGpu;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                iy += 33;
+                int w2 = (iw - tGap) / 2;
+                DrawTraySensorTile(g, "tray_ram", new Rectangle(ix, iy, w2, 27), "RAM %", DotRam, _settings.TrayShowRam, () =>
+                {
+                    _settings.TrayShowRam = !_settings.TrayShowRam;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                int f2X = ix + w2 + tGap;
+                DrawTraySensorTile(g, "tray_fps", new Rectangle(f2X, iy, ix + iw - f2X, 27), "FPS", DotFps, _settings.TrayShowFps, () =>
+                {
+                    _settings.TrayShowFps = !_settings.TrayShowFps;
+                    _settings.EnsureAtLeastOneTrayIcon(); _settings.Save();
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                });
+                iy += 35;
+            }
             DrawToggleRow(g, "set_tb_embed", ix, iw, UiText.Get("Tepsi verilerini görev çubuğunda göster"), _settings.TaskbarWidgetEnabled, iy, () =>
             {
                 _settings.TaskbarWidgetEnabled = !_settings.TaskbarWidgetEnabled;
@@ -1595,8 +1638,8 @@ namespace TempPulse
                 bool hTb = _hoveredButtonId == "reset_tb_pos";
                 PanelDashboardRenderer.FillRoundRect(g, resetTb, 7f, hTb ? BgHover : BgSub, hTb ? Accent : BorderCol, 1f);
                 using (SolidBrush tb = new SolidBrush(hTb ? TextPrimary : TextMuted))
-                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString(UiText.Get("GÖREV ÇUBUĞU KONUMUNU SIFIRLA (SÜRÜKLEYEREK TAŞINABİLİR)"), _fMicro, tb, resetTb, sf);
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(UiText.Get("Görev çubuğu konumunu sıfırla (sürüklenebilir)"), _fMicro, tb, resetTb, sf);
                 _buttons.Add(new HitButton
                 {
                     Id = "reset_tb_pos",
@@ -1742,13 +1785,21 @@ namespace TempPulse
             int y = startY + 14;
             int gap = 14;
 
-            // CARD 1: VITALS BRAND HERO + QUICK ACTIONS (auto-wraps action pills onto 2 rows at narrow widths)
-            int neededBtnW = 126 + 10 + 114;
-            if (!snap.PawnIoInstalled) neededBtnW += 176 + 10;
-            if (!snap.IsAdmin) neededBtnW += 152 + 10;
-            bool wrapActions = neededBtnW > (fullW - 40);
+            // CARD 1: VITALS BRAND HERO + QUICK ACTIONS (collision-free flow-wrap at any width)
+            int availBtnW = Math.Max(160, fullW - 40);
+            int simX = 0, actionRows = 1;
+            int[] leftWidths = { 126, !snap.PawnIoInstalled ? 176 : 0, !snap.IsAdmin ? 152 : 0 };
+            for (int i = 0; i < leftWidths.Length; i++)
+            {
+                if (leftWidths[i] == 0) continue;
+                if (simX > 0 && simX + leftWidths[i] > availBtnW) { actionRows++; simX = 0; }
+                simX += leftWidths[i] + 10;
+            }
+            int exitW = 122;
+            bool exitOwnRow = simX + exitW > availBtnW;
+            if (exitOwnRow) actionRows++;
 
-            int c1H = wrapActions ? 186 : 152;
+            int c1H = 112 + actionRows * 36;
             Rectangle c1 = new Rectangle(x, y, fullW, c1H);
             PanelDashboardRenderer.FillRoundRect(g, c1, 12f, BgCard, BorderCol, 1f);
 
@@ -1772,10 +1823,9 @@ namespace TempPulse
                     g.DrawString(UiText.Get("Veri kaynakları · NVML / ADL2 / IGCL / ETW / PawnIO"), _fMicro, mb, new Rectangle(c1.X + 82, c1.Y + 68, descMaxW, 18), sfEll);
             }
 
-            // Action button row(s) inside card
-            int row1Y = wrapActions ? (c1.Bottom - 78) : (c1.Bottom - 44);
+            // Action button row(s) inside card — guaranteed non-overlapping hitboxes
             int curBx = c1.X + 20;
-            int curBy = row1Y;
+            int curBy = c1.Y + 104;
             int maxRight = c1.Right - 20;
 
             DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), UiText.Get("Min/Maks sıfırla"), TextPrimary, BorderCol, () => _engine.ResetMinMax());
@@ -1794,18 +1844,21 @@ namespace TempPulse
                 curBx += 162;
             }
 
-            int exitY = wrapActions ? (c1.Bottom - 42) : row1Y;
-            DrawActionPill(g, "about_exit", new Rectangle(c1.Right - 134, exitY, 114, 28), UiText.Get("Uygulamadan çık"), DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
+            int exitY = exitOwnRow ? (curBy + 36) : curBy;
+            int exitX = Math.Max(c1.X + 20, maxRight - exitW);
+            DrawActionPill(g, "about_exit", new Rectangle(exitX, exitY, exitW, 28), UiText.Get("Uygulamadan çık"), DangerRed, DangerRed, () => { if (_onExitRequested != null) _onExitRequested(); });
 
             y += c1H + gap;
 
-            // CARD 2: SİSTEM & SÜRÜCÜ TANILAMA
+            // CARD 2: SİSTEM & SÜRÜCÜ TANILAMA (2-line SSD rows on narrow widths)
             int driveRows = 0;
             for (int i = 0; i < snap.Drives.Count; i++)
                 if (snap.Drives[i].Available || snap.Drives[i].HasDiskCapacity) driveRows++;
 
             string modules = snap.RamDetails;
-            int c2H = 56 + (6 + driveRows + (modules == null ? 0 : 1)) * 34 + 14;
+            bool stackDriveRows = (fullW - 36) < 540;
+            int driveStride = stackDriveRows ? 54 : 34;
+            int c2H = 56 + (6 + (modules == null ? 0 : 1)) * 34 + driveRows * driveStride + 14;
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
@@ -1841,7 +1894,7 @@ namespace TempPulse
                               (d.HasDiskCapacity && d.Available ? "  ·  " : "") +
                               (d.Available ? string.Format(UiText.Get("{0:0}°C (Min {1:0}° / Maks {2:0}°)"), d.CurrentC, d.MinC, d.MaxC) : "");
                 Color dCol = d.Available ? T.GetTempColor(d.CurrentC, _settings.WarnThresholdC) : TextPrimary;
-                iy = DrawDiagRow(g, ix, iw, iy, dKey, dVal, dCol);
+                iy = stackDriveRows ? DrawDiagRowStacked(g, ix, iw, iy, dKey, dVal, dCol) : DrawDiagRow(g, ix, iw, iy, dKey, dVal, dCol);
             }
 
             y += c2H + 18;
@@ -1859,6 +1912,19 @@ namespace TempPulse
             }
             using (var dialog = new HardwareReportDialog(report, T))
                 dialog.ShowDialog(this);
+        }
+
+        private int DrawDiagRowStacked(Graphics g, int x, int w, int y, string key, string val, Color valCol)
+        {
+            Rectangle r = new Rectangle(x, y, w, 48);
+            PanelDashboardRenderer.FillRoundRect(g, r, 7f, BgSub, Hairline, 1f);
+            using (SolidBrush kb = new SolidBrush(TextMuted))
+            using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(key, _fUi, kb, new Rectangle(r.X + 12, r.Y + 4, r.Width - 24, 19), sf);
+            using (SolidBrush vb = new SolidBrush(valCol))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(val, _fSub, vb, new Rectangle(r.X + 12, r.Y + 24, r.Width - 24, 19), sf);
+            return y + 54;
         }
 
         private int DrawDiagRow(Graphics g, int x, int w, int y, string key, string val, Color valCol, int split = 210)
