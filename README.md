@@ -1,7 +1,7 @@
 # Vitals PC
 
 **Ultra-lightweight (~660 KB) Windows 10/11 hardware monitor and real-time gaming HUD overlay.**  
-No Electron, no bloated background services, no telemetry, no silent uploads — just a single native x64 executable with ~15–20 MB RAM footprint and 1–3 ms sensor polling.  
+No Electron, no bloated background services, no telemetry, no silent uploads — just a single native x64 executable (~15–25 MB Private Working Set in Task Manager; ~45–55 MB total Working Set including shared Windows/.NET libraries) with 1–3 ms sensor polling.  
 *(Measured on Windows 10/11 x64 idle dashboard at the default 250 ms polling interval.)*
 
 > **[Download Latest Beta Release](https://github.com/ibrahim4505/Vitals/releases/latest)**  
