@@ -2636,8 +2636,9 @@ namespace TempPulse
                             triedV2Ok = true;
                             vramOk = Snapshot.SetNvmlVramV2(memV2.total, memV2.used, memV2.free, memV2.reserved);
                         }
-                        else if (mv2 == 2 || mv2 == 3)
+                        else if (mv2 == 2 || mv2 == 3 || mv2 == 25)
                         {
+                            // 2=INVALID_ARGUMENT, 3=NOT_SUPPORTED, 25=ARGUMENT_VERSION_MISMATCH
                             _nvmlMemV2Unsupported = true;
                         }
                     }
