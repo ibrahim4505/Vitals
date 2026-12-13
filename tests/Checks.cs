@@ -651,6 +651,7 @@ class Checks
             tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
             Check(count == 1 && low == -1 && Math.Abs(ms - 10) < 0.01, "resume");
         }
+        HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }
 }
