@@ -854,11 +854,23 @@ namespace TempPulse
         internal string CreateHardwareReport()
         {
             string windows = HardwareReport.WindowsVersion();
+            // Never hold the sensor lock during an SCM call. Recheck the current readings
+            // when formatting, as a retry may have succeeded while the report was opening.
+            bool queryService;
+            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 100)) return null;
+            try
+            {
+                if (_disposed) return null;
+                queryService = HardwareReport.NeedsPawnStatus(Snapshot, _ramTempReader.Status, _pchTempReader.Status);
+            }
+            finally { System.Threading.Monitor.Exit(_pollDisposeLock); }
+            PawnService service = queryService ? PawnService.Read() : new PawnService();
             if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 100)) return null;
             try
             {
                 if (_disposed) return null;
                 ReportState info = _report;
+                info.Service = service;
                 info.Modules = _installedDimms;
                 info.Slots = _ramTempReader.DetectedSensorCount;
                 info.Smbus = _ramTempReader.Status;

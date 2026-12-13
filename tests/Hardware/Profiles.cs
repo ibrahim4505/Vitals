@@ -11,6 +11,10 @@ internal static partial class HardwareReplay
     private static Profile[] Reports()
     {
         return new[] {
+            new Profile { Model = "ASUS TUF Gaming A15 FA507NU", CpuName = "AMD Ryzen 7 7735HS with Radeon Graphics",
+                Cpu = 48, Gpu = 38, CpuFan = 0, GpuFan = 0, FanSource = "ASUS ACPI", AsusAvailable = true,
+                RamType = "DDR5", Modules = 1, RamGb = 7.2f, Speed = 4800, Dimms = new[] { 38 },
+                UsedTenths = 11, Bus = "ok", Pch = "non-intel", Disks = new[] { 39 }, Measured = 9 },
             // Combined ASUS admin report and PR17 fan measurements.
             new Profile { Model = "ASUS TUF Gaming F15 FX506HM", Cpu = 34, Gpu = -1,
                 CpuFan = 3200, GpuFan = 3100, FanSource = "ASUS ACPI", RamType = "DDR4", Dimms = new int[0],
@@ -86,6 +90,42 @@ internal static partial class HardwareReplay
             Row(report, "VRAM").StartsWith("OK"), "healthy adapter retains counters");
     }
 
+    private static void PawnDiagnostics(Action<bool, string> expect, bool en)
+    {
+        var s = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 7 7735HS"),
+            PawnIoInstalled = true, IsAdmin = true };
+        var info = new ReportState { Smbus = "open-error-2", Pch = "non-intel" };
+        string label = en ? "PawnIO service" : "PawnIO servisi";
+        expect(HardwareReport.NeedsPawnStatus(s, info.Smbus, info.Pch), "missing device");
+        expect(!HardwareReport.NeedsPawnStatus(s, "open-error-5", "non-intel"), "skip SCM on denied");
+        expect(!HardwareReport.NeedsPawnStatus(s, "ok", "ok"), "skip SCM on healthy");
+        foreach (string state in new[] { "STOPPED", "RUNNING", "NOT_FOUND", "PENDING", "ACCESS_DENIED", "UNKNOWN" })
+        {
+            info.Service = new PawnService { State = state, Start = state == "STOPPED" ? "DEMAND_START" : null };
+            string report = HardwareReport.Format(s, info, "--");
+            expect(Row(report, label) == state + (state == "STOPPED" ? " / DEMAND_START" : ""), state);
+            expect(report.Contains("smbus=open-error-2") && report.Contains("PawnIO — ") &&
+                !report.Contains("RAM — ") && !report.Contains("PCH — "), "single hint " + state);
+            if (state == "RUNNING")
+                expect(report.Contains("pawnio.eu") && report.Contains(en ? "Service running" : "Servis çalışıyor"), "running with no device");
+        }
+        info.Service = new PawnService { State = "STOPPED", Start = "DISABLED" };
+        info.Pch = "open-error-2";
+        expect(HardwareReport.NeedsPawnStatus(s, "ok", info.Pch), "PCH alone");
+        string both = HardwareReport.Format(s, info, "--");
+        expect(both.Contains(en ? "disabled" : "devre dışı") && !both.Contains("PCH — "), "disabled");
+        info.Pch = "non-intel";
+        info.Smbus = "no-readable-dimm";
+        s.PchTempAvailable = true;
+        info.ChipSource = "HWiNFO";
+        string recovered = HardwareReport.Format(s, info, "--");
+        expect(Row(recovered, label) == null && recovered.Contains("OK (HWiNFO, pch=non-intel)"), "valid PCH wins");
+        s.IsBoardTemperature = true;
+        string board = HardwareReport.Format(s, info, "--");
+        expect(board.Contains("N/A (AMD") && Row(board, en ? "Motherboard" : "Anakart") == "OK (HWiNFO)" &&
+            !board.Contains(en ? "PCH temperature is unavailable" : "PCH sıcaklığı okunamadı"), "board independent");
+    }
+
     private static void Synthetic(Action<bool, string> check)
     {
         bool en = UiText.English;
@@ -93,6 +133,7 @@ internal static partial class HardwareReplay
         Action<bool, string> expect = (ok, msg) => check(ok, "synthetic / " + lang + " / " + msg);
 
         Katana(expect, en);
+        PawnDiagnostics(expect, en);
 
         // Game Garaj-inspired 11-channel layout. All numerical readings here are synthetic.
         Replay(new Profile { Model = "Synthetic dual DDR5", Cpu = 55, Gpu = 48,

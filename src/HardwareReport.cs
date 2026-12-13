@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -15,8 +16,96 @@ namespace TempPulse
         public string Model, RamSource, ChipSource, CpuSource, Smbus, Pch;
         public int Modules, Slots, PowerState;
         public bool Asus;
+        public PawnService Service;
         public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus;
         public ReportGpu Sources;
+    }
+
+    // SCM access is read-only and only requested for a report after ERROR_FILE_NOT_FOUND.
+    internal struct PawnService
+    {
+        public string State, Start;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Status
+        {
+            public uint Type, Current, Accepted, ExitCode, SpecificExitCode, CheckPoint, WaitHint;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr OpenSCManager(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr OpenService(IntPtr manager, string name, uint access);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceStatus(IntPtr service, out Status status);
+        [DllImport("advapi32.dll")]
+        private static extern bool CloseServiceHandle(IntPtr handle);
+
+        private static string Failure(int code)
+        {
+            return code == 1060 ? "NOT_FOUND" : code == 5 ? "ACCESS_DENIED" : "UNKNOWN";
+        }
+
+        internal static PawnService Read()
+        {
+            var result = new PawnService { State = "UNKNOWN" };
+            IntPtr manager = IntPtr.Zero, service = IntPtr.Zero;
+            try
+            {
+                manager = OpenSCManager(null, null, 1); // SC_MANAGER_CONNECT
+                if (manager != IntPtr.Zero)
+                    service = OpenService(manager, "PawnIO", 4); // SERVICE_QUERY_STATUS
+                Status status;
+                if (service == IntPtr.Zero || !QueryServiceStatus(service, out status))
+                    result.State = Failure(Marshal.GetLastWin32Error());
+                else
+                    switch (status.Current)
+                    {
+                        case 1: result.State = "STOPPED"; break;
+                        case 4: result.State = "RUNNING"; break;
+                        case 7: result.State = "PAUSED"; break;
+                        default: result.State = "PENDING"; break;
+                    }
+                if (service != IntPtr.Zero)
+                {
+                    object mode = Microsoft.Win32.Registry.GetValue(
+                        @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\PawnIO", "Start", null);
+                    if (mode is int)
+                        switch ((int)mode)
+                        {
+                            case 2: result.Start = "AUTO_START"; break;
+                            case 3: result.Start = "DEMAND_START"; break;
+                            case 4: result.Start = "DISABLED"; break;
+                        }
+                }
+            }
+            catch (Exception) { /* Keep any status obtained before a denied registry read. */ }
+            finally
+            {
+                if (service != IntPtr.Zero) CloseServiceHandle(service);
+                if (manager != IntPtr.Zero) CloseServiceHandle(manager);
+            }
+            return result;
+        }
+
+        internal string Hint(bool en)
+        {
+            if (State == "RUNNING")
+                return en ? "Service running. Vitals could not open the device. Restart Vitals. If this persists, repair PawnIO at pawnio.eu."
+                    : "Servis çalışıyor. Vitals aygıtı açamadı. Vitals’ı yeniden başlat. Sorun sürerse pawnio.eu üzerinden PawnIO’yu onar.";
+            if (State == "STOPPED")
+                return Start == "DISABLED" ? (en ? "The service is disabled." : "Servis devre dışı.")
+                    : (en ? "The service is stopped. Check the PawnIO installation at pawnio.eu."
+                          : "Servis durmuş. PawnIO kurulumunu pawnio.eu üzerinden kontrol et.");
+            if (State == "NOT_FOUND")
+                return en ? "Service not found. To install or repair PawnIO, visit pawnio.eu."
+                          : "Servis bulunamadı. PawnIO kurulumu veya onarımı için pawnio.eu adresine bak.";
+            if (State == "PENDING")
+                return en ? "Service state is changing. Reopen the report shortly."
+                          : "Servis durumu değişiyor. Biraz sonra raporu yeniden aç.";
+            return en ? "The device could not be opened. Check the PawnIO service."
+                      : "Aygıt açılamadı. PawnIO servisini kontrol et.";
+        }
     }
 
     internal static partial class HardwareReport
@@ -87,6 +176,12 @@ namespace TempPulse
         }
 
         // Only the explicit fields below are exported. Never serialize the full snapshot or logs.
+        internal static bool NeedsPawnStatus(SystemSnapshot s, string bus, string pch)
+        {
+            return (!s.RamTempAvailable && bus == "open-error-2") ||
+                ((!s.PchTempAvailable || s.IsBoardTemperature) && pch == "open-error-2");
+        }
+
         internal static string Format(SystemSnapshot s, ReportState info, string windows)
         {
             bool en = UiText.English;
@@ -131,7 +226,12 @@ namespace TempPulse
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
                 (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + (info.Smbus ?? "--") + ", slots=" + info.Slots));
             if (s.RamTempAvailable) row(en ? "RAM readings" : "RAM ölçümleri", s.RamDetails ?? s.RamDegrees ?? "--");
-            sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
+            string cpu = s.Cpu == null ? "" : s.Cpu.Name ?? "";
+            bool amd = cpu.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                cpu.IndexOf("Ryzen", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool skipPch = amd && info.Pch == "non-intel" && (!s.PchTempAvailable || s.IsBoardTemperature);
+            if (skipPch) row(en ? "PCH temperature" : "PCH sıcaklığı", en ? "N/A (AMD platform)" : "N/A (AMD platformu)");
+            else sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
                 (s.PchTempAvailable && !s.IsBoardTemperature ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
             if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
             sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
@@ -149,6 +249,10 @@ namespace TempPulse
             b.Append(en ? "\r\n[Access and drivers]\r\n" : "\r\n[Erişim ve sürücüler]\r\n");
             row(en ? "Administrator" : "Yönetici", s.IsAdmin ? "YES" : "NO");
             row("PawnIO / RAPL", s.PawnIoActive ? "ACTIVE" : s.PawnIoInstalled ? "INSTALLED / INACTIVE" : "NOT DETECTED");
+            if (!NeedsPawnStatus(s, info.Smbus, info.Pch)) info.Service = new PawnService();
+            if (info.Service.State != null)
+                row(en ? "PawnIO service" : "PawnIO servisi", info.Service.State +
+                    (info.Service.Start == null ? "" : " / " + info.Service.Start));
             row("ASUS ACPI", info.Asus ? "AVAILABLE" : "UNAVAILABLE");
             row("ETW FPS", s.FpsTrackingActive ? "ACTIVE" : s.FpsRequiresAdmin ? "ADMIN REQUIRED" : "INACTIVE");
             b.Append(en ? "\r\n[System diagnostics]\r\n" : "\r\n[Sistem tanılaması]\r\n");
@@ -156,7 +260,7 @@ namespace TempPulse
                 ? "Measured {0}  |  Unavailable {1}  |  Estimated {2}  |  Sleeping {3}\r\n"
                 : "Okunan {0}  |  Okunamayan {1}  |  Tahmini {2}  |  Uykuda {3}\r\n",
                 ok, missing, estimated, sleeping);
-            AppendDiagnostics(b, s, info, asleep, en);
+            AppendDiagnostics(b, s, info, asleep, en, skipPch);
             return b.ToString();
         }
 
@@ -218,12 +322,14 @@ namespace TempPulse
             }
         }
 
-        private static void AppendDiagnostics(StringBuilder b, SystemSnapshot s, ReportState info, bool asleep, bool en)
+        private static void AppendDiagnostics(StringBuilder b, SystemSnapshot s, ReportState info, bool asleep, bool en, bool skipPch)
         {
             Action<string, string> note = (label, message) =>
                 b.Append("\r\n").Append(label).Append(" — ").Append(message).Append("\r\n");
             bool ramMissing = !s.RamTempAvailable;
-            bool chipMissing = !s.PchTempAvailable || s.IsBoardTemperature;
+            bool chipMissing = !skipPch && (!s.PchTempAvailable || s.IsBoardTemperature);
+            bool serviceNote = info.Service.State != null;
+            if (serviceNote) note("PawnIO", info.Service.Hint(en));
             bool ramDenied = ramMissing && Denied(info.Smbus);
             bool chipDenied = chipMissing && Denied(info.Pch);
             if (ramDenied || chipDenied)
@@ -232,16 +338,16 @@ namespace TempPulse
                         : "Yönetici yetkisine rağmen erişim reddedildi. PawnIO durumunu kontrol et.")
                     : (en ? "Access denied. Try running Vitals as administrator."
                         : "Erişim reddedildi. Vitals’ı yönetici olarak çalıştırmayı dene."));
-            if (ramMissing && !ramDenied) note("RAM", ThermalHint(info.Smbus, en));
+            if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2")) note("RAM", ThermalHint(info.Smbus, en));
             if (!ramMissing && s.MultipleRamTemps && s.RamDetails != null && s.RamDetails.Contains("--"))
                 note("RAM", en ? "Only some module temperatures are available. Reopen the report after the next scan."
                     : "Bazı RAM modüllerinin sıcaklığı okunamadı. Sonraki taramadan sonra raporu yeniden aç.");
-            if (chipMissing && !chipDenied)
+            if (chipMissing && !chipDenied && !(serviceNote && info.Pch == "open-error-2"))
                 note("PCH", info.Pch == "module-error-433" ?
                     (en ? "Windows could not find the device requested by the PCH module. Sensor support or firmware access may be limited."
                         : "Windows, PCH modülünün istediği aygıtı bulamadı. Sensör desteği veya donanım yazılımı erişimi sınırlı olabilir.")
                     : ThermalHint(info.Pch, en));
-            if (s.PchTempAvailable && s.IsBoardTemperature)
+            if (!skipPch && s.PchTempAvailable && s.IsBoardTemperature)
                 note(en ? "Motherboard" : "Anakart", en ? "The displayed value is the motherboard temperature. PCH temperature is unavailable."
                     : "Gösterilen değer anakart sıcaklığıdır. PCH sıcaklığı okunamadı.");
 
@@ -251,7 +357,7 @@ namespace TempPulse
             else if (!s.CpuPowerAvailable)
                 note(en ? "CPU power" : "CPU gücü", en ? "No power reading yet. Check the RAPL status above."
                     : "Henüz güç verisi yok. Yukarıdaki RAPL durumunu kontrol et.");
-            if (!s.PawnIoInstalled && !s.PawnIoActive &&
+            if (!serviceNote && !s.PawnIoInstalled && !s.PawnIoActive &&
                 (s.CpuPowerEstimated || ramMissing || chipMissing) && !ramDenied && !chipDenied)
                 note("PawnIO", en ? "The driver was not detected. Some direct readings may be unavailable."
                     : "Sürücü algılanmadı. Bazı sensörlere doğrudan erişilemeyebilir.");

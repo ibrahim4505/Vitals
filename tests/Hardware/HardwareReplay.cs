@@ -9,7 +9,7 @@ internal static partial class HardwareReplay
 {
     private sealed class Profile
     {
-        public string Model, RamType, Pch, Bus, FanSource;
+        public string Model, CpuName, RamType, Pch, Bus, FanSource;
         public bool AsusAvailable;
         public int Modules = 2, Speed;
         public float RamGb;
@@ -63,7 +63,7 @@ internal static partial class HardwareReplay
     {
         bool en = UiText.English;
         var s = new SystemSnapshot {
-            Cpu = new SensorMetric("cpu", "CPU", "CPU"),
+            Cpu = new SensorMetric("cpu", "CPU", p.CpuName ?? "CPU"),
             Gpu = new SensorMetric("gpu", "GPU", "GPU"),
             IsAdmin = true, CpuPowerAvailable = true, CpuPowerFromPawnIo = true,
             PawnIoInstalled = true, PawnIoActive = true, RamType = p.RamType,
@@ -146,7 +146,7 @@ internal static partial class HardwareReplay
         }
         if (p.FanSource == "ASUS ACPI")
         {
-            check(Row(report, "CPU fan") == "OK (3200 RPM)" && Row(report, "GPU fan") == "OK (3100 RPM)", "dual fans");
+            check(Row(report, "CPU fan") == "OK (" + p.CpuFan + " RPM)" && Row(report, "GPU fan") == "OK (" + p.GpuFan + " RPM)", "dual fans");
             check(Row(report, en ? "Fan source" : "Fan kaynağı") == "CPU=ASUS ACPI  GPU=ASUS ACPI", "ACPI");
             check(!report.Contains("MSI EC") && !report.Contains("Lenovo WMI"), "no unrelated readers");
         }
@@ -158,6 +158,10 @@ internal static partial class HardwareReplay
         if (p.Pch == "module-error-433")
             check(report.Contains("pch=module-error-433") && report.Contains(en ?
                 "device requested by the PCH module" : "istediği aygıtı bulamadı"), "433 reason");
+        else if (p.Pch == "non-intel")
+            check(Row(report, en ? "PCH temperature" : "PCH sıcaklığı") ==
+                (en ? "N/A (AMD platform)" : "N/A (AMD platformu)") && !report.Contains("PCH — ") &&
+                !report.Contains("UNAVAILABLE"), "AMD PCH excluded");
         else check(report.Contains("pch=" + p.Pch), "chipset status");
         if (p.CpuFan == 1)
             check(UniversalFanReader.LenovoRpm(p.CpuFan) == -1 && !report.Contains("(1 RPM)"), "false RPM");
