@@ -907,6 +907,16 @@ class Checks
             }
         }
         finally { System.Threading.Thread.CurrentThread.CurrentCulture = savedCulture; }
+        // NVML v2 VRAM semantics: reserved separated from used, 0% and 100% bounds, no double-subtraction, overflow rejected
+        const ulong MiB = 1024UL * 1024UL;
+        var v2Snap = new SystemSnapshot();
+        Check(v2Snap.SetNvmlVramV2(6144 * MiB, 0, 5994 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
+            v2Snap.VramUsedGb == 0f && v2Snap.VramPercent == 0f, "NVML v2 0% idle with 150 MiB reserved");
+        Check(v2Snap.SetNvmlVramV2(6144 * MiB, 6144 * MiB, 0, 0) && v2Snap.VramAvailable &&
+            Math.Abs(v2Snap.VramPercent - 100f) < 0.01f, "NVML v2 100% full boundary");
+        Check(v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 1898 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
+            Math.Abs(v2Snap.VramUsedGb - 4.0f) < 0.01f, "NVML v2 does not double-subtract reserved");
+        Check(!v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 2000 * MiB, 150 * MiB) && !v2Snap.VramAvailable, "NVML v2 rejects used+free+reserved > total");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

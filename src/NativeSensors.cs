@@ -418,6 +418,18 @@ namespace TempPulse
             return true;
         }
 
+        // NVML v2 separates firmware/driver reserved memory from app-used memory: total == used + free + reserved.
+        internal bool SetNvmlVramV2(ulong total, ulong used, ulong free, ulong reserved)
+        {
+            if (total == 0 || total == ulong.MaxValue || used > total || reserved > total - used || free > total - used - reserved)
+            {
+                VramAvailable = false;
+                VramUsedGb = VramTotalGb = VramPercent = 0;
+                return false;
+            }
+            return SetNvmlVram(total, used, free);
+        }
+
         internal void SetCounterVram(float used, float dedicatedCapacity, bool shared)
         {
             VramAvailable = used >= 0 && !float.IsInfinity(used);
@@ -555,6 +567,7 @@ namespace TempPulse
         // NVIDIA NVML, AMD ADL2 & Intel IGCL
         private bool _nvmlInitialized;
         private bool _nvmlWasActive;
+        private bool _nvmlMemV2Unsupported;
         private IntPtr _nvmlDevice = IntPtr.Zero;
         private AmdAdlReader _amdAdl;
         private IntelIgclReader _intelIgcl;
@@ -837,6 +850,7 @@ namespace TempPulse
         {
             _nvmlFanUnsupported = false;
             _nvmlFanFailStreak = 0;
+            _nvmlMemV2Unsupported = false;
             _nvmlGpuSleeping = false;
             _wakeTrace = new WakeTrace();
             _gpuPowerHistCount = 0;
@@ -2609,10 +2623,37 @@ namespace TempPulse
                     }
                 }
 
-                NvmlMemory mem;
-                if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) != 0)
-                    mem = new NvmlMemory();
-                if (Snapshot.SetNvmlVram(mem.total, mem.used, mem.free))
+                bool vramOk = false;
+                bool triedV2Ok = false;
+                if (!_nvmlMemV2Unsupported)
+                {
+                    try
+                    {
+                        var memV2 = new NvmlMemoryV2 { version = NvmlMemoryV2Version };
+                        int mv2 = nvmlDeviceGetMemoryInfo_v2(_nvmlDevice, ref memV2);
+                        if (mv2 == 0)
+                        {
+                            triedV2Ok = true;
+                            vramOk = Snapshot.SetNvmlVramV2(memV2.total, memV2.used, memV2.free, memV2.reserved);
+                        }
+                        else if (mv2 == 2 || mv2 == 3)
+                        {
+                            _nvmlMemV2Unsupported = true;
+                        }
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        _nvmlMemV2Unsupported = true;
+                    }
+                }
+                if (!triedV2Ok)
+                {
+                    NvmlMemory mem;
+                    if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) != 0)
+                        mem = new NvmlMemory();
+                    vramOk = Snapshot.SetNvmlVram(mem.total, mem.used, mem.free);
+                }
+                if (vramOk)
                     sub += (sub.Length > 0 ? "  •  " : "") +
                            "VRAM: " + SystemSnapshot.MemoryText(Snapshot.VramUsedGb, Snapshot.VramTotalGb);
 
@@ -2644,6 +2685,18 @@ namespace TempPulse
             public ulong used;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NvmlMemoryV2
+        {
+            public uint version;
+            public ulong total;
+            public ulong reserved;
+            public ulong free;
+            public ulong used;
+        }
+
+        private static readonly uint NvmlMemoryV2Version = (uint)Marshal.SizeOf(typeof(NvmlMemoryV2)) | (2u << 24);
+
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlInit_v2();
 
@@ -2673,6 +2726,9 @@ namespace TempPulse
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetMemoryInfo_v2(IntPtr device, ref NvmlMemoryV2 memory);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetFanSpeed(IntPtr device, out uint speedPercent);
