@@ -123,6 +123,65 @@ namespace TempPulse
         }
     }
 
+    // Remaining rated endurance and controller warnings are independent of capacity and temperature.
+    internal struct DiskHealth
+    {
+        public readonly bool Available, Nvme;
+        public readonly int Used, Warning;
+        public int Remaining { get { return Math.Max(0, 100 - Used); } }
+
+        internal DiskHealth(int used, int warning, bool nvme)
+        {
+            Available = true;
+            Used = used;
+            Warning = warning;
+            Nvme = nvme;
+        }
+
+        internal string LifeText(bool en)
+        {
+            return (en ? "Est. life left " : "Tahmini ömür ") +
+                (!Available ? "--" : en ? Remaining + "%" : "%" + Remaining);
+        }
+
+        internal string WarningText(bool en)
+        {
+            if (!Nvme) return "";
+            if (Warning != 0) return en ? "SMART warning" : "SMART uyarısı";
+            return en ? "No warning" : "Uyarı yok";
+        }
+
+        internal static bool IsMx500(string model)
+        {
+            // smartmontools drivedb.h, Crucial/Micron Client SSDs. Never apply 202 generically.
+            if (string.IsNullOrEmpty(model)) return false;
+            if (model.EndsWith(" ATA Device", StringComparison.OrdinalIgnoreCase))
+                model = model.Substring(0, model.Length - 11);
+            if (!model.StartsWith("CT", StringComparison.OrdinalIgnoreCase) ||
+                !(model.EndsWith("MX500SSD1", StringComparison.OrdinalIgnoreCase) ||
+                  model.EndsWith("MX500SSD4", StringComparison.OrdinalIgnoreCase))) return false;
+            string size = model.Substring(2, model.Length - 11);
+            return size == "250" || size == "500" || size == "1000" || size == "2000" || size == "4000";
+        }
+
+        internal static DiskHealth Ata(byte[] data, int start, uint returned)
+        {
+            if (data == null || start < 0 || returned > data.Length || (long)start + 512 > returned)
+                return new DiskHealth();
+            int sum = 0;
+            for (int i = 0; i < 512; i++) sum += data[start + i];
+            if ((sum & 255) != 0) return new DiskHealth();
+            for (int i = start + 2; i < start + 362; i += 12)
+            {
+                if (data[i] != 202) continue;
+                int used = data[i + 5];
+                for (int j = 6; j <= 10; j++) if (data[i + j] != 0) return new DiskHealth();
+                if (data[i + 3] == Math.Max(0, 100 - used)) return new DiskHealth(used, 0, false);
+            }
+            return new DiskHealth();
+        }
+    }
+
     public sealed class SensorMetric
     {
         private readonly object _sync = new object();
@@ -138,6 +197,12 @@ namespace TempPulse
         private float _diskTotalGb;
         private float _diskUsedPercent;
         private bool _hasDiskCapacity;
+        private DiskHealth _health;
+        internal DiskHealth Health
+        {
+            get { lock (_sync) return _health; }
+            set { lock (_sync) _health = value; }
+        }
 
         public string Id { get; set; }
         public string Category { get; set; }   // "CPU", "GPU", "SSD"
@@ -523,6 +588,8 @@ namespace TempPulse
             public int Index;
             public string Name;
             public SensorMetric Metric;
+            public bool Mx500;
+            public long NextHealth;
             public List<string> LogicalRoots = new List<string>();
         }
 
@@ -774,6 +841,7 @@ namespace TempPulse
             _thermalCounterTried = false;
             InitThermalCounter();
             _lastDrivePollTicks = 0;
+            foreach (var drive in _driveList) drive.NextHealth = 0;
             _lastAcpiTempTicks = 0;
             _acpiTempFailUntilTicks = 0;
             _lastGpuCounterRefreshTicks = 0;
@@ -3582,7 +3650,7 @@ namespace TempPulse
                             int idx = Convert.ToInt32(obj["Index"]);
                             string model = (obj["Model"] ?? ("Disk " + idx)).ToString().Trim();
                             var metric = new SensorMetric("ssd_" + idx, "SSD", model);
-                            var entry = new DriveInfoInternal { Index = idx, Name = model, Metric = metric };
+                            var entry = new DriveInfoInternal { Index = idx, Name = model, Metric = metric, Mx500 = DiskHealth.IsMx500(model) };
 
                             List<string> roots;
                             if (diskToRoots.TryGetValue(idx, out roots) && roots.Count > 0)
@@ -3627,7 +3695,7 @@ namespace TempPulse
             {
                 var d = _driveList[i];
                 float tempC;
-                if (ReadDriveTempIoctl(d.Index, out tempC) || TryReadHwInfoDriveTemp(d.Name, out tempC))
+                if (ReadDriveTempIoctl(d, out tempC) || TryReadHwInfoDriveTemp(d.Name, out tempC))
                 {
                     d.Metric.UpdateTemp(tempC, "NVMe / SMART sensörü");
                 }
@@ -3673,8 +3741,11 @@ namespace TempPulse
             }
         }
 
-        private static bool ReadDriveTempIoctl(int physicalDriveIndex, out float tempC)
+        private static bool ReadDriveTempIoctl(DriveInfoInternal drive, out float tempC)
         {
+            int physicalDriveIndex = drive.Index;
+            long now = Stopwatch.GetTimestamp();
+            DiskHealth health = new DiskHealth();
             tempC = 0f;
             string path = @"\\.\PhysicalDrive" + physicalDriveIndex;
             IntPtr hDevice = CreateFile(
@@ -3740,6 +3811,22 @@ namespace TempPulse
                                     if (t > 0 && t < 120)
                                     {
                                         tempC = t;
+                                        // This fast temperature path normally skips SMART. Reuse its handle
+                                        // for one health request at most every five minutes, even on failure.
+                                        if (now >= drive.NextHealth)
+                                        {
+                                            float ignored;
+                                            try
+                                            {
+                                                if (drive.Mx500)
+                                                    TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out ignored, true, ref health);
+                                                else
+                                                    TryReadNvmeHealthLogTemp(hDevice, out ignored, ref health, true);
+                                            }
+                                            catch { /* A failed health request must never discard temperature. */ }
+                                            drive.Metric.Health = health;
+                                            drive.NextHealth = now + Stopwatch.Frequency * 300;
+                                        }
                                         return true;
                                     }
                                 }
@@ -3748,11 +3835,12 @@ namespace TempPulse
                     }
                     catch { }
 
-                    // Tier 2: Direct NVMe SMART / Health Info Log Page 0x02 via StorageDeviceProtocolSpecificProperty (49/48)
+                    // Tier 2 and ATA fallbacks already read SMART. Reuse those buffers.
+                    drive.NextHealth = 0;
                     // Works on Crucial E100 / Phison / SMI NVMe SSDs where StorageDeviceTemperatureProperty returns 0
                     try
                     {
-                        if (TryReadNvmeHealthLogTemp(hDevice, out tempC))
+                        if (TryReadNvmeHealthLogTemp(hDevice, out tempC, ref health, false))
                             return true;
                     }
                     catch { }
@@ -3760,7 +3848,7 @@ namespace TempPulse
                     // Tier 3a: Native ATA SMART (SMART_RCV_DRIVE_DATA) for SATA SSDs / HDDs
                     try
                     {
-                        if (TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out tempC))
+                        if (TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out tempC, drive.Mx500, ref health))
                             return true;
                     }
                     catch { }
@@ -3768,7 +3856,7 @@ namespace TempPulse
                     // Tier 3b: Modern Windows 10/11 AHCI IOCTL_ATA_PASS_THROUGH (0x0004D02C) for SATA SSDs
                     try
                     {
-                        if (TryReadAtaPassThroughTemp(hDevice, out tempC))
+                        if (TryReadAtaPassThroughTemp(hDevice, out tempC, drive.Mx500, ref health))
                             return true;
                     }
                     catch { }
@@ -3776,7 +3864,13 @@ namespace TempPulse
                 finally
                 {
                     CloseHandle(hDevice);
+                    if (drive.NextHealth == 0) drive.Metric.Health = health;
                 }
+            }
+            else
+            {
+                drive.NextHealth = 0;
+                drive.Metric.Health = new DiskHealth();
             }
 
             // Tier 4: Windows Storage WMI (MSFT_StorageReliabilityCounter) — handles Intel VMD / RST / RAID
@@ -3790,17 +3884,17 @@ namespace TempPulse
         internal const uint StorageDeviceProtocol = 50;
         internal const uint StorageAdapterProtocol = 49;
 
-        private static bool TryReadNvmeHealthLogTemp(IntPtr hDevice, out float tempC)
+        private static bool TryReadNvmeHealthLogTemp(IntPtr hDevice, out float tempC, ref DiskHealth health, bool singleProbe)
         {
             tempC = 0f;
             // Buffer: STORAGE_PROPERTY_QUERY header (8B) + STORAGE_PROTOCOL_SPECIFIC_DATA (40B) + NVME_HEALTH_INFO_LOG (512B) = 560B
             uint[] protoProps = { StorageDeviceProtocol, StorageAdapterProtocol };
-            uint[] subVals = { 0xFFFFFFFFu /* NVME_NAMESPACE_ALL */, 0u };
+            uint[] subVals = { 0u, 0xFFFFFFFFu }; // Log page offset zero first
             byte[] buf = new byte[560];
 
-            for (int p = 0; p < protoProps.Length; p++)
+            for (int p = 0; p < (singleProbe ? 1 : protoProps.Length); p++)
             {
-                for (int sv = 0; sv < subVals.Length; sv++)
+                for (int sv = 0; sv < (singleProbe ? 1 : subVals.Length); sv++)
                 {
                     Array.Clear(buf, 0, buf.Length);
                     BitConverter.GetBytes(protoProps[p]).CopyTo(buf, 0);   // PropertyId
@@ -3815,7 +3909,10 @@ namespace TempPulse
                     uint returned;
                     if (!DeviceIoControlBytes(hDevice, IOCTL_STORAGE_QUERY_PROPERTY, buf, (uint)buf.Length, buf, (uint)buf.Length, out returned, IntPtr.Zero))
                         continue;
-                    if (DecodeNvmeHealth(buf, returned, out tempC)) return true;
+                    DiskHealth sample;
+                    bool gotTemp = DecodeNvmeHealth(buf, returned, out tempC, out sample);
+                    if (sample.Available && !health.Available) health = sample;
+                    if (gotTemp) return true;
                 }
             }
             return false;
@@ -3823,6 +3920,13 @@ namespace TempPulse
 
         internal static bool DecodeNvmeHealth(byte[] buf, uint returned, out float tempC)
         {
+            DiskHealth ignored;
+            return DecodeNvmeHealth(buf, returned, out tempC, out ignored);
+        }
+
+        internal static bool DecodeNvmeHealth(byte[] buf, uint returned, out float tempC, out DiskHealth health)
+        {
+            health = new DiskHealth();
             tempC = 0;
             if (buf == null || returned < 51 || returned > buf.Length ||
                 BitConverter.ToUInt32(buf, 8) != 3 || BitConverter.ToUInt32(buf, 12) != 2) return false;
@@ -3830,6 +3934,12 @@ namespace TempPulse
             uint length = BitConverter.ToUInt32(buf, 28);
             if (offset < 48 || length < 3 || offset + 3 > returned) return false;
             int available = (int)Math.Min((ulong)length, returned - offset);
+            // NVME_HEALTH_INFO_LOG, bytes 0 and 5. PercentageUsed can exceed 100.
+            // Require a complete log and plausible spare fields to reject zero-filled replies.
+            int pos = (int)offset;
+            if (available == 512 && length == 512 && buf[pos + 3] <= 100 && buf[pos + 4] <= 100 &&
+                (buf[pos + 3] != 0 || buf[pos + 4] != 0 || buf[pos] != 0 || buf[pos + 5] != 0))
+                health = new DiskHealth(buf[pos + 5], buf[pos], true);
             for (int i = 0; i <= 8; i++)
             {
                 int field = i == 0 ? 1 : 200 + (i - 1) * 2;
@@ -3844,7 +3954,7 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadAtaSmartTemp(IntPtr hDevice, int driveIndex, out float tempC)
+        private static bool TryReadAtaSmartTemp(IntPtr hDevice, int driveIndex, out float tempC, bool mx500, ref DiskHealth health)
         {
             tempC = 0f;
             const uint SMART_RCV_DRIVE_DATA = 0x0007C088u;
@@ -3867,6 +3977,7 @@ namespace TempPulse
             if (returned < 380)
                 return false;
 
+            if (mx500 && !health.Available) health = DiskHealth.Ata(outBuf, 16, returned);
             int fallbackTemp = -1;
             // 30 SMART attributes starting at offset 18 (16B header + 2B version), 12 bytes per attribute
             for (int i = 0; i < 30; i++)
@@ -3893,7 +4004,7 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC)
+        private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC, bool mx500, ref DiskHealth health)
         {
             tempC = 0f;
             const uint IOCTL_ATA_PASS_THROUGH = 0x0004D02Cu;
@@ -3924,6 +4035,7 @@ namespace TempPulse
             if (returned < (uint)(headerLen + 362))
                 return false;
 
+            if (mx500 && !health.Available) health = DiskHealth.Ata(buf, headerLen, returned);
             int fallbackTemp = -1;
             // 30 SMART attributes start at offset headerLen + 2, 12 bytes per attribute
             for (int i = 0; i < 30; i++)

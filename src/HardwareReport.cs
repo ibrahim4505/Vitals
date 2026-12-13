@@ -244,7 +244,15 @@ namespace TempPulse
             if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);
             if (s.Drives != null)
                 for (int i = 0; i < s.Drives.Count; i++)
+                {
                     sensor((en ? "Disk temperature " : "Disk sıcaklığı ") + (i + 1), Temp(s.Drives[i]));
+                    if (s.Drives[i] == null) continue;
+                    DiskHealth health = s.Drives[i].Health;
+                    if (health.Available)
+                        row((en ? "Disk endurance " : "Disk ömrü ") + (i + 1), health.LifeText(en) +
+                            (health.Nvme ? "  ·  NVMe SMART  " + health.WarningText(en) +
+                                " (0x" + health.Warning.ToString("X2") + ")" : "  ·  SATA SMART 202"));
+                }
 
             b.Append(en ? "\r\n[Access and drivers]\r\n" : "\r\n[Erişim ve sürücüler]\r\n");
             row(en ? "Administrator" : "Yönetici", s.IsAdmin ? "YES" : "NO");
