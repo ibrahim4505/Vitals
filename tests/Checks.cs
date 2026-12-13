@@ -570,8 +570,47 @@ class Checks
             !NativeSensorEngine.FitsAfterburner(4096, 24, uint.MaxValue, 2), "MAHM invalid bounds");
     }
 
+    static void StudioChecks()
+    {
+        bool english = UiText.English;
+        foreach (bool en in new[] { false, true })
+        {
+            UiText.English = en;
+            var s = new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "RTX") };
+            s.Gpu.SetUnavailable("unsupported");
+            Check(PanelDashboardRenderer.StudioGpuText(s) == (en ? "No data" : "Veri yok"), "missing temperature");
+            s.Gpu.SetUnavailable("Uyku modunda");
+            Check(PanelDashboardRenderer.StudioGpuText(s) == (en ? "Sleeping" : "Uykuda"), "D3");
+            s.GpuProblemCode = 43;
+            Check(PanelDashboardRenderer.StudioGpuText(s) == (en ? "Code 43" : "Kod 43"), "Windows status wins");
+            s.GpuProblemCode = 0;
+            s.Gpu.UpdateTemp(42, "");
+            Check(PanelDashboardRenderer.StudioGpuText(s) == "42°C", "wake temperature");
+        }
+        UiText.English = english;
+        using (var rotor = PanelDashboardRenderer.CreateStudioRotor())
+        {
+            PointF[] points = rotor.PathPoints;
+            Check(points.Length == 7 * 7, "seven curved fan blades");
+            for (int i = 0; i < 7; i++)
+            {
+                double angle = i * 2 * Math.PI / 7;
+                bool aligned = true;
+                for (int j = 0; j < 7; j++)
+                {
+                    PointF p = points[j], q = points[i * 7 + j];
+                    double x = p.X * Math.Cos(angle) - p.Y * Math.Sin(angle);
+                    double y = p.X * Math.Sin(angle) + p.Y * Math.Cos(angle);
+                    aligned &= Math.Abs(q.X - x) < .001 && Math.Abs(q.Y - y) < .001;
+                }
+                Check(aligned, "concentric blade " + i);
+            }
+        }
+    }
+
     static void Main()
     {
+        StudioChecks();
         DiskHealthChecks();
         SensorGuardChecks();
         LaptopFanChecks();

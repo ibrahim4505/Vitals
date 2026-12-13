@@ -28,6 +28,20 @@ namespace TempPulse
         private static readonly Dictionary<string, string> Translations =
             new Dictionary<string, string>(StringComparer.Ordinal)
         {
+            { "Performans", "Performance" },
+            { "Oyun performansı", "Game performance" },
+            { "FPS takibi kapalı", "FPS tracking inactive" },
+            { "↺ Sıfırla", "↺ Reset" },
+            { "İşlemci", "Processor" },
+            { "Ekran kartı", "Graphics card" },
+            { "Dahili grafik", "Integrated GPU" },
+            { "Bellek ve depolama", "Memory and storage" },
+            { "Soğutma", "Cooling" },
+            { "CPU fanı", "CPU fan" },
+            { "GPU fanı", "GPU fan" },
+            { "Veri yok", "No data" },
+            { "Uykuda", "Sleeping" },
+            { "Min {0:0}°   Ort {1:0}°   Maks {2:0}°", "Min {0:0}°   Avg {1:0}°   Max {2:0}°" },
             { "  ·  Ort {0:0}° / Maks {1:0}°", "  ·  Avg {0:0}° / Max {1:0}°" },
             { " (Masaüstü)", " (Desktop)" },
             { " | %{0:0}", " | {0:0}%" },
