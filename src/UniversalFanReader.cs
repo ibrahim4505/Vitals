@@ -56,6 +56,52 @@ namespace TempPulse
         private bool _lenovoFeature;
         private ManagementBaseObject _lenovoCpuArgs, _lenovoGpuArgs;
         private int _lenovoFailures;
+        private int _lenovoGeneration;
+        private string _lenovoProbe, _lenovoCpu, _lenovoGpu;
+
+        internal string SourceLabel
+        {
+            get
+            {
+                switch (_backend)
+                {
+                    case BackendKind.AsusWmi: return "ASUS WMI";
+                    case BackendKind.DellSmm: return "Dell SMM";
+                    case BackendKind.LenovoWmi: return "Lenovo WMI";
+                    case BackendKind.LhmWmi: return "LHM";
+                    case BackendKind.OhmWmi: return "OHM";
+                    case BackendKind.Win32Fan: return "Win32_Fan";
+                    case BackendKind.UniwillWmi: return "Uniwill WMI";
+                    case BackendKind.HpWmi: return "HP WMI";
+                    case BackendKind.AcerWmi: return "Acer WMI";
+                    default: return null;
+                }
+            }
+        }
+
+        internal string LenovoStatus
+        {
+            get
+            {
+                if (_lenovoProbe == null) return null;
+                string profile = _lenovoGeneration > 0 ? "V" + _lenovoGeneration : "V?";
+                return profile + "  " + _lenovoProbe + (_lenovoCpu == null ? "" :
+                    "  CPU=" + _lenovoCpu + " GPU=" + _lenovoGpu);
+            }
+        }
+
+        internal static string WmiReason(Exception error)
+        {
+            if (error is UnauthorizedAccessException) return "access-denied";
+            var wmi = error as ManagementException;
+            if (wmi != null)
+            {
+                if (wmi.ErrorCode == ManagementStatus.AccessDenied) return "access-denied";
+                if (wmi.ErrorCode == ManagementStatus.InvalidClass) return "class-missing";
+                if (wmi.ErrorCode == ManagementStatus.InvalidMethod) return "method-missing";
+            }
+            return "wmi-error";
+        }
         private int _hpFanMode; // 0 = auto, 1 = classic 0x11, 2 = victus_s 0x2D
         private string _acerClass;
         private readonly string _deviceName;
@@ -1143,10 +1189,13 @@ namespace TempPulse
             cpuRpm = gpuRpm = -1;
             FanMap map = FanMap.None;
             _lenovoClass = "LENOVO_FAN_TABLE_DATA";
+            _lenovoProbe = "layout-unknown";
+            _lenovoCpu = _lenovoGpu = null;
             bool tableSpeeds = ReadLenovoFields(ref map, out cpuRpm, out gpuRpm);
-            int generation = LenovoGeneration(map);
+            int generation = _lenovoGeneration = LenovoGeneration(map);
             if (generation != 0)
             {
+                _lenovoProbe = "no-instance";
                 _lenovoFeature = generation == 3;
                 string cls = _lenovoFeature ? "LENOVO_OTHER_METHOD" : "LENOVO_FAN_METHOD";
                 try
@@ -1167,9 +1216,15 @@ namespace TempPulse
                         CloseLenovo();
                     }
                 }
-                catch { CloseLenovo(); }
+                catch (Exception ex) { _lenovoProbe = WmiReason(ex); CloseLenovo(); }
             }
-            if (tableSpeeds) return true;
+            if (tableSpeeds)
+            {
+                _lenovoProbe = "fields";
+                _lenovoCpu = cpuRpm >= 0 ? "ok" : "no-rpm";
+                _lenovoGpu = gpuRpm >= 0 ? "ok" : "no-rpm";
+                return true;
+            }
             _lenovoClass = "LENOVO_GAMEZONE_DATA";
             if (ReadLenovoFields(ref map, out cpuRpm, out gpuRpm)) return true;
             _lenovoClass = "LENOVO_CAPABILITY_DATA_00";
@@ -1183,8 +1238,9 @@ namespace TempPulse
             return feature ? (gpu ? 0x04030002 : 0x04030001) : (gpu ? 1 : 0);
         }
 
-        private int ReadLenovoSpeed(bool gpu, ref ManagementBaseObject args)
+        private int ReadLenovoSpeed(bool gpu, ref ManagementBaseObject args, out string status)
         {
+            status = "no-result";
             string method = _lenovoFeature ? "GetFeatureValue" : "Fan_GetCurrentFanSpeed";
             try
             {
@@ -1198,12 +1254,16 @@ namespace TempPulse
                     if (result == null) return -1;
                     foreach (PropertyData p in result.Properties)
                         if (p.Name.Equals("ReturnValue", StringComparison.OrdinalIgnoreCase) &&
-                            p.Value != null && Convert.ToInt64(p.Value) != 0) return -1;
-                    return LenovoRpm(result[_lenovoFeature ? "Value" : "CurrentFanSpeed"]);
+                            p.Value != null && Convert.ToInt64(p.Value) != 0) { status = "method-failed"; return -1; }
+                    object raw = result[_lenovoFeature ? "Value" : "CurrentFanSpeed"];
+                    int rpm = LenovoRpm(raw);
+                    status = raw == null ? "no-result" : rpm >= 0 ? "ok" : "invalid-sample";
+                    return rpm;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                status = WmiReason(ex);
                 if (args != null) args.Dispose();
                 args = null;
                 return -1;
@@ -1217,14 +1277,17 @@ namespace TempPulse
                 FanMap unused = FanMap.None;
                 return ReadLenovoFields(ref unused, out cpuRpm, out gpuRpm);
             }
-            cpuRpm = ReadLenovoSpeed(false, ref _lenovoCpuArgs);
-            gpuRpm = ReadLenovoSpeed(true, ref _lenovoGpuArgs);
+            _lenovoProbe = _lenovoFeature ? "feature" : "fan-method";
+            cpuRpm = ReadLenovoSpeed(false, ref _lenovoCpuArgs, out _lenovoCpu);
+            gpuRpm = ReadLenovoSpeed(true, ref _lenovoGpuArgs, out _lenovoGpu);
             return cpuRpm >= 0 || gpuRpm >= 0;
         }
 
         private bool ReadLenovoFields(ref FanMap map, out int cpu, out int gpu)
         {
             cpu = gpu = -1;
+            string failure = null;
+            bool cpuField = false, gpuField = false;
             try
             {
                 using (var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM " + _lenovoClass))
@@ -1246,6 +1309,8 @@ namespace TempPulse
                         else
                         {
                             int field = LenovoField(prop.Name);
+                            if (field == 1) cpuField = true;
+                            if (field == 2) gpuField = true;
                             if (field == 1 && cpu < 0) cpu = LenovoRpm(prop.Value);
                             if (field == 2 && gpu < 0) gpu = LenovoRpm(prop.Value);
                         }
@@ -1253,7 +1318,17 @@ namespace TempPulse
                     map |= MapLenovoFan(sensor, fan);
                 }
             }
-            catch { }
+            catch (Exception ex) { failure = WmiReason(ex); }
+            if (cpu >= 0 || gpu >= 0 || _backend == BackendKind.LenovoWmi)
+            {
+                _lenovoProbe = "fields";
+                _lenovoCpu = cpu >= 0 ? "ok" : failure ?? (cpuField ? "invalid-sample" : "no-field");
+                _lenovoGpu = gpu >= 0 ? "ok" : failure ?? (gpuField ? "invalid-sample" : "no-field");
+            }
+            else if (_lenovoClass == "LENOVO_FAN_TABLE_DATA" && failure != null)
+                _lenovoProbe = failure;
+            else if (_lenovoCpu == null && (cpuField || gpuField))
+                _lenovoProbe = "invalid-sample";
             return cpu >= 0 || gpu >= 0;
         }
 

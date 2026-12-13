@@ -407,6 +407,34 @@ class Checks
 
     static void LaptopFanChecks()
     {
+        Check(Ec.FirmwareLabel("15K1IMS1.101") == "15K1IMS1.101", "MSI version");
+        Check(Ec.FirmwareLabel("16S6EMS1.1") == "16S6EMS1.1", "MSI family");
+        foreach (string value in new[] { null, "15K1IMS", "PRIVATE", "15K1IMS1.1\n", "15K1IMS1.1@A", "15K1IMS1.101X" })
+            Check(Ec.FirmwareLabel(value) == null, "discard unexpected EC payload");
+        Check(Fan.WmiReason(new UnauthorizedAccessException("PRIVATE")) == "access-denied", "WMI denied");
+        Check(Fan.WmiReason(new Exception("PRIVATE")) == "wmi-error", "never export exception text");
+        bool prior = UiText.English;
+        try
+        {
+            var snapshot = new SystemSnapshot { CpuFanAvailable = true, CpuFanRpm = 0,
+                GpuFanAvailable = true, GpuFanRpm = -1, GpuFanPercent = 47 };
+            var info = new ReportState { CpuFanSource = "Lenovo WMI", GpuFanSource = "NVAPI",
+                LenovoStatus = "V3  feature  CPU=ok GPU=invalid-sample" };
+            UiText.English = false;
+            string report = HardwareReport.Format(snapshot, info, "--");
+            Check(report.Contains("Fan kaynağı") && report.Contains("CPU=Lenovo WMI  GPU=NVAPI"), "mixed sources");
+            Check(report.Contains("OK (0 RPM)") && report.Contains("OK (47%)"), "stop and percent");
+            Check(report.Contains(info.LenovoStatus) && !report.Contains("MSI EC"), "Lenovo branch only");
+            UiText.English = true;
+            snapshot.GpuFanAvailable = false;
+            info.CpuFanSource = "MSI EC";
+            info.LenovoStatus = null;
+            info.MsiStatus = "15K1IMS1.101  mutex-busy";
+            report = HardwareReport.Format(snapshot, info, "--");
+            Check(report.Contains("Fan source") && report.Contains("CPU=MSI EC  GPU=--") && !report.Contains("NVAPI"), "no stale source");
+            Check(report.Contains(info.MsiStatus) && !report.Contains("Lenovo WMI"), "MSI branch only");
+        }
+        finally { UiText.English = prior; }
         foreach (string key in new[] { "Fan_Id", "FanCount", "FanMode", "FanTable", "FanStatus", "CPUFanSpeedPercent", "CPUFanTargetSpeed", "GPUFanSpeedStep", "FanSpeed" })
             Check(Fan.LenovoField(key) == 0, "reject " + key);
         Check(Fan.LenovoField("CPU_FAN_RPM") == 1 && Fan.LenovoField("GpuFanSpeed") == 2, "named channels");
