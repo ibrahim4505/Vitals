@@ -260,8 +260,71 @@ class Checks
         }
     }
 
+    static void ReportChecks()
+    {
+        bool original = UiText.English;
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Vitals-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            UiText.English = true;
+            var drive = new SensorMetric("disk", "disk", "SECRET-SERIAL");
+            drive.SetUnavailable("SSD sıcaklığı için Yönetici izni gerekir");
+            var s = new SystemSnapshot {
+                DeviceName = "SECRET-PC", DeviceShortName = "SECRET-PC", Cpu = new SensorMetric("cpu","CPU","i5"),
+                Gpu = new SensorMetric("gpu","GPU","RTX 3060"), CpuPowerAvailable = true, CpuPowerFromPawnIo = true,
+                Drives = new System.Collections.Generic.List<SensorMetric> { drive },
+                RamTotalGb = 31.7f, RamType = "DDR4", RamSpeedMhz = 3200, FpsRequiresAdmin = true
+            };
+            s.Cpu.UpdateTemp(41, "SECRET-USER");
+            s.Gpu.SetUnavailable("Uyku modunda");
+            var info = new ReportState { Modules = 2, Sources = ReportGpu.NVML, PowerState = 4,
+                Smbus = "no-readable-dimm", Pch = "open-error-5" };
+            string text = HardwareReport.Format(s, info, "10 (build 19045)");
+            Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
+            Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
+            Check(text.Contains("OK (PawnIO)") && !text.Contains("ESTIMATED"), "hardware CPU power");
+            Check(text.Contains("UNAVAILABLE (smbus=no-readable-dimm, slots=0)"), "RAM status and slots");
+            Check(text.Contains("UNAVAILABLE (pch=open-error-5)"), "PCH driver status");
+            Check(text.Contains("UNAVAILABLE (admin-required)"), "disk permission code");
+            Check(text.Contains("modules=2") && text.Contains("DDR4 3200 MT/s"), "installed RAM separate from sensors");
+            info.Model = "SECRET\r\nInjected";
+            s.CpuPowerEstimated = true;
+            s.Gpu.SetUnavailable("SECRET-ERROR");
+            info.PowerState = 0;
+            info.Sources = ReportGpu.IGCL | ReportGpu.Counters;
+            s.IsBoardTemperature = s.PchTempAvailable = true;
+            info.ChipSource = "SuperIO-MB";
+            string mixed = HardwareReport.Format(s, info, "--");
+            Check(!mixed.Contains("SECRET") && !mixed.Contains("D3"), "no injection or invented sleep");
+            Check(mixed.Contains("ESTIMATED") && !mixed.Contains("OK (PawnIO)"), "estimated power");
+            Check(mixed.Contains("IGCL") && mixed.Contains("Counters"), "mixed GPU sources");
+            Check(mixed.Contains("Motherboard") && mixed.Contains("UNAVAILABLE (pch=open-error-5)"), "board is not PCH");
+            var samples = new RamSamples(); samples.Add(1, 41); samples.Add(2, 46);
+            s.UpdateRamTemps(46, samples);
+            info.RamSource = "HWiNFO"; info.Slots = 1; info.Smbus = "bus-busy";
+            info.Model = "ASUS TUF Gaming F15 FX506HM";
+            UiText.English = false;
+            string tr = HardwareReport.Format(s, info, "11 (build 22631)");
+            Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
+            Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
+            Check(!System.IO.File.Exists(path), "preview alone does not save");
+            HardwareReport.Save(path, tr);
+            Check(System.IO.File.ReadAllText(path, Encoding.UTF8) == tr, "UTF-8 matches preview");
+            bool blocked = false;
+            try { HardwareReport.Save(path + ".exe", tr); } catch (ArgumentException) { blocked = true; }
+            Check(blocked, "only TXT output");
+            Check(HardwareReport.Format(new SystemSnapshot(), new ReportState(), "--").Contains("UNAVAILABLE"), "empty snapshot");
+        }
+        finally
+        {
+            UiText.English = original;
+            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
+        }
+    }
+
     static void Main()
     {
+        ReportChecks();
         FallbackChecks();
         CompatibilityChecks();
         ThermalChecks();

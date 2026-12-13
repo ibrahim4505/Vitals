@@ -822,6 +822,28 @@ namespace TempPulse
             }
         }
 
+        private ReportState _report;
+
+        // Never hold the polling lock during user interaction or file I/O.
+        internal string CreateHardwareReport()
+        {
+            string windows = HardwareReport.WindowsVersion();
+            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 100)) return null;
+            try
+            {
+                if (_disposed) return null;
+                ReportState info = _report;
+                info.Modules = _installedDimms;
+                info.Slots = _ramTempReader.DetectedSensorCount;
+                info.Smbus = _ramTempReader.Status;
+                info.Pch = _pchTempReader.Status;
+                info.Asus = _asusFanReader.IsAvailable;
+                if (_nvmlInitialized || _nvmlWasActive) info.Sources = ReportGpu.NVML;
+                return HardwareReport.Format(Snapshot, info, windows);
+            }
+            finally { System.Threading.Monitor.Exit(_pollDisposeLock); }
+        }
+
         private void DetectDeviceName()
         {
             string csVendor = "";
@@ -871,6 +893,7 @@ namespace TempPulse
             _boardVendor = bbVendor ?? "";
 
             string chosen = "";
+            bool hasModel = true;
             if (!IsPlaceholderHardwareString(csModel))
             {
                 string cleanModel = CleanDuplicatedModelSuffix(csModel);
@@ -900,6 +923,8 @@ namespace TempPulse
             }
             else
             {
+                // This fallback is local UI only, never include it in exports.
+                hasModel = false;
                 chosen = Environment.MachineName;
             }
 
@@ -907,6 +932,7 @@ namespace TempPulse
             _deviceName = chosen.Trim();
             if (string.IsNullOrEmpty(_deviceName)) _deviceName = "PC";
 
+            if (hasModel) _report.Model = _deviceName;
             _deviceShortName = FormatShortDeviceName(_deviceName);
         }
 
@@ -1364,6 +1390,7 @@ namespace TempPulse
             // 2. Exact hardware RAPL from HWiNFO64 Shared Memory (if enabled in HWiNFO)
             if (TryReadHwInfoCpuPower(out hwWatts))
             {
+                _report.CpuSource = "HWiNFO";
                 Snapshot.CpuPowerWatts = hwWatts;
                 Snapshot.CpuPowerAvailable = true;
                 Snapshot.CpuPowerEstimated = false;
@@ -1373,6 +1400,7 @@ namespace TempPulse
             // 3. Exact hardware RAPL from MSI Afterburner Shared Memory (if Afterburner is open)
             if (TryReadAfterburnerCpuPower(out hwWatts))
             {
+                _report.CpuSource = "Afterburner";
                 Snapshot.CpuPowerWatts = hwWatts;
                 Snapshot.CpuPowerAvailable = true;
                 Snapshot.CpuPowerEstimated = false;
@@ -1842,6 +1870,8 @@ namespace TempPulse
                 else if (_superIoFan != null && _superIoFan.TryReadMotherboardTempC(out board))
                 { chip = board; ps = "SuperIO-MB"; }
             }
+            _report.RamSource = rs;
+            _report.ChipSource = ps;
             Snapshot.UpdateRamTemps(ram, samples);
             Snapshot.IsBoardTemperature = useBoard && chip > 0;
             Snapshot.PchTempC = Math.Max(0, chip);
@@ -2265,6 +2295,7 @@ namespace TempPulse
             if (!_isDesktop && _nvmlWasActive)
             {
                 devicePower = DevicePower();
+                _report.PowerState = devicePower;
                 if (!_gpuPoll.ShouldRead(nowTicks, devicePower))
                 {
                     if (devicePower >= 2)
@@ -2822,6 +2853,7 @@ namespace TempPulse
                     out adlFanRpmOk, out adlFanRpmVal,
                     out adlFanPctOk, out adlFanPctVal);
             }
+            ReportGpu sources = adlTemp || adlLoad || adlGClk || adlVClk || adlPower ? ReportGpu.ADL2 : ReportGpu.None;
             _adlFanRpm = adlFanRpmOk ? adlFanRpmVal : -1;
             _adlFanPercent = adlFanPctOk ? adlFanPctVal : -1;
             _igclFanRpm = -1;
@@ -2839,6 +2871,8 @@ namespace TempPulse
                     out igPower, out igPowerW,
                     out igFan, out igFanRpm))
                 {
+                    if ((!adlTemp && igTemp) || (!adlLoad && igLoad) || (!adlGClk && igGClk) ||
+                        (!adlVClk && igVClk) || (!adlPower && igPower)) sources |= ReportGpu.IGCL;
                     if (!adlTemp && igTemp) { adlTemp = true; adlTempC = igTempC; }
                     if (!adlLoad && igLoad) { adlLoad = true; adlLoadPct = igLoadPct; }
                     if (!adlGClk && igGClk) { adlGClk = true; adlGClkMhz = igGClkMhz; }
@@ -2886,6 +2920,7 @@ namespace TempPulse
             }
             Snapshot.SetCounterVram(usedGb, _gpuFallbackTotalVramGb, _sharedVramCounter);
 
+            if (Snapshot.VramAvailable || (!adlLoad && Snapshot.GpuLoadAvailable)) sources |= ReportGpu.Counters;
             // Fill remaining AMD/Intel metrics via ADL2 or HWiNFO/Afterburner shared memory
             float fbTemp = 0f, fbPower = 0f;
             int fbGClk = 0, fbVClk = 0;
@@ -2895,6 +2930,8 @@ namespace TempPulse
                 TryReadHwInfoGpu(out hasFbTemp, out fbTemp, out hasFbGClk, out fbGClk, out hasFbVClk, out fbVClk, out hasFbPower, out fbPower);
             }
 
+            if ((!adlTemp && hasFbTemp) || (!adlPower && hasFbPower) || (!adlGClk && hasFbGClk) ||
+                (!adlVClk && hasFbVClk)) sources |= ReportGpu.HWiNFO;
             if (adlGClk) { Snapshot.GpuClockMhz = adlGClkMhz; Snapshot.GpuClockAvailable = true; }
             else if (hasFbGClk) { Snapshot.GpuClockMhz = fbGClk; Snapshot.GpuClockAvailable = true; }
             else { Snapshot.GpuClockAvailable = false; }
@@ -2904,7 +2941,7 @@ namespace TempPulse
             else
             {
                 int fbMemClk;
-                if (TryReadFallbackVramClock(out fbMemClk)) { Snapshot.VramClockMhz = fbMemClk; Snapshot.VramClockAvailable = true; }
+                if (TryReadFallbackVramClock(out fbMemClk)) { sources |= ReportGpu.Afterburner; Snapshot.VramClockMhz = fbMemClk; Snapshot.VramClockAvailable = true; }
                 else Snapshot.VramClockAvailable = false;
             }
 
@@ -2919,6 +2956,7 @@ namespace TempPulse
                 _smoothedGpuWatts = -1f;
             }
 
+            _report.Sources = sources;
             float finalTemp = adlTemp ? adlTempC : (hasFbTemp ? fbTemp : -1f);
             if (finalTemp > 0f)
             {
