@@ -2244,6 +2244,7 @@ namespace TempPulse
             _gpuPowerHistCount = _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
             _nvmlFanPercent = -1;
+            Snapshot.GpuFanPercent = -1;
             Snapshot.Gpu.SetUnavailable(reason);
         }
 
@@ -2263,7 +2264,8 @@ namespace TempPulse
 
         internal static GpuState ClassifyNvml(bool desktop, int rt, uint temp, int rps)
         {
-            if (rt == 15 || rt == 1 || rps == 15 || rps == 1) return GpuState.Lost;
+            // 1 = UNINITIALIZED, 15 = GPU_IS_LOST, 16 = RESET_REQUIRED
+            if (rt == 15 || rt == 16 || rt == 1 || rps == 15 || rps == 16 || rps == 1) return GpuState.Lost;
             if (rt == 0 && temp >= 5 && temp <= 130 && (rps == 0 || rps == 3))
                 return GpuState.Ready;
             // A zero reading on Optimus is a hint. NVML error 999 alone is ambiguous.

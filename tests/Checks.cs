@@ -839,6 +839,34 @@ class Checks
         Check(!UpdateChecker.IsNewerVersion("0.6.0", "git-abc", "not-a-version"), "invalid version tag rejected");
         Version dummyVer;
         Check(!UpdateChecker.TryParseLooseVersion("not-a-version", out dummyVer) && UpdateChecker.TryParseLooseVersion("v0.6.1", out dummyVer), "version tag parser strict");
+
+        // Fault simulations: NVML TDR reset required (16), GPU lost (15), out-of-range temps, SMART warning, multi-locale sweep
+        Check(NativeSensorEngine.ClassifyNvml(false, 16, 0, 0) == State.Lost &&
+            NativeSensorEngine.ClassifyNvml(true, 0, 45, 16) == State.Lost, "NVML_ERROR_RESET_REQUIRED triggers reconnect");
+        Check(NativeSensorEngine.ClassifyNvml(true, 0, 0, 0) == State.Unknown &&
+            NativeSensorEngine.ClassifyNvml(false, 0, 200, 0) == State.Unknown, "reject desktop 0C and 200C");
+        var warnHealth = new DiskHealth(85, 4, true);
+        Check(warnHealth.Remaining == 15 && warnHealth.WarningText(true) == "SMART warning" &&
+            warnHealth.WarningText(false) == "SMART uyarısı", "NVMe SMART critical warning");
+        var savedCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+        try
+        {
+            foreach (string loc in new[] { "de-DE", "ja-JP", "tr-TR", "en-US" })
+            {
+                System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(loc);
+                var locSnap = new SystemSnapshot {
+                    Cpu = new SensorMetric("cpu", "CPU", "Test CPU"),
+                    Gpu = new SensorMetric("gpu", "GPU", "Test GPU"),
+                    CpuPowerWatts = 24.5f, CpuPowerAvailable = true, RamTotalGb = 31.7f, RamSpeedMhz = 4800
+                };
+                locSnap.Cpu.UpdateTemp(44.5f, "");
+                locSnap.Gpu.UpdateTemp(39.0f, "");
+                locSnap.SetNvmlVram(8UL << 30, 2UL << 30, 6UL << 30);
+                string rep = HardwareReport.Format(locSnap, new ReportState { Model = "Locale " + loc, Sources = ReportGpu.NVML }, "--");
+                Check(rep.Contains("Locale " + loc) && rep.Contains("44.5 °C"), "locale safe report " + loc);
+            }
+        }
+        finally { System.Threading.Thread.CurrentThread.CurrentCulture = savedCulture; }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

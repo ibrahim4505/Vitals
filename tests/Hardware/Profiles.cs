@@ -15,6 +15,10 @@ internal static partial class HardwareReplay
                 Cpu = 48, Gpu = 38, CpuFan = 0, GpuFan = 0, FanSource = "ASUS ACPI", AsusAvailable = true,
                 RamType = "DDR5", Modules = 1, RamGb = 7.2f, Speed = 4800, Dimms = new[] { 38 },
                 UsedTenths = 11, Bus = "ok", Pch = "non-intel", Disks = new[] { 39 }, Measured = 9 },
+            new Profile { Model = "ASUS TUF Gaming A16 FA617NSR", CpuName = "AMD Ryzen 7 7435HS",
+                Cpu = 65, Gpu = 52, CpuFan = 2900, GpuFan = 2400, FanSource = "ASUS ACPI", AsusAvailable = true,
+                RamType = "DDR5", Modules = 1, RamGb = 15.7f, Speed = 4800, Dimms = new[] { 49 },
+                VramGb = 8, UsedTenths = 26, Bus = "ok", Pch = "non-intel", Disks = new[] { 55 }, Measured = 9 },
             // Combined ASUS admin report and PR17 fan measurements.
             new Profile { Model = "ASUS TUF Gaming F15 FX506HM", Cpu = 34, Gpu = -1,
                 CpuFan = 3200, GpuFan = 3100, FanSource = "ASUS ACPI", RamType = "DDR4", Dimms = new int[0],
@@ -218,5 +222,69 @@ internal static partial class HardwareReplay
         expect(!policy.ShouldRead(end, 4) && !policy.ShouldRead(60 * hz, 4), "asleep after short wake");
         expect(Row(HardwareReport.Format(s, info, "--"), "VRAM") == "SLEEPING" &&
             s.Gpu.Subtitle == "" && s.Gpu.MaxC == 33, "sleep clears live fields only");
+
+        // Synthetic desktop AMD Ryzen 9 + Radeon RX 7900 XTX (ADL2 + measured GPU fan % + Super I/O).
+        var desktopAmd = new SystemSnapshot {
+            Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 9 9950X 16-Core Processor"),
+            Gpu = new SensorMetric("gpu", "GPU", "AMD Radeon RX 7900 XTX"),
+            IsAdmin = true, CpuPowerAvailable = true, CpuPowerFromPawnIo = true,
+            PawnIoInstalled = true, PawnIoActive = true, RamType = "DDR5", RamTotalGb = 64f, RamSpeedMhz = 6000,
+            CpuFanAvailable = true, CpuFanRpm = 1450, GpuFanAvailable = true, GpuFanRpm = 1820, GpuFanPercent = 42,
+            Drives = new System.Collections.Generic.List<SensorMetric>()
+        };
+        desktopAmd.Cpu.UpdateTemp(62, "");
+        desktopAmd.Gpu.UpdateTemp(58, "");
+        desktopAmd.GpuPowerAvailable = true;
+        desktopAmd.SetNvmlVram(24UL << 30, 8UL << 30, 16UL << 30);
+        var amdRam = new RamSamples();
+        amdRam.Add(0, 44);
+        amdRam.Add(1, 46);
+        desktopAmd.UpdateRamTemps(46, amdRam);
+        var nvme = new SensorMetric("disk", "SSD", "Samsung 990 PRO");
+        nvme.UpdateTemp(41, "");
+        nvme.Health = new DiskHealth(2, 0, true);
+        desktopAmd.Drives.Add(nvme);
+        var amdInfo = new ReportState {
+            Model = "Synthetic Desktop X870E", Sources = ReportGpu.ADL2, Modules = 2, Slots = 2,
+            RamSource = "PawnIO", Smbus = "ok", Pch = "non-intel",
+            CpuFanSource = "Super I/O", GpuFanSource = "ADL2"
+        };
+        string amdRep = HardwareReport.Format(desktopAmd, amdInfo, "--");
+        expect(amdRep.Contains("ADL2") && Row(amdRep, "GPU fan") == "OK (1820 RPM (42%))", "desktop AMD ADL2 fan percent");
+        expect(Row(amdRep, en ? "PCH temperature" : "PCH sıcaklığı").StartsWith("N/A"), "desktop AMD PCH N/A");
+        expect(amdRep.Contains(en ? "98%" : "%98"), "desktop NVMe endurance");
+
+        // Synthetic Intel Core Ultra + Intel Arc (IGCL) + LPDDR5X (no TSOD).
+        var intelArc = new SystemSnapshot {
+            Cpu = new SensorMetric("cpu", "CPU", "Intel Core Ultra 7 155H"),
+            Gpu = new SensorMetric("gpu", "GPU", "Intel Arc Graphics"),
+            IsAdmin = true, CpuPowerAvailable = true, CpuPowerFromPawnIo = true,
+            PawnIoInstalled = true, PawnIoActive = true, RamType = "LPDDR5X", RamTotalGb = 32f, RamSpeedMhz = 7467,
+            PchTempAvailable = true, Drives = new System.Collections.Generic.List<SensorMetric>()
+        };
+        intelArc.Cpu.UpdateTemp(51, "");
+        intelArc.Gpu.UpdateTemp(47, "");
+        intelArc.GpuPowerAvailable = true;
+        intelArc.SetCounterVram(2UL << 30, 8UL << 30, true);
+        var arcInfo = new ReportState {
+            Model = "Synthetic Core Ultra Arc", Sources = ReportGpu.IGCL | ReportGpu.Counters,
+            Modules = 0, Slots = 0, Smbus = "no-readable-dimm", Pch = "ok", ChipSource = "PawnIO"
+        };
+        string arcRep = HardwareReport.Format(intelArc, arcInfo, "--");
+        expect(arcRep.Contains("IGCL") && Row(arcRep, en ? "PCH temperature" : "PCH sıcaklığı") == "OK (PawnIO, pch=ok)", "Core Ultra IGCL");
+
+        // Synthetic standard user (non-admin): estimated CPU power, no fake PawnIO readings.
+        var nonAdmin = new SystemSnapshot {
+            Cpu = new SensorMetric("cpu", "CPU", "Intel Core i7-13700H"),
+            Gpu = new SensorMetric("gpu", "GPU", "GeForce RTX 4060 Laptop GPU"),
+            IsAdmin = false, CpuPowerAvailable = true, CpuPowerEstimated = true, CpuPowerWatts = 28f,
+            Drives = new System.Collections.Generic.List<SensorMetric>()
+        };
+        nonAdmin.Cpu.UpdateTemp(54, "");
+        nonAdmin.Gpu.UpdateTemp(45, "");
+        var nonAdminInfo = new ReportState { Model = "Synthetic Standard User", Sources = ReportGpu.NVML };
+        string nonAdminRep = HardwareReport.Format(nonAdmin, nonAdminInfo, "--");
+        expect(Row(nonAdminRep, en ? "Administrator" : "Yönetici") == "NO" &&
+            Row(nonAdminRep, en ? "CPU power" : "CPU gücü") == "ESTIMATED", "standard user graceful fallback");
     }
 }
