@@ -478,6 +478,13 @@ namespace TempPulse
         public bool IsAdmin { get; set; }
         public bool PawnIoActive { get; set; }
         public bool PawnIoInstalled { get; set; }
+
+        public SystemSnapshot()
+        {
+            CpuFanRpm = -1;
+            GpuFanRpm = -1;
+            GpuFanPercent = -1;
+        }
     }
 
     public sealed class NativeSensorEngine : IDisposable
