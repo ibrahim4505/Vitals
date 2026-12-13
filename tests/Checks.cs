@@ -282,6 +282,10 @@ class Checks
             var info = new ReportState { Modules = 2, Sources = ReportGpu.NVML, PowerState = 4,
                 Smbus = "no-readable-dimm", Pch = "open-error-5" };
             string text = HardwareReport.Format(s, info, "10 (build 19045)");
+            string build = HardwareReport.BuildId;
+            Check(System.Text.RegularExpressions.Regex.IsMatch(build, @"\A(git|src|exe)-[0-9a-f]{12}\z"), "safe build ID");
+            Check(text.StartsWith("VITALS PC  v1.0 Beta  /  Hardware report\r\n" +
+                "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
             Check(text.Contains("OK (PawnIO)") && !text.Contains("ESTIMATED"), "hardware CPU power");
@@ -307,6 +311,8 @@ class Checks
             info.Model = "ASUS TUF Gaming F15 FX506HM";
             UiText.English = false;
             string tr = HardwareReport.Format(s, info, "11 (build 22631)");
+            Check(tr.StartsWith("VITALS PC  v1.0 Beta  /  Donanım raporu\r\n" +
+                "Vitals derlemesi".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "same build in Turkish");
             Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
             Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
             Check(!System.IO.File.Exists(path), "preview alone does not save");
