@@ -54,6 +54,27 @@ namespace TempPulse
         private readonly bool _allowThinkPadHint;
         private readonly bool _msiHost;
         private bool _cyborgProfile;
+        private string _msiStatus, _firmware, _cpuResult, _gpuResult;
+        internal string SourceLabel { get { return _mode == EcMode.Msi ? "MSI EC" : DetectedProfile; } }
+        internal string MsiStatus
+        {
+            get { return !_msiHost ? null : (_firmware ?? "--") + "  " + (_msiStatus ??
+                (_cpuResult == null ? "not-probed" : "CPU=" + _cpuResult + " GPU=" + _gpuResult)); }
+        }
+
+        // Only export the MSI firmware version format, never arbitrary printable EC bytes.
+        internal static string FirmwareLabel(string value)
+        {
+            if (value == null || value.Length < 10 || value.Length > 12 || value[8] != '.' ||
+                (value.Substring(4, 3) != "IMS" && value.Substring(4, 3) != "EMS")) return null;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (i != 8 && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9')) return null;
+            }
+            return value;
+        }
+
         private int _scanAttempts;
         private long _msiRetryAt;
         private bool _scanComplete;
@@ -134,10 +155,15 @@ namespace TempPulse
 
         private bool AcquireEcMutex()
         {
-            if (_ecMutex == null) return false;
-            try { return _ecMutex.WaitOne(_msiHost ? 0 : 80); }
+            if (_ecMutex == null) { _msiStatus = "mutex-unavailable"; return false; }
+            try
+            {
+                bool acquired = _ecMutex.WaitOne(_msiHost ? 0 : 80);
+                if (!acquired) _msiStatus = "mutex-busy";
+                return acquired;
+            }
             catch (AbandonedMutexException) { return true; }
-            catch { return false; }
+            catch { _msiStatus = "mutex-error"; return false; }
         }
 
         private void ReleaseEcMutex()
@@ -176,11 +202,15 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+            {
+                if (_msiHost) _msiStatus = Marshal.GetLastWin32Error() == 5 ? "access-denied" : "open-failed";
                 return;
+            }
 
             byte[] mod = LoadEmbeddedModule("LpcACPIEC.bin");
             if (mod == null || mod.Length == 0)
             {
+                _msiStatus = "module-missing";
                 CloseHandle(h);
                 return;
             }
@@ -198,6 +228,7 @@ namespace TempPulse
 
             if (!loaded)
             {
+                _msiStatus = "module-failed";
                 CloseHandle(h);
                 return;
             }
@@ -254,14 +285,20 @@ namespace TempPulse
                     fwChars[fwLen++] = (char)b;
                 }
                 string fwStr = fwLen > 0 ? new string(fwChars, 0, fwLen) : "";
+                if (_msiHost)
+                {
+                    _firmware = FirmwareLabel(fwStr);
+                    _msiStatus = fwLen < 10 ? "firmware-incomplete" : "unknown-profile";
+                }
                 _cyborgProfile = CyborgFirmware(_msiHost, fwStr);
                 if (_cyborgProfile || fwStr.IndexOf("EMS", StringComparison.Ordinal) >= 0)
                 {
                     _mode = EcMode.Msi;
                     DetectedProfile = "MSI EC (" + fwStr + ")";
 
-                    int rC8 = ReadMsiFanRpm(0xC8);
-                    int rCC = ReadMsiFanRpm(0xCC);
+                    string first, second;
+                    int rC8 = ReadMsiFanRpm(0xC8, out first);
+                    int rCC = ReadMsiFanRpm(0xCC, out second);
                     if ((rCC > 0 && (_cyborgProfile || rC8 <= 0)) || (rCC == 0 && rC8 < 0))
                         _msiCpuRegHi = 0xCC;
                     else
@@ -269,6 +306,8 @@ namespace TempPulse
 
                     _cachedCpuRpm = (_msiCpuRegHi == 0xCC) ? rCC : rC8;
                     _cachedGpuRpm = ReadMsiGpuFan();
+                    _cpuResult = _msiCpuRegHi == 0xCC ? second : first;
+                    _msiStatus = null;
                     _lastReadTicks = Stopwatch.GetTimestamp();
                     _scanComplete = true;
                     return;
@@ -309,6 +348,7 @@ namespace TempPulse
             }
             catch
             {
+                _msiStatus = "scan-error";
                 _mode = EcMode.None;
             }
             finally
@@ -324,6 +364,7 @@ namespace TempPulse
             {
                 _scanComplete = false;
                 _scanAttempts = 0;
+                _firmware = _msiStatus = null;
                 _lastAttachTicks = 0;
             }
             _msiRetryAt = 0;
@@ -374,17 +415,20 @@ namespace TempPulse
                 int g = -1;
                 if (_mode == EcMode.Msi)
                 {
-                    c = ReadMsiFanRpm(_msiCpuRegHi);
+                    c = ReadMsiFanRpm(_msiCpuRegHi, out _cpuResult);
                     if (c <= 0 && _msiCpuRegHi == 0xC8)
                     {
-                        int alt = ReadMsiFanRpm(0xCC);
+                        string alternate;
+                        int alt = ReadMsiFanRpm(0xCC, out alternate);
                         if (alt > 0)
                         {
                             _msiCpuRegHi = 0xCC;
                             c = alt;
+                            _cpuResult = alternate;
                         }
                     }
                     g = ReadMsiGpuFan();
+                    _msiStatus = null;
                     _lastReadTicks = now;
                 }
                 else if (_mode == EcMode.Clevo)
@@ -492,17 +536,21 @@ namespace TempPulse
 
         private int ReadMsiGpuFan()
         {
-            int value = ReadMsiFanRpm(0xCA);
+            int value = ReadMsiFanRpm(0xCA, out _gpuResult);
             // A vacant second channel on a shared-fan chassis can read as zero.
-            return _cyborgProfile && value == 0 ? -1 : value;
+            if (_cyborgProfile && value == 0) { _gpuResult = "zero-unconfirmed"; return -1; }
+            return value;
         }
 
-        private int ReadMsiFanRpm(byte hiAddr)
+        private int ReadMsiFanRpm(byte hiAddr, out string reason)
         {
             int raw;
+            reason = "read-failed";
             if (!ReadEcWordAtomic(hiAddr, out raw))
                 return -1;
-            return DecodeMsiRpm(raw);
+            int rpm = DecodeMsiRpm(raw);
+            reason = rpm >= 0 ? "ok" : "invalid-period";
+            return rpm;
         }
 
         internal static int DecodeMsiRpm(int raw)

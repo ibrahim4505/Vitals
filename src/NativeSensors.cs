@@ -838,6 +838,8 @@ namespace TempPulse
                 info.Smbus = _ramTempReader.Status;
                 info.Pch = _pchTempReader.Status;
                 info.Asus = _asusFanReader.IsAvailable;
+                if (_universalFan != null) info.LenovoStatus = _universalFan.LenovoStatus;
+                if (_laptopEcFan != null) info.MsiStatus = _laptopEcFan.MsiStatus;
                 if (_nvmlInitialized || _nvmlWasActive) info.Sources = ReportGpu.NVML;
                 return HardwareReport.Format(Snapshot, info, windows);
             }
@@ -3164,6 +3166,7 @@ namespace TempPulse
             int cpuRpm = -1;
             int gpuRpm = -1;
             int gpuPct = -1;
+            string cpuSource = null, rpmSource = null, pctSource = null;
 
             // Priority 1: Direct ASUS ATKACPI DSTS fan RPM (ASUS laptops, zero WMI/admin overhead)
             if (_asusFanReader != null && _asusFanReader.IsAvailable)
@@ -3172,8 +3175,8 @@ namespace TempPulse
                 int acpiCpuRpm, acpiGpuRpm;
                 if (_asusFanReader.TryReadFans(out hasAcpiCpu, out acpiCpuRpm, out hasAcpiGpu, out acpiGpuRpm))
                 {
-                    if (hasAcpiCpu && acpiCpuRpm >= 0) cpuRpm = acpiCpuRpm;
-                    if (hasAcpiGpu && acpiGpuRpm >= 0) gpuRpm = acpiGpuRpm;
+                    if (hasAcpiCpu && acpiCpuRpm >= 0) { cpuRpm = acpiCpuRpm; cpuSource = "ASUS ACPI"; }
+                    if (hasAcpiGpu && acpiGpuRpm >= 0) { gpuRpm = acpiGpuRpm; rpmSource = "ASUS ACPI"; }
                 }
             }
 
@@ -3186,8 +3189,8 @@ namespace TempPulse
                     int uniCpuRpm, uniGpuRpm;
                     if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
                     {
-                        if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) cpuRpm = uniCpuRpm;
-                        if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) gpuRpm = uniGpuRpm;
+                        if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
+                        if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                     }
                 }
 
@@ -3197,8 +3200,8 @@ namespace TempPulse
                     int ecCpuRpm, ecGpuRpm;
                     if (_laptopEcFan.TryReadFans(out ecHasCpu, out ecCpuRpm, out ecHasGpu, out ecGpuRpm))
                     {
-                        if (cpuRpm < 0 && ecHasCpu && ecCpuRpm >= 0) cpuRpm = ecCpuRpm;
-                        if (gpuRpm < 0 && ecHasGpu && ecGpuRpm >= 0) gpuRpm = ecGpuRpm;
+                        if (cpuRpm < 0 && ecHasCpu && ecCpuRpm >= 0) { cpuRpm = ecCpuRpm; cpuSource = _laptopEcFan.SourceLabel; }
+                        if (gpuRpm < 0 && ecHasGpu && ecGpuRpm >= 0) { gpuRpm = ecGpuRpm; rpmSource = _laptopEcFan.SourceLabel; }
                     }
                 }
             }
@@ -3208,7 +3211,7 @@ namespace TempPulse
             {
                 int superIoRpm;
                 if (_superIoFan.TryReadCpuFanRpm(out superIoRpm) && superIoRpm >= 0)
-                    cpuRpm = superIoRpm;
+                    { cpuRpm = superIoRpm; cpuSource = "Super I/O"; }
             }
 
             // Priority 2/3 (GPU): NVIDIA NVAPI (RPM & %) + AMD ADL2 (RPM & %)
@@ -3219,16 +3222,16 @@ namespace TempPulse
                 int nvRpm, nvPct;
                 if (_nvApiFan.TryReadGpuFan(out nvHasRpm, out nvRpm, out nvHasPct, out nvPct))
                 {
-                    if (gpuRpm < 0 && nvHasRpm && nvRpm >= 0) gpuRpm = nvRpm;
-                    if (gpuPct < 0 && nvHasPct && nvPct >= 0) gpuPct = nvPct;
+                    if (gpuRpm < 0 && nvHasRpm && nvRpm >= 0) { gpuRpm = nvRpm; rpmSource = "NVAPI"; }
+                    if (gpuPct < 0 && nvHasPct && nvPct >= 0) { gpuPct = nvPct; pctSource = "NVAPI"; }
                 }
             }
             if (gpuRpm < 0 && _adlFanRpm >= 0)
-                gpuRpm = _adlFanRpm;
+                { gpuRpm = _adlFanRpm; rpmSource = "ADL2"; }
             if (gpuRpm < 0 && _igclFanRpm >= 0)
-                gpuRpm = _igclFanRpm;
+                { gpuRpm = _igclFanRpm; rpmSource = "IGCL"; }
             if (gpuPct < 0 && _adlFanPercent >= 0)
-                gpuPct = _adlFanPercent;
+                { gpuPct = _adlFanPercent; pctSource = "ADL2"; }
 
             // Priority 3 (Desktop WMI/LHM fallback): DellSMM, LHM/FanControl WMI, Win32_Fan
             if (_isDesktop && (cpuRpm < 0 || gpuRpm < 0) && _universalFan != null)
@@ -3237,25 +3240,28 @@ namespace TempPulse
                 int uniCpuRpm, uniGpuRpm;
                 if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
                 {
-                    if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) cpuRpm = uniCpuRpm;
-                    if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) gpuRpm = uniGpuRpm;
+                    if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
+                    if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                 }
             }
 
             // Priority 4 (GPU %): NVIDIA NVML fan % fallback
             if (gpuPct < 0 && _nvmlFanPercent >= 0)
-                gpuPct = _nvmlFanPercent;
+                { gpuPct = _nvmlFanPercent; pctSource = "NVML"; }
 
             // Priority 5: HWiNFO SM2 / Afterburner MAHM Shared Memory fallback (throttled on miss)
             if (cpuRpm < 0 || (gpuRpm < 0 && gpuPct < 0))
             {
                 int fbCpuRpm, fbGpuRpm, fbGpuPct;
-                TryReadFallbackFans(out fbCpuRpm, out fbGpuRpm, out fbGpuPct);
-                if (cpuRpm < 0 && fbCpuRpm >= 0) cpuRpm = fbCpuRpm;
-                if (gpuRpm < 0 && fbGpuRpm >= 0) gpuRpm = fbGpuRpm;
-                if (gpuPct < 0 && fbGpuPct >= 0) gpuPct = fbGpuPct;
+                string fbRpmSource, fbPctSource;
+                TryReadFallbackFans(out fbCpuRpm, out fbGpuRpm, out fbGpuPct, out fbRpmSource, out fbPctSource);
+                if (cpuRpm < 0 && fbCpuRpm >= 0) { cpuRpm = fbCpuRpm; cpuSource = "HWiNFO"; }
+                if (gpuRpm < 0 && fbGpuRpm >= 0) { gpuRpm = fbGpuRpm; rpmSource = fbRpmSource; }
+                if (gpuPct < 0 && fbGpuPct >= 0) { gpuPct = fbGpuPct; pctSource = fbPctSource; }
             }
 
+            _report.CpuFanSource = cpuSource;
+            _report.GpuFanSource = gpuRpm >= 0 ? rpmSource : pctSource;
             Snapshot.CpuFanRpm = cpuRpm;
             Snapshot.CpuFanAvailable = (cpuRpm >= 0);
             Snapshot.GpuFanRpm = gpuRpm;
@@ -3263,8 +3269,10 @@ namespace TempPulse
             Snapshot.GpuFanAvailable = (gpuRpm >= 0 || gpuPct >= 0);
         }
 
-        private void TryReadFallbackFans(out int cpuRpm, out int gpuRpm, out int gpuPct)
+        private void TryReadFallbackFans(out int cpuRpm, out int gpuRpm, out int gpuPct,
+            out string rpmSource, out string pctSource)
         {
+            rpmSource = pctSource = "HWiNFO";
             cpuRpm = -1;
             gpuRpm = -1;
             gpuPct = -1;
@@ -3390,7 +3398,7 @@ namespace TempPulse
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
                                         if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 0f && val <= 12000f)
-                                            gpuRpm = (int)Math.Round(val);
+                                            { gpuRpm = (int)Math.Round(val); rpmSource = "Afterburner"; }
                                     }
                                     else if (gpuPct < 0 &&
                                         (name.Equals("Fan speed", StringComparison.OrdinalIgnoreCase) ||
@@ -3398,7 +3406,7 @@ namespace TempPulse
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
                                         if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 0f && val <= 100f)
-                                            gpuPct = (int)Math.Round(val);
+                                            { gpuPct = (int)Math.Round(val); pctSource = "Afterburner"; }
                                     }
                                 }
                             }

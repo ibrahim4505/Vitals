@@ -15,6 +15,7 @@ namespace TempPulse
         public string Model, RamSource, ChipSource, CpuSource, Smbus, Pch;
         public int Modules, Slots, PowerState;
         public bool Asus;
+        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus;
         public ReportGpu Sources;
     }
 
@@ -121,6 +122,11 @@ namespace TempPulse
             sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
             sensor("GPU fan", State(s.GpuFanAvailable, !s.GpuFanAvailable ? null :
                 s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
+            // Only reader-controlled labels. No exception messages or WMI payloads.
+            row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (s.CpuFanAvailable ? info.CpuFanSource ?? "--" : "--") +
+                "  GPU=" + (s.GpuFanAvailable ? info.GpuFanSource ?? "--" : "--"));
+            if (info.LenovoStatus != null) row("Lenovo WMI", info.LenovoStatus);
+            if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);
             if (s.Drives != null)
                 for (int i = 0; i < s.Drives.Count; i++)
                     sensor((en ? "Disk temperature " : "Disk sıcaklığı ") + (i + 1), Temp(s.Drives[i]));
