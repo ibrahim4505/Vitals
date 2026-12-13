@@ -57,7 +57,7 @@ namespace TempPulse
         private int _readFailStreak;
         private int _emptyScans;
         private int _partialScans;
-        private long _lastScanTicks;
+        private long _lastScanTicks, _retryBusAt;
         internal int ExpectedModules { get; set; }
         private long _lastGoodTicks;
         internal static int RetrySeconds(int scans)
@@ -232,8 +232,12 @@ namespace TempPulse
         private void ScanDimmsOnce(bool partial = false)
         {
             if ((_scanComplete && !partial) || _handle == INVALID_HANDLE_VALUE) return;
+            if (Stopwatch.GetTimestamp() < _retryBusAt) return;
             if (!AcquireSmbusMutex())
             {
+                // Back off without spending a discovery attempt or waiting twice this poll.
+                _lastScanTicks = Stopwatch.GetTimestamp();
+                _retryBusAt = _lastScanTicks + Stopwatch.Frequency / 2;
                 Status = "bus-busy";
                 return;
             }
@@ -322,6 +326,7 @@ namespace TempPulse
         public void ResetRateLimit()
         {
             Disconnect("resume");
+            _retryBusAt = 0;
             _partialScans = 0;
             _scanComplete = false;
             _emptyScans = 0;
@@ -361,10 +366,9 @@ namespace TempPulse
                 return _lastMaxTemp > 0f;
             }
 
-            if (!AcquireSmbusMutex())
+            if (now < _retryBusAt || !AcquireSmbusMutex())
             {
                 Status = "bus-busy";
-                maxTempC = _lastMaxTemp;
                 return _lastMaxTemp > 0f;
             }
 
