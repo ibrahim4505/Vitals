@@ -1,0 +1,45 @@
+name: Release Vitals PC
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run unit and hardware regression checks
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
+
+      - name: Build Vitals.exe
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zip = "Vitals-PC-$tag.zip"
+          Compress-Archive -Path ".\Vitals.exe" -DestinationPath $zip -CompressionLevel Optimal
+          Get-Item $zip, ".\Vitals.exe" | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $zip = "Vitals-PC-$tag.zip"
+          gh release create $tag $zip ".\Vitals.exe" `
+            --title "Vitals PC $tag Beta" `
+            --generate-notes
