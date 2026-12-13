@@ -33,12 +33,14 @@ namespace TempPulse
         {
             bool isRestart = false;
             bool forceMinimized = false;
+            bool updateFailed = false;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (args[i] == "--restart") isRestart = true;
                     else if (args[i] == "--minimized") forceMinimized = true;
+                    else if (args[i] == "--update-failed") updateFailed = true;
                 }
             }
 
@@ -98,6 +100,23 @@ namespace TempPulse
 
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
+
+                    if (updateFailed)
+                    {
+                        bool en = true;
+                        try
+                        {
+                            en = AppSettings.Load().English;
+                        }
+                        catch { }
+                        MessageBox.Show(
+                            en
+                                ? "Vitals could not replace Vitals.exe because the file was locked.\n\nClose other Vitals instances or antivirus locks and try updating again."
+                                : "Vitals.exe dosyası kilitli olduğu için güncelleme uygulanamadı.\n\nDiğer Vitals pencerelerini kapatıp güncellemeyi tekrar dene.",
+                            en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
 
                     using (var ctx = new TempPulseAppContext(forceMinimized))
                     {

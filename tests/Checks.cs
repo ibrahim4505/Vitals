@@ -344,7 +344,7 @@ class Checks
             string text = HardwareReport.Format(s, info, "10 (build 19045)");
             string build = HardwareReport.BuildId;
             Check(System.Text.RegularExpressions.Regex.IsMatch(build, @"\A(git|src|exe)-[0-9a-f]{12}\z"), "safe build ID");
-            Check(text.StartsWith("VITALS PC  v0.5.4 Beta  /  Hardware report\r\n" +
+            Check(text.StartsWith("VITALS PC  v0.6.0 Beta  /  Hardware report\r\n" +
                 "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
@@ -371,7 +371,7 @@ class Checks
             info.Model = "ASUS TUF Gaming F15 FX506HM";
             UiText.English = false;
             string tr = HardwareReport.Format(s, info, "11 (build 22631)");
-            Check(tr.StartsWith("VITALS PC  v0.5.4 Beta  /  Donanım raporu\r\n" +
+            Check(tr.StartsWith("VITALS PC  v0.6.0 Beta  /  Donanım raporu\r\n" +
                 "Vitals derlemesi".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "same build in Turkish");
             Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
             Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
@@ -812,9 +812,29 @@ class Checks
             tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
             Check(count == 1 && low == -1 && Math.Abs(ms - 10) < 0.01, "resume");
         }
-        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.5.4", 0, false) == "Güncelsin (v0.5.4)", "updater status TR");
-        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.5.4", 0, true) == "Up to date (v0.5.4)", "updater status EN");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.6.0", 0, false) == "Güncelsin (v0.6.0)", "updater status TR");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.6.0", 0, true) == "Up to date (v0.6.0)", "updater status EN");
         Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.Downloading, "", 45, true) == "Downloading update... 45%", "updater download pct EN");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UnexpectedResponse, "", 0, true).Contains("Unexpected"), "updater unexpected EN");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.IntegrityFailed, "", 0, false).Contains("SHA-256"), "updater integrity TR");
+        var redirInfo = UpdateChecker.ParseRedirectLocation("https://github.com/ibrahim4505/Vitals/releases/tag/v0.6.0");
+        Check(redirInfo != null && redirInfo.Sha256Url == "https://github.com/ibrahim4505/Vitals/releases/download/v0.6.0/SHA256SUMS.txt", "updater sha256 url");
+        byte[] sampleBytes = System.Text.Encoding.ASCII.GetBytes("vitals-test-payload");
+        string sampleHash;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            byte[] h = sha.ComputeHash(sampleBytes);
+            var sb = new System.Text.StringBuilder(64);
+            for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+            sampleHash = sb.ToString();
+        }
+        string fakeSums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Vitals-PC-v0.6.0.zip\n" + sampleHash + "  *Vitals.exe\n";
+        Check(UpdateChecker.ParseExpectedSha256(fakeSums, "Vitals.exe") == sampleHash, "parse sha256 sums");
+        Check(UpdateChecker.ParseExpectedSha256(fakeSums, "Missing.exe") == null, "parse sha256 missing");
+        Check(UpdateChecker.VerifySha256(sampleBytes, sampleHash), "verify sha256 match");
+        Check(!UpdateChecker.VerifySha256(System.Text.Encoding.ASCII.GetBytes("tampered"), sampleHash), "verify sha256 mismatch");
+        string swapScript = UpdateChecker.BuildSwapScript(1234, @"C:\Vitals\Vitals.exe", @"C:\Vitals\Vitals.exe.new");
+        Check(swapScript.Contains("--update-failed") && swapScript.Contains("exit /b 1"), "swap script handles failure");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

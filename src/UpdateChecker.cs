@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -24,14 +25,16 @@ namespace TempPulse
     {
         None,
         Checking,
-        LatestNoTag,
         Available,
         UpToDateTag,
         NoReleaseYet,
         GitHubUnreachable,
+        UnexpectedResponse,
         CheckFailed,
         Downloading,
+        Verifying,
         Applying,
+        IntegrityFailed,
         DownloadFailed
     }
 
@@ -39,18 +42,19 @@ namespace TempPulse
     {
         public string Tag;
         public string DownloadUrl;
+        public string Sha256Url;
         public string ReleasePageUrl;
         public bool IsZip;
     }
 
     /// <summary>
     /// Lightweight, zero-dependency GitHub Releases updater.
-    /// Checks github.com/ibrahim4505/Vitals/releases/latest asynchronously, validates PE headers
-    /// before replacing Vitals.exe, and relaunches the updated binary cleanly.
+    /// Checks github.com/ibrahim4505/Vitals/releases/latest asynchronously, verifies SHA-256
+    /// checksums and PE headers before replacing Vitals.exe, and relaunches cleanly.
     /// </summary>
     internal sealed class UpdateChecker
     {
-        internal const string CurrentVersion = "0.5.4";
+        internal const string CurrentVersion = "0.6.0";
         private const string LatestWebUrl = "https://github.com/ibrahim4505/Vitals/releases/latest";
         private const string AllowedDownloadPrefix = "https://github.com/ibrahim4505/Vitals/releases/download/";
         private const string ReleasesPageFallback = "https://github.com/ibrahim4505/Vitals/releases";
@@ -91,8 +95,6 @@ namespace TempPulse
             {
                 case UpdateStatusKind.Checking:
                     return english ? "Checking for updates..." : "Güncellemeler kontrol ediliyor...";
-                case UpdateStatusKind.LatestNoTag:
-                    return english ? "You are on the latest version." : "En güncel sürümü kullanıyorsun.";
                 case UpdateStatusKind.Available:
                     return english ? ("Update available: " + a) : ("Yeni sürüm mevcut: " + a);
                 case UpdateStatusKind.UpToDateTag:
@@ -101,14 +103,20 @@ namespace TempPulse
                     return english ? "No release published yet." : "Henüz yayınlanmış yeni sürüm yok.";
                 case UpdateStatusKind.GitHubUnreachable:
                     return english ? ("Could not reach GitHub" + a + ".") : ("GitHub’a bağlanılamadı" + a + ".");
+                case UpdateStatusKind.UnexpectedResponse:
+                    return english ? "Unexpected response from GitHub. Try again." : "GitHub’dan beklenmeyen yanıt alındı. Tekrar dene.";
                 case UpdateStatusKind.CheckFailed:
                     return english ? "Update check failed." : "Güncelleme kontrolü başarısız.";
                 case UpdateStatusKind.Downloading:
                     if (downloadPercent > 0)
                         return english ? ("Downloading update... " + downloadPercent + "%") : ("Güncelleme indiriliyor... %" + downloadPercent);
                     return english ? "Downloading update..." : "Güncelleme indiriliyor...";
+                case UpdateStatusKind.Verifying:
+                    return english ? "Verifying SHA-256 checksum..." : "SHA-256 bütünlüğü doğrulanıyor...";
                 case UpdateStatusKind.Applying:
                     return english ? "Applying update and restarting..." : "Güncelleme uygulanıyor, yeniden başlatılıyor...";
+                case UpdateStatusKind.IntegrityFailed:
+                    return english ? "SHA-256 verification failed. Update cancelled." : "SHA-256 doğrulaması başarısız. Güncelleme iptal edildi.";
                 case UpdateStatusKind.DownloadFailed:
                     return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
                 default:
@@ -140,8 +148,8 @@ namespace TempPulse
                     UpdateInfo info = FetchLatestFromRedirect(10000);
                     if (info == null || string.IsNullOrEmpty(info.Tag))
                     {
-                        SetResult(UpdateState.UpToDate, null,
-                            silent ? UpdateStatusKind.None : UpdateStatusKind.LatestNoTag, "");
+                        SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
+                            silent ? UpdateStatusKind.None : UpdateStatusKind.UnexpectedResponse, "");
                     }
                     else if (IsNewerVersion(CurrentVersion, HardwareReport.BuildId, info.Tag))
                     {
@@ -228,6 +236,22 @@ namespace TempPulse
                     if (!IsValidPe64(exeBytes))
                         throw new InvalidDataException("Invalid Vitals.exe binary.");
 
+                    lock (_sync)
+                    {
+                        _statusKind = UpdateStatusKind.Verifying;
+                        _statusArg = "";
+                    }
+                    if (onChanged != null) onChanged();
+
+                    if (string.IsNullOrEmpty(info.Sha256Url) || !IsTrustedDownloadUrl(info.Sha256Url))
+                        throw new CryptographicException("Missing SHA-256 manifest URL.");
+
+                    byte[] sumsBytes = DownloadBytes(info.Sha256Url, 15000, null, 64 * 1024);
+                    string sumsText = Encoding.UTF8.GetString(sumsBytes);
+                    string expectedHash = ParseExpectedSha256(sumsText, "Vitals.exe");
+                    if (string.IsNullOrEmpty(expectedHash) || !VerifySha256(exeBytes, expectedHash))
+                        throw new CryptographicException("SHA-256 verification failed.");
+
                     File.WriteAllBytes(stagedExe, exeBytes);
 
                     lock (_sync)
@@ -240,6 +264,18 @@ namespace TempPulse
 
                     LaunchSwapAndRestart(Process.GetCurrentProcess().Id, currentExe, stagedExe);
                     if (onRequestExit != null) onRequestExit();
+                }
+                catch (CryptographicException)
+                {
+                    try { if (File.Exists(stagedExe)) File.Delete(stagedExe); } catch { }
+                    lock (_sync)
+                    {
+                        _state = UpdateState.Available;
+                        _statusKind = UpdateStatusKind.IntegrityFailed;
+                        _statusArg = "";
+                    }
+                    Interlocked.Exchange(ref _busy, 0);
+                    if (onChanged != null) onChanged();
                 }
                 catch
                 {
@@ -301,16 +337,18 @@ namespace TempPulse
             if (q >= 0) tag = tag.Substring(0, q);
             if (string.IsNullOrEmpty(tag)) return null;
             string dl = AllowedDownloadPrefix + tag + "/Vitals.exe";
+            string sha = AllowedDownloadPrefix + tag + "/SHA256SUMS.txt";
             return new UpdateInfo
             {
                 Tag = tag,
                 DownloadUrl = IsTrustedDownloadUrl(dl) ? dl : null,
+                Sha256Url = IsTrustedDownloadUrl(sha) ? sha : null,
                 ReleasePageUrl = location.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? location : ReleasesPageFallback,
                 IsZip = false
             };
         }
 
-        private static byte[] DownloadBytes(string url, int timeoutMs, Action<int> onProgress)
+        private static byte[] DownloadBytes(string url, int timeoutMs, Action<int> onProgress, long maxBytes = 25L * 1024 * 1024)
         {
             if (!IsTrustedDownloadUrl(url))
                 throw new InvalidOperationException("Untrusted update URL.");
@@ -327,7 +365,7 @@ namespace TempPulse
             using (var ms = new MemoryStream())
             {
                 long total = resp.ContentLength;
-                if (total > 25L * 1024 * 1024)
+                if (total > maxBytes)
                     throw new InvalidDataException("Update package too large.");
 
                 byte[] buf = new byte[16384];
@@ -338,7 +376,7 @@ namespace TempPulse
                 {
                     ms.Write(buf, 0, n);
                     readTotal += n;
-                    if (readTotal > 25L * 1024 * 1024)
+                    if (readTotal > maxBytes)
                         throw new InvalidDataException("Update package too large.");
                     if (total > 0 && onProgress != null)
                     {
@@ -352,6 +390,52 @@ namespace TempPulse
                 }
                 return ms.ToArray();
             }
+        }
+
+        internal static string ParseExpectedSha256(string sumsText, string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(fileName)) return null;
+            using (var reader = new StringReader(sumsText))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    string trimmed = line.Trim();
+                    if (trimmed.Length < 66) continue;
+                    int sp = trimmed.IndexOfAny(new[] { ' ', '\t' });
+                    if (sp != 64) continue;
+                    string hex = trimmed.Substring(0, 64);
+                    if (!IsHex64(hex)) continue;
+                    string name = trimmed.Substring(sp).Trim().TrimStart('*');
+                    if (string.Equals(Path.GetFileName(name), fileName, StringComparison.OrdinalIgnoreCase))
+                        return hex.ToLowerInvariant();
+                }
+            }
+            return null;
+        }
+
+        internal static bool VerifySha256(byte[] data, string expectedHex)
+        {
+            if (data == null || data.Length == 0 || !IsHex64(expectedHex)) return false;
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(data);
+                var sb = new StringBuilder(64);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return string.Equals(sb.ToString(), expectedHex, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private static bool IsHex64(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length != 64) return false;
+            for (int i = 0; i < 64; i++)
+            {
+                char c = s[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
         }
 
         internal static bool IsTrustedDownloadUrl(string url)
@@ -476,10 +560,9 @@ namespace TempPulse
             return Version.TryParse(s, out version);
         }
 
-        private static void LaunchSwapAndRestart(int pid, string targetExe, string stagedExe)
+        internal static string BuildSwapScript(int pid, string targetExe, string stagedExe)
         {
-            string scriptPath = Path.Combine(Path.GetTempPath(), "vitals_update_" + Guid.NewGuid().ToString("N") + ".cmd");
-            string script =
+            return
                 "@echo off\r\n" +
                 "chcp 65001 >nul\r\n" +
                 "setlocal\r\n" +
@@ -496,9 +579,19 @@ namespace TempPulse
                 "  move /Y \"%SRC%\" \"%DST%\" >nul 2>&1 && goto launch\r\n" +
                 "  timeout /t 1 /nobreak >nul\r\n" +
                 ")\r\n" +
+                "del /F /Q \"%SRC%\" >nul 2>&1\r\n" +
+                "start \"\" \"%DST%\" --update-failed\r\n" +
+                "del /F /Q \"%~f0\" >nul 2>&1\r\n" +
+                "exit /b 1\r\n" +
                 ":launch\r\n" +
                 "start \"\" \"%DST%\"\r\n" +
                 "del /F /Q \"%~f0\" >nul 2>&1\r\n";
+        }
+
+        private static void LaunchSwapAndRestart(int pid, string targetExe, string stagedExe)
+        {
+            string scriptPath = Path.Combine(Path.GetTempPath(), "vitals_update_" + Guid.NewGuid().ToString("N") + ".cmd");
+            string script = BuildSwapScript(pid, targetExe, stagedExe);
 
             File.WriteAllText(scriptPath, script, new UTF8Encoding(false));
             Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + scriptPath + "\"")

@@ -25,13 +25,18 @@ jobs:
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
-      - name: Package release archive
+      - name: Package release archive & SHA-256 checksums
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           $zip = "Vitals-PC-$tag.zip"
           Compress-Archive -Path ".\Vitals.exe" -DestinationPath $zip -CompressionLevel Optimal
-          Get-Item $zip, ".\Vitals.exe" | Select-Object Name, Length
+          $exeHash = (Get-FileHash -Path ".\Vitals.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sums = "$exeHash  Vitals.exe`n$zipHash  $zip`n"
+          [System.IO.File]::WriteAllText("SHA256SUMS.txt", $sums, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Item $zip, ".\Vitals.exe", ".\SHA256SUMS.txt" | Select-Object Name, Length
+          Get-Content ".\SHA256SUMS.txt"
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -40,6 +45,17 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $zip = "Vitals-PC-$tag.zip"
-          gh release create $tag $zip ".\Vitals.exe" `
+          $exeHash = (Get-FileHash -Path ".\Vitals.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = @(
+            "### Downloads & Integrity (SHA-256)",
+            "- **``Vitals.exe``** (standalone x64): ``$exeHash``",
+            "- **``$zip``**: ``$zipHash``",
+            "- Also includes ``SHA256SUMS.txt`` (verified automatically by the built-in 1-click updater).",
+            "",
+            "---"
+          ) -join "`n"
+          gh release create $tag $zip ".\Vitals.exe" ".\SHA256SUMS.txt" `
             --title "Vitals PC $tag Beta" `
+            --notes $notes `
             --generate-notes

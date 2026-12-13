@@ -187,7 +187,7 @@ namespace TempPulse
             bool en = UiText.English;
             var b = new StringBuilder(1024);
             Action<string, string> row = (label, value) => b.Append(label.PadRight(23)).Append(value).Append("\r\n");
-            b.Append("VITALS PC  v0.5.4 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
+            b.Append("VITALS PC  v0.6.0 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
             row(en ? "Vitals build" : "Vitals derlemesi", BuildId);
             b.Append("\r\n");
             row("Windows", windows);
@@ -515,6 +515,15 @@ namespace TempPulse
 
         private void OpenIssue(object sender, EventArgs args)
         {
+            string msg = en
+                ? "Your anonymized hardware report will open in your browser as a public GitHub issue draft.\n\nNo username, PC name, IP/MAC address, or serial number is included, and you can review or edit everything before submitting.\n\nOpen GitHub in your browser?"
+                : "Anonim donanım raporun tarayıcında herkese açık bir GitHub sorun taslağı olarak açılacak.\n\nKullanıcı adı, bilgisayar adı, IP/MAC veya seri numarası içermez; göndermeden önce her satırı inceleyip düzenleyebilirsin.\n\nTarayıcıda GitHub açılsın mı?";
+            string title = en ? "Report on GitHub" : "GitHub’da sorun bildir";
+            if (MessageBox.Show(this, msg, title, MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+            {
+                status.Text = en ? "Cancelled." : "İptal edildi.";
+                return;
+            }
             try
             {
                 string url = HardwareReport.BuildIssueUrl(report, en);
