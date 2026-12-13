@@ -44,6 +44,21 @@ namespace TempPulse
                 }
             }
 
+            if (updateFailed)
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                bool en = true;
+                try { en = AppSettings.Load().English; } catch { }
+                MessageBox.Show(
+                    en
+                        ? "Vitals could not replace Vitals.exe because the file was locked.\n\nClose other Vitals instances or antivirus locks and try updating again."
+                        : "Vitals.exe dosyası kilitli olduğu için güncelleme uygulanamadı.\n\nDiğer Vitals pencerelerini kapatıp güncellemeyi tekrar dene.",
+                    en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+
             bool createdNew = false;
             Mutex mutex = null;
             bool accessDenied = false;
@@ -98,24 +113,10 @@ namespace TempPulse
                         try { SetProcessDPIAware(); } catch { }
                     }
 
-                    Application.EnableVisualStyles();
-                    Application.SetCompatibleTextRenderingDefault(false);
-
-                    if (updateFailed)
+                    if (!updateFailed)
                     {
-                        bool en = true;
-                        try
-                        {
-                            en = AppSettings.Load().English;
-                        }
-                        catch { }
-                        MessageBox.Show(
-                            en
-                                ? "Vitals could not replace Vitals.exe because the file was locked.\n\nClose other Vitals instances or antivirus locks and try updating again."
-                                : "Vitals.exe dosyası kilitli olduğu için güncelleme uygulanamadı.\n\nDiğer Vitals pencerelerini kapatıp güncellemeyi tekrar dene.",
-                            en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
+                        Application.EnableVisualStyles();
+                        Application.SetCompatibleTextRenderingDefault(false);
                     }
 
                     using (var ctx = new TempPulseAppContext(forceMinimized))
