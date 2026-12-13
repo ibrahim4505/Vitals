@@ -52,6 +52,10 @@ namespace TempPulse
         private byte _msiCpuRegHi = 0xC8;
         private readonly bool _allowClevoHint;
         private readonly bool _allowThinkPadHint;
+        private readonly bool _msiHost;
+        private bool _cyborgProfile;
+        private int _scanAttempts;
+        private long _msiRetryAt;
         private bool _scanComplete;
         private bool _disposed;
         private long _lastAttachTicks;
@@ -78,6 +82,8 @@ namespace TempPulse
         {
             DetectedProfile = "";
             string combined = (deviceName ?? "") + " " + (boardVendor ?? "");
+            _msiHost = !skipProbe && (combined.IndexOf("MSI", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Micro-Star", StringComparison.OrdinalIgnoreCase) >= 0);
             _allowClevoHint =
                 combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Notebook", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -129,7 +135,7 @@ namespace TempPulse
         private bool AcquireEcMutex()
         {
             if (_ecMutex == null) return false;
-            try { return _ecMutex.WaitOne(80); }
+            try { return _ecMutex.WaitOne(_msiHost ? 0 : 80); }
             catch (AbandonedMutexException) { return true; }
             catch { return false; }
         }
@@ -144,7 +150,8 @@ namespace TempPulse
         {
             if (_disposed || _scanComplete || IsActive) return;
             long now = Stopwatch.GetTimestamp();
-            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * 5)
+            int delay = _scanAttempts >= 2 ? 30 : 5;
+            if (_lastAttachTicks != 0 && (now - _lastAttachTicks) < Stopwatch.Frequency * delay)
                 return;
             _lastAttachTicks = now;
             TryInitialize();
@@ -199,11 +206,35 @@ namespace TempPulse
             ScanOnce();
         }
 
+        // G2_1 in msi-ec lists 15K1IMS1.1. Never accept an arbitrary IMS substring.
+        internal static bool CyborgFirmware(bool msiHost, string version)
+        {
+            return msiHost && version != null && version.StartsWith("15K1IMS1.1", StringComparison.Ordinal);
+        }
+
+        private void EndFailedScan()
+        {
+            _scanComplete = !_msiHost || _scanAttempts >= 3;
+            if (_scanComplete && _handle != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(_handle);
+                _handle = INVALID_HANDLE_VALUE;
+            }
+        }
+
         private void ScanOnce()
         {
             if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
+            if (_msiHost)
+            {
+                _scanAttempts++;
+                _lastAttachTicks = Stopwatch.GetTimestamp();
+            }
             if (!AcquireEcMutex())
-                return; // Retry next tick
+            {
+                if (_msiHost) EndFailedScan();
+                return;
+            }
 
             try
             {
@@ -215,30 +246,36 @@ namespace TempPulse
                     byte b;
                     if (!ReadEcByte((byte)(0xA0 + i), out b))
                         break;
-                    if (b >= 0x20 && b <= 0x7E)
-                        fwChars[fwLen++] = (char)b;
+                    if (b < 0x20 || b > 0x7E)
+                    {
+                        if (_msiHost) break;
+                        continue;
+                    }
+                    fwChars[fwLen++] = (char)b;
                 }
                 string fwStr = fwLen > 0 ? new string(fwChars, 0, fwLen) : "";
-                if (fwStr.IndexOf("EMS", StringComparison.Ordinal) >= 0)
+                _cyborgProfile = CyborgFirmware(_msiHost, fwStr);
+                if (_cyborgProfile || fwStr.IndexOf("EMS", StringComparison.Ordinal) >= 0)
                 {
                     _mode = EcMode.Msi;
                     DetectedProfile = "MSI EC (" + fwStr + ")";
 
                     int rC8 = ReadMsiFanRpm(0xC8);
                     int rCC = ReadMsiFanRpm(0xCC);
-                    if (rCC >= 300 && rCC <= 9000 && !(rC8 >= 300 && rC8 <= 9000))
+                    if ((rCC > 0 && (_cyborgProfile || rC8 <= 0)) || (rCC == 0 && rC8 < 0))
                         _msiCpuRegHi = 0xCC;
                     else
                         _msiCpuRegHi = 0xC8;
 
                     _cachedCpuRpm = (_msiCpuRegHi == 0xCC) ? rCC : rC8;
-                    _cachedGpuRpm = ReadMsiFanRpm(0xCA);
+                    _cachedGpuRpm = ReadMsiGpuFan();
+                    _lastReadTicks = Stopwatch.GetTimestamp();
                     _scanComplete = true;
                     return;
                 }
 
                 // 2. Clevo EC Fallback (only if chassis/brand hints match AND at least one valid spinning fan)
-                if (_allowClevoHint)
+                if (_allowClevoHint && !_msiHost)
                 {
                     int cRpm = ReadClevoFanRpm(0xD0);
                     int gRpm = ReadClevoFanRpm(0xD2);
@@ -269,28 +306,27 @@ namespace TempPulse
                     }
                 }
 
-                _mode = EcMode.None;
-                _scanComplete = true;
             }
             catch
             {
                 _mode = EcMode.None;
-                _scanComplete = true;
             }
             finally
             {
                 ReleaseEcMutex();
-            }
-
-            if (_mode == EcMode.None && _handle != INVALID_HANDLE_VALUE && _handle != IntPtr.Zero)
-            {
-                try { CloseHandle(_handle); } catch { }
-                _handle = INVALID_HANDLE_VALUE;
+                if (_mode == EcMode.None) EndFailedScan();
             }
         }
 
         public void ResetRateLimit()
         {
+            if (_msiHost && !IsActive)
+            {
+                _scanComplete = false;
+                _scanAttempts = 0;
+                _lastAttachTicks = 0;
+            }
+            _msiRetryAt = 0;
             _lastReadTicks = 0;
             _cpuFailStreak = 0;
             _gpuFailStreak = 0;
@@ -306,10 +342,13 @@ namespace TempPulse
             if (_disposed) return false;
             if (!_scanComplete)
             {
-                if (_handle != INVALID_HANDLE_VALUE)
-                    ScanOnce();
+                TryAutoAttach();
                 if (!_scanComplete)
                     return false;
+                hasCpu = _cachedCpuRpm >= 0;
+                cpuRpm = _cachedCpuRpm;
+                hasGpu = _cachedGpuRpm >= 0;
+                gpuRpm = _cachedGpuRpm;
             }
             if (!IsActive) return false;
 
@@ -317,8 +356,17 @@ namespace TempPulse
             if (_lastReadTicks != 0 && (now - _lastReadTicks) < (Stopwatch.Frequency * 85L / 100L))
                 return hasCpu || hasGpu;
 
-            if (!AcquireEcMutex())
+            bool coolingDown = _msiHost && now < _msiRetryAt;
+            if (coolingDown || !AcquireEcMutex())
+            {
+                if (_msiHost && !coolingDown) _msiRetryAt = now + Stopwatch.Frequency;
+                if (_mode == EcMode.Msi && (_lastReadTicks == 0 || now - _lastReadTicks >= 3 * Stopwatch.Frequency))
+                {
+                    _cachedCpuRpm = cpuRpm = _cachedGpuRpm = gpuRpm = -1;
+                    hasCpu = hasGpu = false;
+                }
                 return hasCpu || hasGpu;
+            }
 
             try
             {
@@ -327,16 +375,16 @@ namespace TempPulse
                 if (_mode == EcMode.Msi)
                 {
                     c = ReadMsiFanRpm(_msiCpuRegHi);
-                    if (c == 0 && _msiCpuRegHi == 0xC8)
+                    if (c <= 0 && _msiCpuRegHi == 0xC8)
                     {
                         int alt = ReadMsiFanRpm(0xCC);
-                        if (alt >= 300 && alt <= 9000)
+                        if (alt > 0)
                         {
                             _msiCpuRegHi = 0xCC;
                             c = alt;
                         }
                     }
-                    g = ReadMsiFanRpm(0xCA);
+                    g = ReadMsiGpuFan();
                     _lastReadTicks = now;
                 }
                 else if (_mode == EcMode.Clevo)
@@ -442,13 +490,25 @@ namespace TempPulse
             return true;
         }
 
+        private int ReadMsiGpuFan()
+        {
+            int value = ReadMsiFanRpm(0xCA);
+            // A vacant second channel on a shared-fan chassis can read as zero.
+            return _cyborgProfile && value == 0 ? -1 : value;
+        }
+
         private int ReadMsiFanRpm(byte hiAddr)
         {
             int raw;
             if (!ReadEcWordAtomic(hiAddr, out raw))
                 return -1;
-            if (raw == 0 || raw == 0xFFFF) return 0;
-            if (raw <= 40) return 0;
+            return DecodeMsiRpm(raw);
+        }
+
+        internal static int DecodeMsiRpm(int raw)
+        {
+            if (raw == 0) return 0;
+            if (raw < 48 || raw > 1600) return -1;
             int rpm = 480000 / raw;
             return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
         }

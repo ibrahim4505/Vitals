@@ -201,7 +201,11 @@ namespace TempPulse
             if (!ramMissing && s.MultipleRamTemps && s.RamDetails != null && s.RamDetails.Contains("--"))
                 note("RAM", en ? "Only some module temperatures are available. Reopen the report after the next scan."
                     : "Bazı RAM modüllerinin sıcaklığı okunamadı. Sonraki taramadan sonra raporu yeniden aç.");
-            if (chipMissing && !chipDenied) note("PCH", ThermalHint(info.Pch, en));
+            if (chipMissing && !chipDenied)
+                note("PCH", info.Pch == "module-error-433" ?
+                    (en ? "Windows could not find the device requested by the PCH module. Sensor support or firmware access may be limited."
+                        : "Windows, PCH modülünün istediği aygıtı bulamadı. Sensör desteği veya donanım yazılımı erişimi sınırlı olabilir.")
+                    : ThermalHint(info.Pch, en));
             if (s.PchTempAvailable && s.IsBoardTemperature)
                 note(en ? "Motherboard" : "Anakart", en ? "The displayed value is the motherboard temperature. PCH temperature is unavailable."
                     : "Gösterilen değer anakart sıcaklığıdır. PCH sıcaklığı okunamadı.");
