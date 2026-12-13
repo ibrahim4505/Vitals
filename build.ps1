@@ -33,41 +33,74 @@ $sources = @(
     (Join-Path $root "src\Program.cs")
 )
 
-$resIntel = ("/resource:" + (Join-Path $root "src\res\IntelMSR.bin") + ",TempPulse.IntelMSR.bin")
-$resAmd = ("/resource:" + (Join-Path $root "src\res\AMDFamily17.bin") + ",TempPulse.AMDFamily17.bin")
-$resI801 = ("/resource:" + (Join-Path $root "src\res\SmbusI801.bin") + ",TempPulse.SmbusI801.bin")
-$resPiix4 = ("/resource:" + (Join-Path $root "src\res\SmbusPIIX4.bin") + ",TempPulse.SmbusPIIX4.bin")
-$resPch = ("/resource:" + (Join-Path $root "src\res\IntelPCHThermal.bin") + ",TempPulse.IntelPCHThermal.bin")
-$resLpc = ("/resource:" + (Join-Path $root "src\res\LpcIO.bin") + ",TempPulse.LpcIO.bin")
-$resDell = ("/resource:" + (Join-Path $root "src\res\DellSMM.bin") + ",TempPulse.DellSMM.bin")
-$resAcpiEc = ("/resource:" + (Join-Path $root "src\res\LpcACPIEC.bin") + ",TempPulse.LpcACPIEC.bin")
+$resourceNames = @(
+    "IntelMSR.bin", "AMDFamily17.bin", "SmbusI801.bin", "SmbusPIIX4.bin",
+    "IntelPCHThermal.bin", "LpcIO.bin", "DellSMM.bin", "LpcACPIEC.bin"
+)
+$resourcePaths = foreach ($name in $resourceNames) { Join-Path $root "src\res\$name" }
+$resourceArgs = foreach ($path in $resourcePaths) {
+    "/resource:$path,TempPulse." + [IO.Path]::GetFileName($path)
+}
 
-Write-Host "Vitals derleniyor..."
-& $csc `
-    /nologo `
-    /target:winexe `
-    /platform:x64 `
-    /optimize+ `
-    /utf8output `
-    "/win32icon:$iconPath" `
-    "/out:$outExe" `
-    $resIntel `
-    $resAmd `
-    $resI801 `
-    $resPiix4 `
-    $resPch `
-    $resLpc `
-    $resDell `
-    $resAcpiEc `
-    /reference:System.dll `
-    /reference:System.Core.dll `
-    /reference:System.Drawing.dll `
-    /reference:System.Windows.Forms.dll `
-    /reference:System.Management.dll `
-    $sources
+# Stamp the compiled code once. Never query Git or the filesystem from the report.
+function Get-VitalsBuildId {
+    if ((Test-Path -LiteralPath (Join-Path $root ".git")) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+        try {
+            $revision = & git -C $root rev-parse --verify HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and $revision -cmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') {
+                $changes = & git -C $root status --porcelain --untracked-files=normal -- src build.ps1 2>$null
+                if ($LASTEXITCODE -eq 0 -and -not $changes) {
+                    return "git-" + $revision.Substring(0, 12)
+                }
+            }
+        } catch {
+            # A source archive or a restricted repository can still be built.
+        }
+    }
 
-if ($LASTEXITCODE -ne 0) {
-    throw "Derleme basarisiz oldu (ExitCode=$LASTEXITCODE)"
+    # Hash input bytes in build order, excluding paths, usernames and timestamps.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $inputs = $sources + @($PSCommandPath, $iconPath) + $resourcePaths
+        $digests = foreach ($inputFile in $inputs) {
+            [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($inputFile)))
+        }
+        $digest = $sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($digests -join "")))
+        return "src-" + [BitConverter]::ToString($digest, 0, 6).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+$buildId = Get-VitalsBuildId
+Write-Host "Vitals build: $buildId"
+$stamp = Join-Path ([IO.Path]::GetTempPath()) ("Vitals-" + [Guid]::NewGuid().ToString("N") + ".cs")
+try {
+    $code = 'namespace TempPulse { internal static partial class HardwareReport { static partial void ReadBuildId(ref string id) { id = "' + $buildId + '"; } } }'
+    [IO.File]::WriteAllText($stamp, $code, [Text.Encoding]::ASCII)
+    $sources += $stamp
+    Write-Host "Vitals derleniyor..."
+    & $csc `
+        /nologo `
+        /target:winexe `
+        /platform:x64 `
+        /optimize+ `
+        /utf8output `
+        "/win32icon:$iconPath" `
+        "/out:$outExe" `
+        $resourceArgs `
+        /reference:System.dll `
+        /reference:System.Core.dll `
+        /reference:System.Drawing.dll `
+        /reference:System.Windows.Forms.dll `
+        /reference:System.Management.dll `
+        $sources
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Derleme basarisiz oldu (ExitCode=$LASTEXITCODE)"
+    }
+} finally {
+    if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
 }
 
 $info = Get-Item $outExe

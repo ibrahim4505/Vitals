@@ -19,8 +19,19 @@ namespace TempPulse
         public ReportGpu Sources;
     }
 
-    internal static class HardwareReport
+    internal static partial class HardwareReport
     {
+        // build.ps1 supplies the implementation. Direct compiler/test builds use the module ID.
+        static partial void ReadBuildId(ref string id);
+        internal static readonly string BuildId = GetBuildId();
+
+        private static string GetBuildId()
+        {
+            string id = null;
+            ReadBuildId(ref id);
+            return id ?? "exe-" + typeof(HardwareReport).Module.ModuleVersionId.ToString("N").Substring(0, 12);
+        }
+
         internal static string WindowsVersion()
         {
             // Environment.OSVersion can report 6.2 for unmanifested .NET Framework apps.
@@ -81,7 +92,9 @@ namespace TempPulse
             bool en = UiText.English;
             var b = new StringBuilder(1024);
             Action<string, string> row = (label, value) => b.Append(label.PadRight(23)).Append(value).Append("\r\n");
-            b.Append("VITALS PC  v1.0 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n\r\n");
+            b.Append("VITALS PC  v1.0 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
+            row(en ? "Vitals build" : "Vitals derlemesi", BuildId);
+            b.Append("\r\n");
             row("Windows", windows);
             row(en ? "Device model" : "Cihaz modeli", Model(info.Model));
             row("CPU", Model(s.Cpu == null ? null : s.Cpu.Name));
