@@ -925,7 +925,7 @@ namespace TempPulse
             // Never hold the sensor lock during an SCM call. Recheck the current readings
             // when formatting, as a retry may have succeeded while the report was opening.
             bool queryService;
-            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 100)) return null;
+            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 1500)) return null;
             try
             {
                 if (_disposed) return null;
@@ -933,7 +933,7 @@ namespace TempPulse
             }
             finally { System.Threading.Monitor.Exit(_pollDisposeLock); }
             PawnService service = queryService ? PawnService.Read() : new PawnService();
-            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 100)) return null;
+            if (!System.Threading.Monitor.TryEnter(_pollDisposeLock, 1500)) return null;
             try
             {
                 if (_disposed) return null;
