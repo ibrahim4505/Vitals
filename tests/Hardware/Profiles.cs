@@ -16,6 +16,12 @@ internal static partial class HardwareReplay
                 CpuFan = 3200, GpuFan = 3100, FanSource = "ASUS ACPI", RamType = "DDR4", Dimms = new int[0],
                 Bus = "no-readable-dimm", Pch = "ok", Disks = new[] { 25, 39 },
                 Measured = 7, Missing = 1, Sleeping = 3 },
+            // ACPI was available, but the report did not identify the active fan source.
+            new Profile { Model = "ASUS TUF Gaming F16 FX608JH", Cpu = 49, Gpu = 39,
+                CpuFan = 2700, GpuFan = 2900, AsusAvailable = true,
+                RamType = "DDR5", Modules = 1, RamGb = 15.6f, Speed = 4800, Dimms = new[] { 33 },
+                VramGb = 8, UsedTenths = 17, Bus = "ok", Pch = "ok", Disks = new[] { 32, 37 },
+                Measured = 11 },
             new Profile { Model = "MSI Cyborg 15 A13VE", Cpu = 40, Gpu = 38,
                 CpuFan = -1, GpuFan = -1, RamType = "DDR5", Dimms = new[] { 35, 34 },
                 Bus = "ok", Pch = "ok", Disks = new[] { 33 },

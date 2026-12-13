@@ -10,6 +10,10 @@ internal static partial class HardwareReplay
     private sealed class Profile
     {
         public string Model, RamType, Pch, Bus, FanSource;
+        public bool AsusAvailable;
+        public int Modules = 2, Speed;
+        public float RamGb;
+        public ulong VramGb = 6, UsedTenths = 5;
         public int Cpu, Gpu, CpuFan, GpuFan;
         public int[] Dimms, Disks;
         public int Measured, Missing, Sleeping;
@@ -63,6 +67,7 @@ internal static partial class HardwareReplay
             Gpu = new SensorMetric("gpu", "GPU", "GPU"),
             IsAdmin = true, CpuPowerAvailable = true, CpuPowerFromPawnIo = true,
             PawnIoInstalled = true, PawnIoActive = true, RamType = p.RamType,
+            RamTotalGb = p.RamGb, RamSpeedMhz = p.Speed,
             Drives = new List<SensorMetric>()
         };
         s.Cpu.UpdateTemp(p.Cpu, "private");
@@ -71,8 +76,9 @@ internal static partial class HardwareReplay
         {
             s.Gpu.UpdateTemp(p.Gpu, "private");
             s.GpuPowerAvailable = true;
-            // Synthetic capacity sample for the measured VRAM channel.
-            s.SetNvmlVram(6UL << 30, 1UL << 29, 11UL << 29);
+            // Reconstruct representative bytes from display precision, not raw NVML samples.
+            ulong total = p.VramGb << 30, used = (p.UsedTenths << 30) / 10;
+            s.SetNvmlVram(total, used, total - used);
         }
         var ram = new RamSamples();
         int hottest = -1;
@@ -94,7 +100,7 @@ internal static partial class HardwareReplay
             s.Drives.Add(disk);
         }
         var info = new ReportState {
-            Model = p.Model, Modules = 2, Slots = p.Dimms.Length, RamSource = "PawnIO",
+            Model = p.Model, Asus = p.AsusAvailable, Modules = p.Modules, Slots = p.Dimms.Length, RamSource = "PawnIO",
             ChipSource = "PawnIO", Pch = p.Pch, Smbus = p.Bus,
             Sources = ReportGpu.NVML, PowerState = p.Gpu < 0 ? 4 : 1
         };
@@ -118,10 +124,26 @@ internal static partial class HardwareReplay
         string details = Row(report, en ? "RAM readings" : "RAM ölçümleri");
         if (p.Dimms.Length == 0)
             check(details == null && report.Contains("smbus=" + p.Bus + ", slots=0"), "no readable DIMM");
+        else if (p.Dimms.Length == 1)
+        {
+            check(details == "RAM 1  " + p.Dimms[0] + "°C" && !s.MultipleRamTemps, "one DIMM");
+            check(!NativeSensorEngine.NeedsRamFallback(info.Modules, ram), "no missing second DIMM");
+            check(Row(report, en ? "RAM temperature" : "RAM sıcaklığı") ==
+                "OK (PawnIO, smbus=ok, slots=1)", "single slot status");
+        }
         else if (p.Dimms.Length == 2)
             check(details == "RAM 1  " + p.Dimms[0] + "°C   ·   RAM 2  " + p.Dimms[1] + "°C", "slot order");
         if (p.Gpu < 0)
             check(Row(report, "VRAM") == "SLEEPING" && report.Contains("NVML (D3/Sleeping)"), "D3");
+        if (p.Model == "ASUS TUF Gaming F16 FX608JH")
+        {
+            check(Row(report, "RAM") == "15.6 GB  DDR5 4800 MT/s  modules=1", "F16 memory");
+            check(Row(report, "VRAM") == (en ? "OK (1.7 / 8.0 GB)" : "OK (1,7 / 8,0 GB)"), "F16 VRAM");
+            check(Row(report, en ? "PCH temperature" : "PCH sıcaklığı") == "OK (PawnIO, pch=ok)", "F16 PCH");
+            check(Row(report, "CPU fan") == "OK (2700 RPM)" && Row(report, "GPU fan") == "OK (2900 RPM)", "F16 fans");
+            check(Row(report, "ASUS ACPI") == "AVAILABLE" &&
+                Row(report, en ? "Fan source" : "Fan kaynağı") == "CPU=--  GPU=--", "do not infer fan source");
+        }
         if (p.FanSource == "ASUS ACPI")
         {
             check(Row(report, "CPU fan") == "OK (3200 RPM)" && Row(report, "GPU fan") == "OK (3100 RPM)", "dual fans");
