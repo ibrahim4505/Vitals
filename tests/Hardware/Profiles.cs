@@ -34,11 +34,65 @@ internal static partial class HardwareReplay
         };
     }
 
+    // Katana GF76 report + Device Manager observation. The load/VRAM below are deliberately
+    // conflicting synthetic data and must not be displayed under the disabled RTX.
+    private static void Katana(Action<bool, string> expect, bool en)
+    {
+        const string rtx = "NVIDIA GeForce RTX 3050 Laptop GPU";
+        const string intel = "Intel UHD Graphics";
+        var best = new NativeSensorEngine.GpuCandidate();
+        best.Consider(intel, 0, 0);
+        best.Consider(rtx, 4UL << 30, 43);
+        best.Consider(intel, 0, 0);
+        expect(best.Name == rtx && best.Problem == 43, "selected RTX owns Code 43");
+        var healthy = new NativeSensorEngine.GpuCandidate();
+        healthy.Consider(intel, 0, 22);
+        healthy.Consider(rtx, 4UL << 30, 0);
+        expect(healthy.Name == rtx && healthy.Problem == 0, "no inherited iGPU error");
+
+        var s = new SystemSnapshot {
+            Gpu = new SensorMetric("gpu", "GPU", rtx), GpuProblemCode = best.Problem,
+            GpuLoadAvailable = true, GpuLoadPercent = 5, GpuPowerAvailable = true,
+            CpuFanAvailable = true, CpuFanRpm = 6760, GpuFanAvailable = true, GpuFanRpm = 6000
+        };
+        s.SetCounterVram(0, 4, false);
+        s.Gpu.SetUnavailable("Uyku modunda");
+        var info = new ReportState {
+            Model = "MSI Katana GF76 12UC", PowerState = 4, Sources = ReportGpu.Counters,
+            CpuFanSource = "MSI EC", GpuFanSource = "MSI EC", MsiStatus = "17L4EMS1.112  CPU=ok GPU=ok"
+        };
+        string report = HardwareReport.Format(s, info, "--");
+        expect(!report.Contains("Counters") && !report.Contains("SLEEPING") &&
+            Row(report, "VRAM") == "UNAVAILABLE", "Code 43 overrides counters and sleep");
+        expect(Row(report, en ? "GPU temperature" : "GPU sıcaklığı") == "UNAVAILABLE" &&
+            Row(report, en ? "GPU power" : "GPU gücü") == "UNAVAILABLE", "no other GPU telemetry");
+        expect(Row(report, "GPU fan") == "OK (6000 RPM)" && report.Contains(info.MsiStatus), "EC independent of Windows GPU status");
+        expect(!report.Contains(en ? "Check sensor support" : "sensör desteğini kontrol et"), "no generic sensor hint");
+        uint[] codes = { 10, 22, 28, 31, 43, 99 };
+        string[] hints = en ? new[] { "could not start", "disabled", "not installed", "could not load", "stopped the GPU", "reported a GPU problem" }
+                            : new[] { "başlatamadı", "devre dışı", "yüklü değil", "yükleyemedi", "kartını durdurdu", "kartında bir sorun" };
+        for (int i = 0; i < codes.Length; i++)
+        {
+            s.GpuProblemCode = codes[i];
+            report = HardwareReport.Format(s, info, "--");
+            expect(Row(report, en ? "GPU status" : "GPU durumu") ==
+                (en ? "ERROR (Windows Code " : "ERROR (Windows Kod ") + codes[i] + ")" &&
+                report.Contains(hints[i]), "Windows GPU code " + codes[i]);
+        }
+        s.GpuProblemCode = 0;
+        s.Gpu.UpdateTemp(42, "");
+        report = HardwareReport.Format(s, info, "--");
+        expect(report.Contains("Counters") && !report.Contains("ERROR (Windows") &&
+            Row(report, "VRAM").StartsWith("OK"), "healthy adapter retains counters");
+    }
+
     private static void Synthetic(Action<bool, string> check)
     {
         bool en = UiText.English;
         string lang = en ? "EN" : "TR";
         Action<bool, string> expect = (ok, msg) => check(ok, "synthetic / " + lang + " / " + msg);
+
+        Katana(expect, en);
 
         // Game Garaj-inspired 11-channel layout. All numerical readings here are synthetic.
         Replay(new Profile { Model = "Synthetic dual DDR5", Cpu = 55, Gpu = 48,

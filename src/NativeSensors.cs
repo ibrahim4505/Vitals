@@ -290,6 +290,12 @@ namespace TempPulse
         public string DeviceShortName { get; set; }
         public string CpuShortName { get; set; }
         public string GpuShortName { get; set; }
+        // Cached at device discovery. Zero includes missing WMI data.
+        internal uint GpuProblemCode { get; set; }
+        internal string GpuProblemLabel
+        {
+            get { return (UiText.English ? "Code " : "Kod ") + GpuProblemCode; }
+        }
         public bool IsDesktop { get; set; }
         public bool IsIntegratedGpu { get; set; }
 
@@ -574,11 +580,13 @@ namespace TempPulse
             else
             {
                 if (!_isDesktop) FindNvidiaNode();
-                _nvApiFan = new NvApiFanReader();
+                if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader();
             }
             _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
             _laptopEcFan = new PawnIoLaptopEcFan(_isDesktop || _asusFanReader.IsAvailable, _deviceName, _boardVendor);
             Snapshot.Gpu = new SensorMetric("gpu", "GPU", _gpuName);
+            if (Snapshot.GpuProblemCode != 0)
+                ClearGpuReadings("Windows GPU");
 
             Snapshot.DeviceName = _deviceName;
             Snapshot.DeviceShortName = _deviceShortName;
@@ -2190,7 +2198,8 @@ namespace TempPulse
             try
             {
                 string match = null;
-                using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_VideoController"))
+                uint problem = 0;
+                using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID, ConfigManagerErrorCode FROM Win32_VideoController"))
                 using (var adapters = search.Get())
                 {
                     foreach (ManagementObject adapter in adapters)
@@ -2200,8 +2209,10 @@ namespace TempPulse
                         if (id == null || !id.StartsWith(@"PCI\VEN_10DE&", StringComparison.OrdinalIgnoreCase)) continue;
                         if (match != null) return; // Multiple NVIDIA adapters: do not guess the NVML index.
                         match = id;
+                        problem = ReadProblemCode(adapter);
                     }
                 }
+                Snapshot.GpuProblemCode = problem;
                 _nvidiaInstance = match;
                 LocateNvidiaNode();
             }
@@ -2324,6 +2335,8 @@ namespace TempPulse
 
         private void PollNvml()
         {
+            // A stopped adapter must not inherit activity from the working iGPU.
+            if (Snapshot.GpuProblemCode != 0) return;
             long nowTicks = Stopwatch.GetTimestamp();
             int devicePower = 0;
             if (!_isDesktop && _nvmlWasActive)
@@ -2584,17 +2597,58 @@ namespace TempPulse
             return wmi < 0xFFF00000UL ? wmi : 0;
         }
 
+        private static uint ReadProblemCode(ManagementObject adapter)
+        {
+            try
+            {
+                object raw = adapter["ConfigManagerErrorCode"];
+                return raw is uint && (uint)raw < 65536 ? (uint)raw : 0;
+            }
+            catch (ManagementException) { return 0; }
+        }
+
+        // Keep the problem code on the same row as the name and memory, regardless of enumeration order.
+        internal struct GpuCandidate
+        {
+            internal string Name;
+            internal ulong Capacity;
+            internal uint Problem;
+            private bool _discrete;
+
+            internal void Consider(string name, ulong effRam, uint problem)
+            {
+                float ramGb = (float)(effRam / (1024.0 * 1024.0 * 1024.0));
+
+                bool integrated = IsLikelyIntegratedGpu(name, ramGb);
+                bool isDiscrete = !integrated &&
+                                  (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   name.IndexOf("Arc", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   name.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   name.IndexOf("GTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                if (Name != null && (_discrete && !isDiscrete ||
+                    _discrete == isDiscrete && effRam <= Capacity)) return;
+                Name = name;
+                Capacity = effRam;
+                _discrete = isDiscrete;
+                Problem = problem;
+            }
+        }
+
         private void InitGenericGpuFallback()
         {
             try
             {
+                string intelName = _intelIgcl != null && _intelIgcl.IsActive ? _intelIgcl.DeviceName : null;
+                int intelMatches = 0;
+                uint intelProblem = 0;
                 // Detect primary discrete/integrated GPU name & VRAM from WMI (one-time at startup)
-                using (var searcher = new ManagementObjectSearcher("SELECT Name, AdapterRAM FROM Win32_VideoController"))
+                using (var searcher = new ManagementObjectSearcher("SELECT Name, AdapterRAM, ConfigManagerErrorCode FROM Win32_VideoController"))
                 using (var results = searcher.Get())
                 {
-                    string bestName = null;
-                    ulong bestRam = 0;
-                    bool bestIsDiscrete = false;
+                    var best = new GpuCandidate();
                     foreach (ManagementObject obj in results)
                     {
                         using (obj)
@@ -2609,30 +2663,21 @@ namespace TempPulse
                             ulong regVramBytes = TryReadRegistryVramBytes(name);
                             // AdapterRAM is a DWORD. A saturated value is not a measured 4 GiB capacity.
                             ulong effRam = DedicatedBytes(regVramBytes, ram);
-                            float ramGb = (float)(effRam / (1024.0 * 1024.0 * 1024.0));
-
-                            bool integrated = IsLikelyIntegratedGpu(name, ramGb);
-                            bool isDiscrete = !integrated &&
-                                              (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                               name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                               name.IndexOf("Arc", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                               name.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                               name.IndexOf("GTX", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                               name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                            if (bestName == null ||
-                                (isDiscrete && !bestIsDiscrete) ||
-                                (isDiscrete == bestIsDiscrete && effRam > bestRam))
+                            uint problem = ReadProblemCode(obj);
+                            best.Consider(name, effRam, problem);
+                            if (string.Equals(name, intelName, StringComparison.OrdinalIgnoreCase))
                             {
-                                bestName = name;
-                                bestRam = effRam;
-                                bestIsDiscrete = isDiscrete;
+                                intelMatches++;
+                                intelProblem = problem;
                             }
                         }
                     }
 
+                    string bestName = best.Name;
+                    ulong bestRam = best.Capacity;
                     if (!string.IsNullOrEmpty(bestName))
                     {
+                        Snapshot.GpuProblemCode = best.Problem;
                         _gpuName = bestName.Replace("(R)", "").Replace("(TM)", "").Trim();
                         if (bestRam > 0)
                             _gpuFallbackTotalVramGb = (float)(bestRam / (1024.0 * 1024.0 * 1024.0));
@@ -2652,7 +2697,11 @@ namespace TempPulse
                         (_gpuName == "GPU" || (_intelIgcl.IsDiscrete && _isIntegratedGpu)))
                     {
                         _gpuFallbackTotalVramGb = 0;
-                        _gpuName = _intelIgcl.DeviceName.Replace("(R)", "").Replace("(TM)", "").Trim();
+                        string selected = intelName.Replace("(R)", "").Replace("(TM)", "").Trim();
+                        // Never transfer an error from a different GPU to an IGCL override.
+                        if (!string.Equals(_gpuName, selected, StringComparison.OrdinalIgnoreCase))
+                            Snapshot.GpuProblemCode = intelMatches == 1 ? intelProblem : 0;
+                        _gpuName = selected;
                         _isIntegratedGpu = !_intelIgcl.IsDiscrete;
                     }
                     _gpuFallbackActive = true;
@@ -2664,6 +2713,8 @@ namespace TempPulse
                     _isIntegratedGpu = !_intelIgcl.IsDiscrete;
                     _gpuCounterKey = AdapterKey(_intelIgcl.AdapterLuid);
                 }
+
+                if (Snapshot.GpuProblemCode != 0) return;
 
                 // Windows 10/11 native GPU Adapter Memory counter (Dedicated for dGPU, Shared for iGPU)
                 if (PerformanceCounterCategory.Exists("GPU Adapter Memory"))
@@ -3279,14 +3330,15 @@ namespace TempPulse
                 { gpuPct = _nvmlFanPercent; pctSource = "NVML"; }
 
             // Priority 5: HWiNFO SM2 / Afterburner MAHM Shared Memory fallback (throttled on miss)
-            if (cpuRpm < 0 || (gpuRpm < 0 && gpuPct < 0))
+            bool allowSharedGpu = Snapshot.GpuProblemCode == 0;
+            if (cpuRpm < 0 || (allowSharedGpu && gpuRpm < 0 && gpuPct < 0))
             {
                 int fbCpuRpm, fbGpuRpm, fbGpuPct;
                 string fbRpmSource, fbPctSource;
                 TryReadFallbackFans(out fbCpuRpm, out fbGpuRpm, out fbGpuPct, out fbRpmSource, out fbPctSource);
                 if (cpuRpm < 0 && ValidFanRpm(fbCpuRpm)) { cpuRpm = fbCpuRpm; cpuSource = "HWiNFO"; }
-                if (gpuRpm < 0 && ValidFanRpm(fbGpuRpm)) { gpuRpm = fbGpuRpm; rpmSource = fbRpmSource; }
-                if (gpuPct < 0 && fbGpuPct >= 0 && fbGpuPct <= 100) { gpuPct = fbGpuPct; pctSource = fbPctSource; }
+                if (allowSharedGpu && gpuRpm < 0 && ValidFanRpm(fbGpuRpm)) { gpuRpm = fbGpuRpm; rpmSource = fbRpmSource; }
+                if (allowSharedGpu && gpuPct < 0 && fbGpuPct >= 0 && fbGpuPct <= 100) { gpuPct = fbGpuPct; pctSource = fbPctSource; }
             }
 
             _report.CpuFanSource = cpuSource;

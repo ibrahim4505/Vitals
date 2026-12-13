@@ -117,14 +117,16 @@ namespace TempPulse
             sensor(en ? "CPU temperature" : "CPU sıcaklığı", Temp(s.Cpu));
             sensor(en ? "CPU power" : "CPU gücü", !s.CpuPowerAvailable ? State(false) :
                 s.CpuPowerEstimated ? "ESTIMATED" : State(true, s.CpuPowerFromPawnIo ? "PawnIO" : info.CpuSource));
-            bool asleep = s.Gpu != null && !s.Gpu.Available && s.Gpu.UnavailableReason == "Uyku modunda";
-            string gpu = info.Sources == ReportGpu.None ? State(false) : info.Sources.ToString();
+            bool blocked = s.GpuProblemCode != 0;
+            bool asleep = !blocked && s.Gpu != null && !s.Gpu.Available && s.Gpu.UnavailableReason == "Uyku modunda";
+            string gpu = blocked || info.Sources == ReportGpu.None ? State(false) : info.Sources.ToString();
             if (asleep) gpu += info.PowerState >= 2 && info.PowerState <= 4
                 ? " (D" + (info.PowerState - 1) + "/Sleeping)" : " (Sleeping)";
             row(en ? "GPU source" : "GPU kaynağı", gpu);
-            sensor(en ? "GPU temperature" : "GPU sıcaklığı", asleep ? "SLEEPING" : Temp(s.Gpu));
-            sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(s.GpuPowerAvailable));
-            sensor("VRAM", asleep ? "SLEEPING" : State(s.VramAvailable, s.VramAvailable ?
+            if (blocked) row(en ? "GPU status" : "GPU durumu", "ERROR (Windows " + s.GpuProblemLabel + ")");
+            sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
+            sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(!blocked && s.GpuPowerAvailable));
+            sensor("VRAM", asleep ? "SLEEPING" : State(!blocked && s.VramAvailable, !blocked && s.VramAvailable ?
                 SystemSnapshot.MemoryText(s.VramUsedGb, s.VramTotalGb) : null));
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
                 (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + (info.Smbus ?? "--") + ", slots=" + info.Slots));
@@ -202,6 +204,20 @@ namespace TempPulse
         }
 
         // Reuse this report's snapshot. Never parse logs or issue probes from the preview.
+        private static string GpuProblemHint(uint code, bool en)
+        {
+            switch (code)
+            {
+                case 10: return en ? "Windows could not start the GPU." : "Windows ekran kartını başlatamadı.";
+                case 22: return en ? "The GPU is disabled in Windows." : "Ekran kartı Windows’ta devre dışı.";
+                case 28: return en ? "The GPU driver is not installed." : "Ekran kartı sürücüsü yüklü değil.";
+                case 31: return en ? "Windows could not load the GPU driver." : "Windows ekran kartı sürücüsünü yükleyemedi.";
+                case 43: return en ? "Windows stopped the GPU after a reported problem."
+                    : "Windows, bildirilen bir sorun nedeniyle ekran kartını durdurdu.";
+                default: return en ? "Windows reported a GPU problem." : "Windows ekran kartında bir sorun bildirdi.";
+            }
+        }
+
         private static void AppendDiagnostics(StringBuilder b, SystemSnapshot s, ReportState info, bool asleep, bool en)
         {
             Action<string, string> note = (label, message) =>
@@ -239,7 +255,11 @@ namespace TempPulse
                 (s.CpuPowerEstimated || ramMissing || chipMissing) && !ramDenied && !chipDenied)
                 note("PawnIO", en ? "The driver was not detected. Some direct readings may be unavailable."
                     : "Sürücü algılanmadı. Bazı sensörlere doğrudan erişilemeyebilir.");
-            if (asleep)
+            if (s.GpuProblemCode != 0)
+                note("GPU", GpuProblemHint(s.GpuProblemCode, en) + (en ?
+                    " Check Device Manager. Restart Vitals after changes." :
+                    " Aygıt Yöneticisi’ni kontrol et. Değişiklikten sonra Vitals’ı yeniden başlat."));
+            else if (asleep)
                 note("GPU", en ? "The GPU is asleep. Readings resume when it wakes. No action needed."
                     : "Ekran kartı uykuda. Uyandığında ölçümler devam eder. İşlem yapmana gerek yok.");
             else if (s.Gpu == null || !s.Gpu.Available)
