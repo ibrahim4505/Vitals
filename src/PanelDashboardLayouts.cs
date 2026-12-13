@@ -326,11 +326,13 @@ namespace TempPulse
             return active[_selectedDriveIdx];
         }
 
-        private static string FormatGpuFan(SystemSnapshot snap)
+        internal static string FormatGpuFan(SystemSnapshot snap)
         {
-            if (!snap.GpuFanAvailable) return null;
+            if (snap == null || !snap.GpuFanAvailable) return null;
+            if (snap.GpuFanRpm >= 0 && snap.GpuFanPercent >= 0 && snap.GpuFanPercent <= 100)
+                return string.Format("{0} RPM · {1}", snap.GpuFanRpm, UiText.Percent(snap.GpuFanPercent));
             if (snap.GpuFanRpm >= 0) return string.Format("{0} RPM", snap.GpuFanRpm);
-            if (snap.GpuFanPercent >= 0) return string.Format(UiText.Get("FAN %{0}"), snap.GpuFanPercent);
+            if (snap.GpuFanPercent >= 0 && snap.GpuFanPercent <= 100) return string.Format(UiText.Get("FAN %{0}"), snap.GpuFanPercent);
             return null;
         }
 

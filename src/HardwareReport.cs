@@ -187,7 +187,7 @@ namespace TempPulse
             bool en = UiText.English;
             var b = new StringBuilder(1024);
             Action<string, string> row = (label, value) => b.Append(label.PadRight(23)).Append(value).Append("\r\n");
-            b.Append("VITALS PC  v0.5.3 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
+            b.Append("VITALS PC  v0.5.4 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
             row(en ? "Vitals build" : "Vitals derlemesi", BuildId);
             b.Append("\r\n");
             row("Windows", windows);
@@ -236,7 +236,9 @@ namespace TempPulse
             if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
             sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
             sensor("GPU fan", State(s.GpuFanAvailable, !s.GpuFanAvailable ? null :
-                s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
+                s.GpuFanRpm >= 0 && s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100
+                    ? s.GpuFanRpm + " RPM (" + s.GpuFanPercent + "%)"
+                    : s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
             // Only reader-controlled labels. No exception messages or WMI payloads.
             row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (s.CpuFanAvailable ? info.CpuFanSource ?? "--" : "--") +
                 "  GPU=" + (s.GpuFanAvailable ? info.GpuFanSource ?? "--" : "--"));

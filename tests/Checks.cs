@@ -344,7 +344,7 @@ class Checks
             string text = HardwareReport.Format(s, info, "10 (build 19045)");
             string build = HardwareReport.BuildId;
             Check(System.Text.RegularExpressions.Regex.IsMatch(build, @"\A(git|src|exe)-[0-9a-f]{12}\z"), "safe build ID");
-            Check(text.StartsWith("VITALS PC  v0.5.3 Beta  /  Hardware report\r\n" +
+            Check(text.StartsWith("VITALS PC  v0.5.4 Beta  /  Hardware report\r\n" +
                 "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
@@ -371,7 +371,7 @@ class Checks
             info.Model = "ASUS TUF Gaming F15 FX506HM";
             UiText.English = false;
             string tr = HardwareReport.Format(s, info, "11 (build 22631)");
-            Check(tr.StartsWith("VITALS PC  v0.5.3 Beta  /  Donanım raporu\r\n" +
+            Check(tr.StartsWith("VITALS PC  v0.5.4 Beta  /  Donanım raporu\r\n" +
                 "Vitals derlemesi".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "same build in Turkish");
             Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
             Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
@@ -641,6 +641,22 @@ class Checks
         string issueEn = HardwareReport.BuildIssueUrl(
             "VITALS PC  v0.5.3 Beta  /  Hardware report\r\nDevice model           --\r\n", true);
         Check(issueEn.Contains("Sensor%20%2F%20hardware%20report") && !issueEn.Contains("--&body="), "omit placeholder model from title");
+        bool fanEng = UiText.English;
+        try
+        {
+            var fs = new SystemSnapshot { GpuFanAvailable = true, GpuFanRpm = 1850, GpuFanPercent = 48 };
+            UiText.English = false;
+            Check(PanelDashboardRenderer.FormatGpuFan(fs) == "1850 RPM · %48", "TR GPU fan RPM + real percent");
+            UiText.English = true;
+            Check(PanelDashboardRenderer.FormatGpuFan(fs) == "1850 RPM · 48%", "EN GPU fan RPM + real percent");
+            fs.GpuFanPercent = -1;
+            Check(PanelDashboardRenderer.FormatGpuFan(fs) == "1850 RPM", "RPM-only hides percent");
+            fs.GpuFanRpm = -1; fs.GpuFanPercent = 52;
+            Check(PanelDashboardRenderer.FormatGpuFan(fs) == "FAN 52%", "percent-only GPU fan");
+            var fRep = HardwareReport.Format(new SystemSnapshot { GpuFanAvailable = true, GpuFanRpm = 1850, GpuFanPercent = 48 }, new ReportState(), "--");
+            Check(fRep.Contains("OK (1850 RPM (48%))"), "report shows GPU fan RPM and percent");
+        }
+        finally { UiText.English = fanEng; }
         Check(UpdateChecker.IsValidPe64(fakePe), "valid PE header");
         fakePe[0] = 0;
         Check(!UpdateChecker.IsValidPe64(fakePe), "reject corrupt binary");
