@@ -1821,9 +1821,11 @@ namespace TempPulse
             int updBtnW = Math.Max(148, (int)Math.Ceiling(g.MeasureString(updLabel, _fMicro).Width) + 22);
             if (updBtnW > 220) updBtnW = 220;
 
+            bool needsPawnRepair = snap.PawnIoInstalled && !snap.PawnIoActive && snap.IsAdmin;
+            int pawnBtnW = !snap.PawnIoInstalled ? 176 : (needsPawnRepair ? 124 : 0);
             int availBtnW = Math.Max(160, fullW - 40);
             int simX = 0, actionRows = 1;
-            int[] leftWidths = { 126, updBtnW, !snap.PawnIoInstalled ? 176 : 0, !snap.IsAdmin ? 152 : 0 };
+            int[] leftWidths = { 126, updBtnW, pawnBtnW, !snap.IsAdmin ? 152 : 0 };
             for (int i = 0; i < leftWidths.Length; i++)
             {
                 if (leftWidths[i] == 0) continue;
@@ -1843,7 +1845,7 @@ namespace TempPulse
             VitalsBranding.DrawVLogo(g, new RectangleF(c1.X + 16, c1.Y + 16, 55, 54));
 
             using (SolidBrush tb = new SolidBrush(TextPrimary))
-                g.DrawString("VITALS PC  v0.5.2", _fTitle, tb, c1.X + 82, c1.Y + 18);
+                g.DrawString("VITALS PC  v0.5.3", _fTitle, tb, c1.X + 82, c1.Y + 18);
 
             Rectangle aboutBeta = new Rectangle(c1.X + 244, c1.Y + 20, 52, 21);
             PanelDashboardRenderer.FillRoundRect(g, aboutBeta, 5f, Color.FromArgb(30, Accent), Accent, 1f);
@@ -1895,6 +1897,16 @@ namespace TempPulse
                 if (curBx + 176 > maxRight) { curBx = c1.X + 20; curBy += 36; }
                 DrawActionPill(g, "about_pawnio", new Rectangle(curBx, curBy, 176, 28), UiText.Get("PawnIO kur (CPU W / Fan)"), Accent, Accent, () => { if (_onInstallPawnIo != null) _onInstallPawnIo(); });
                 curBx += 186;
+            }
+            else if (needsPawnRepair)
+            {
+                if (curBx + 124 > maxRight) { curBx = c1.X + 20; curBy += 36; }
+                DrawActionPill(g, "about_pawnio_repair", new Rectangle(curBx, curBy, 124, 28), UiText.Get("PawnIO onar"), Accent, Accent, () =>
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://pawnio.eu/") { UseShellExecute = true }); }
+                    catch { }
+                });
+                curBx += 134;
             }
             if (!snap.IsAdmin)
             {

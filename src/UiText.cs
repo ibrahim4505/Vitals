@@ -321,6 +321,7 @@ namespace TempPulse
             { "Pencere boyutu (orantılı)", "Window size (proportional)" },
             { "Alarm eşiği (70°C – 99°C)", "Alert threshold (70°C – 99°C)" },
             { "PawnIO kur (CPU W / Fan)", "Install PawnIO (CPU W / Fan)" },
+            { "PawnIO onar", "Repair PawnIO" },
             { "Yönetici olarak aç", "Run as admin" },
             { "Uygulamadan çık", "Exit Vitals" },
             { "Canlı sistem ve sensör tanılama", "Live system & sensor diagnostics" },

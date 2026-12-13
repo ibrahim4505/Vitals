@@ -187,7 +187,7 @@ namespace TempPulse
             bool en = UiText.English;
             var b = new StringBuilder(1024);
             Action<string, string> row = (label, value) => b.Append(label.PadRight(23)).Append(value).Append("\r\n");
-            b.Append("VITALS PC  v0.5.2 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
+            b.Append("VITALS PC  v0.5.3 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
             row(en ? "Vitals build" : "Vitals derlemesi", BuildId);
             b.Append("\r\n");
             row("Windows", windows);
@@ -413,6 +413,36 @@ namespace TempPulse
                 throw new ArgumentException("TXT");
             File.WriteAllText(path, report, new UTF8Encoding(true));
         }
+
+        internal static string BuildIssueUrl(string report, bool en)
+        {
+            string model = null;
+            if (!string.IsNullOrEmpty(report))
+            {
+                foreach (string line in report.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None))
+                {
+                    if (line.StartsWith("Device model", StringComparison.Ordinal) ||
+                        line.StartsWith("Cihaz modeli", StringComparison.Ordinal))
+                    {
+                        string val = line.Length > 23 ? line.Substring(23).Trim() : "";
+                        if (!string.IsNullOrEmpty(val) && val != "--") model = val;
+                        break;
+                    }
+                }
+            }
+
+            string title = (en ? "Sensor / hardware report" : "Donanım / sensör bildirimi") +
+                (string.IsNullOrEmpty(model) ? "" : ": " + model);
+            string safeReport = report ?? "";
+            if (safeReport.Length > 3200) safeReport = safeReport.Substring(0, 3200) + "\r\n...";
+            string body = (en
+                ? "### What happened?\n(Describe the issue briefly here)\n\n### Hardware report\n```text\n"
+                : "### Ne oldu?\n(Sorunu kısaca buraya yaz)\n\n### Donanım raporu\n```text\n") +
+                safeReport.TrimEnd() + "\n```\n";
+
+            return "https://github.com/ibrahim4505/Vitals/issues/new?title=" +
+                Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(body);
+        }
     }
 
     internal sealed class HardwareReportDialog : Form
@@ -462,11 +492,13 @@ namespace TempPulse
             var close = ActionButton(en ? "Close" : "Kapat", theme, false);
             close.DialogResult = DialogResult.Cancel;
             CancelButton = close;
+            var issue = ActionButton(en ? "Report on GitHub" : "GitHub’da sorun bildir", theme, false);
             var save = ActionButton(en ? "Save as TXT" : "TXT olarak kaydet", theme, false);
             var copy = ActionButton(en ? "Copy report" : "Raporu kopyala", theme, true);
+            issue.Click += OpenIssue;
             save.Click += SaveReport;
             copy.Click += CopyReport;
-            buttons.Controls.AddRange(new Control[] {close, save, copy});
+            buttons.Controls.AddRange(new Control[] {close, issue, save, copy});
             Shown += delegate { preview.Select(0, 0); };
         }
 
@@ -477,6 +509,20 @@ namespace TempPulse
                 ForeColor = primary ? theme.AccentText : theme.TextPrimary, UseVisualStyleBackColor = false };
             button.FlatAppearance.BorderColor = primary ? theme.Accent : theme.BorderOuter;
             return button;
+        }
+
+        private void OpenIssue(object sender, EventArgs args)
+        {
+            try
+            {
+                string url = HardwareReport.BuildIssueUrl(report, en);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                status.Text = en ? "Opened GitHub issue page." : "GitHub sorun bildirimi açıldı.";
+            }
+            catch
+            {
+                status.Text = en ? "Could not open browser. Copy the report instead." : "Tarayıcı açılamadı. Raporu kopyalayabilirsin.";
+            }
         }
 
         private void CopyReport(object sender, EventArgs args)
