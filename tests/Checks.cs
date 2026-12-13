@@ -254,6 +254,43 @@ class Checks
         policy.Observe(14 * hz, true);
         policy.Observe(16 * hz, false);
         Check(!policy.Quiet && policy.ShouldRead(16 * hz + 1, 1), "active restores normal cadence");
+        var probe = new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "test") };
+        probe.Gpu.UpdateTemp(43, "old");
+        probe.Gpu.SetUnavailable("sleep");
+        Check(!probe.Gpu.Available && string.IsNullOrEmpty(probe.Gpu.Subtitle), "no stale subtitle");
+        Check(probe.Gpu.MaxC == 43 && probe.Gpu.UnavailableReason == "sleep", "preserve stats and reason");
+        var trace = new NativeSensorEngine.WakeTrace();
+        trace.Observe(0, 4, State.Sleeping, probe);
+        probe.Gpu.UpdateTemp(58, "first");
+        probe.GpuPowerAvailable = true;
+        probe.GpuPowerWatts = 6.101f;
+        trace.Observe(hz, 1, State.Ready, probe);
+        Check(trace.Take() == null && probe.Gpu.Subtitle == "first", "live first sample before comparison");
+        probe.Gpu.UpdateTemp(43, "next");
+        probe.GpuPowerWatts = 21.001f;
+        var thread = System.Threading.Thread.CurrentThread;
+        var original = thread.CurrentCulture;
+        try
+        {
+            thread.CurrentCulture = new System.Globalization.CultureInfo("tr-TR");
+            trace.Observe(hz + (hz + 3) / 4, 1, State.Ready, probe);
+            string pair = trace.Take();
+            Check(pair.Contains("firstC=58 firstW=6.101 ") && pair.Contains("nextC=43 nextW=21.001"), "invariant wake pair");
+            Check(pair.Contains("nextMs=250 ") && trace.Take() == null, "one pair per wake");
+        }
+        finally { thread.CurrentCulture = original; }
+        trace.Observe(2 * hz, 1, State.Ready, probe);
+        Check(trace.Take() == null && probe.Gpu.MaxC == 58, "continuous D0 keeps real maxima");
+        trace.Observe(3 * hz, 4, State.Sleeping, probe);
+        trace.Observe(4 * hz, 1, State.Ready, probe);
+        trace.Observe(10 * hz, 1, State.Ready, probe);
+        Check(trace.Take() == null, "ignore long gaps");
+        trace.Observe(11 * hz, 4, State.Sleeping, probe);
+        trace.Observe(12 * hz, 1, State.Ready, probe);
+        probe.Gpu.SetUnavailable("sleep");
+        probe.GpuPowerAvailable = false;
+        trace.Observe(13 * hz, 4, State.Sleeping, probe);
+        Check(trace.Take().Contains("nextState=Sleeping nextC=-1 nextW=-1"), "brief wake returns to sleep");
 
         var snap = new SystemSnapshot { CpuPowerWatts = 20 };
         Check(snap.FormatCpuPower("{0:0}W") == "20W", "measured");

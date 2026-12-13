@@ -211,6 +211,7 @@ namespace TempPulse
             {
                 _available = false;
                 _unavailableReason = reason;
+                _subtitle = string.Empty;
             }
         }
 
@@ -411,6 +412,7 @@ namespace TempPulse
         private uint _nvidiaNode;
         private bool _hasNvidiaNode;
         private long _lastGpuDiagnostic;
+        private WakeTrace _wakeTrace;
 
         private long _lastNvmlReinitTicks;
         private int _adlFanRpm = -1;
@@ -715,6 +717,7 @@ namespace TempPulse
             _nvmlFanUnsupported = false;
             _nvmlFanFailStreak = 0;
             _nvmlGpuSleeping = false;
+            _wakeTrace = new WakeTrace();
             _gpuPowerHistCount = 0;
             _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
@@ -2199,16 +2202,60 @@ namespace TempPulse
             }
         }
 
+        // Capture consecutive observations before the two-second log throttle.
+        // No extra driver queries, no suppression of real short-lived loads.
+        internal struct WakeTrace
+        {
+            private bool _wasD3, _pending;
+            private long _first;
+            private float _c, _w, _load;
+            private int _mhz;
+            private string _pair;
+
+            public void Observe(long now, int power, GpuState state, SystemSnapshot s)
+            {
+                if (_pending)
+                {
+                    _pending = false;
+                    if (now - _first <= 5 * Stopwatch.Frequency)
+                        _pair = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                            " wake=D3-D0 firstC={0} firstW={1} firstLoad={2} firstMHz={3} nextMs={4} nextState={5} nextC={6} nextW={7}",
+                            _c, _w, _load, _mhz, (now - _first) * 1000 / Stopwatch.Frequency, state,
+                            s.Gpu.Available ? s.Gpu.CurrentC : -1, s.GpuPowerAvailable ? s.GpuPowerWatts : -1);
+                }
+                if (_wasD3 && power == 1 && state == GpuState.Ready && _pair == null)
+                {
+                    _pending = true;
+                    _first = now;
+                    _c = s.Gpu.CurrentC;
+                    _w = s.GpuPowerAvailable ? s.GpuPowerWatts : -1;
+                    _load = s.GpuLoadAvailable ? s.GpuLoadPercent : -1;
+                    _mhz = s.GpuClockAvailable ? s.GpuClockMhz : -1;
+                }
+                _wasD3 = power == 4;
+            }
+
+            public string Take()
+            {
+                string result = _pair;
+                _pair = null;
+                return result;
+            }
+        }
+
         private void LogGpu(long now, int power, GpuState state, int rt, int rps)
         {
-            if (!AppSettings.DiagnosticsEnabled || now - _lastGpuDiagnostic < Stopwatch.Frequency * 2) return;
-            _lastGpuDiagnostic = now;
-            AppSettings.LogGpu(string.Format("power={0} state={1} tempRC={2} pstateRC={3} C={4} W={5} load={6} MHz={7}",
+            if (!AppSettings.DiagnosticsEnabled) { _wakeTrace = new WakeTrace(); return; }
+            _wakeTrace.Observe(now, power, state, Snapshot);
+            if (now - _lastGpuDiagnostic < Stopwatch.Frequency * 2) return;
+            AppSettings.LogGpu(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "power={0} state={1} tempRC={2} pstateRC={3} C={4} W={5} load={6} MHz={7}{8}",
                 power == 0 ? "?" : "D" + (power - 1), state, rt, rps,
                 Snapshot.Gpu.Available ? Snapshot.Gpu.CurrentC : -1,
                 Snapshot.GpuPowerAvailable ? Snapshot.GpuPowerWatts : -1,
                 Snapshot.GpuLoadAvailable ? Snapshot.GpuLoadPercent : -1,
-                Snapshot.GpuClockAvailable ? Snapshot.GpuClockMhz : -1));
+                Snapshot.GpuClockAvailable ? Snapshot.GpuClockMhz : -1, _wakeTrace.Take()));
+            _lastGpuDiagnostic = Stopwatch.GetTimestamp();
         }
 
         private void PollNvml()
@@ -3774,7 +3821,7 @@ namespace TempPulse
                         int score = sName.IndexOf(model, StringComparison.OrdinalIgnoreCase) >= 0 ? 2 :
                             (sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0);
                         if (score > bestScore) { bestScore = score; matchedSensorIdx = (int)s; }
-                        else if (score == bestScore) matchedSensorIdx = -1; // ambiguous disk
+                        else if (score > 0 && score == bestScore) matchedSensorIdx = -1; // ambiguous disk
 
                     }
                     if (matchedSensorIdx < 0) return false;
