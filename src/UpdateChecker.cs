@@ -35,7 +35,7 @@ namespace TempPulse
     /// </summary>
     internal sealed class UpdateChecker
     {
-        internal const string CurrentVersion = "0.5.0";
+        internal const string CurrentVersion = "0.5.1";
         private const string LatestApiUrl = "https://api.github.com/repos/ibrahim4505/Vitals/releases/latest";
         private const string AllowedDownloadPrefix = "https://github.com/ibrahim4505/Vitals/releases/download/";
         private const string ReleasesPageFallback = "https://github.com/ibrahim4505/Vitals/releases";
@@ -101,8 +101,9 @@ namespace TempPulse
                     }
                     else
                     {
+                        string code = resp != null ? (" (" + (int)resp.StatusCode + ")") : (" (" + wex.Status + ")");
                         SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
-                            silent ? "" : (UiText.English ? "Could not reach GitHub." : "GitHub’a bağlanılamadı."));
+                            silent ? "" : (UiText.English ? ("Could not reach GitHub" + code + ".") : ("GitHub’a bağlanılamadı" + code + ".")));
                     }
                 }
                 catch
@@ -203,7 +204,8 @@ namespace TempPulse
 
         private static void EnsureTls12()
         {
-            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; }
+            // Never keep legacy Ssl3/Tls1.0 flags via |= — Windows 11 24H2/25H2 Schannel rejects them.
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; }
             catch { }
         }
 

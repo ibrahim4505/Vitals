@@ -1843,7 +1843,7 @@ namespace TempPulse
             VitalsBranding.DrawVLogo(g, new RectangleF(c1.X + 16, c1.Y + 16, 55, 54));
 
             using (SolidBrush tb = new SolidBrush(TextPrimary))
-                g.DrawString("VITALS PC  v0.5", _fTitle, tb, c1.X + 82, c1.Y + 18);
+                g.DrawString("VITALS PC  v0.5.1", _fTitle, tb, c1.X + 82, c1.Y + 18);
 
             Rectangle aboutBeta = new Rectangle(c1.X + 244, c1.Y + 20, 52, 21);
             PanelDashboardRenderer.FillRoundRect(g, aboutBeta, 5f, Color.FromArgb(30, Accent), Accent, 1f);
