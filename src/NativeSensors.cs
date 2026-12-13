@@ -190,7 +190,10 @@ namespace TempPulse
         public void UpdateTemp(float tempC, string subtitle)
         {
             if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+            {
+                SetUnavailable("Termal sensör okunamadı");
                 return;
+            }
             lock (_sync)
             {
                 _available = true;
@@ -329,6 +332,21 @@ namespace TempPulse
             return string.Format(compact ? "{0:0.0}/{1:0.0}G" : "{0:0.0} / {1:0.0} GB", used, total);
         }
 
+        // NVML reports a dedicated capacity. WDDM shared counters use a separate policy.
+        internal bool SetNvmlVram(ulong total, ulong used, ulong free)
+        {
+            VramAvailable = total > 0 && total != ulong.MaxValue && used <= total && free <= total - used;
+            if (!VramAvailable)
+            {
+                VramUsedGb = VramTotalGb = VramPercent = 0;
+                return false;
+            }
+            VramUsedGb = (float)(used / 1073741824.0);
+            VramTotalGb = (float)(total / 1073741824.0);
+            VramPercent = (float)(used * 100.0 / total);
+            return true;
+        }
+
         internal void SetCounterVram(float used, float dedicatedCapacity, bool shared)
         {
             VramAvailable = used >= 0 && !float.IsInfinity(used);
@@ -358,10 +376,10 @@ namespace TempPulse
 
         internal void UpdateRamTemps(float maximum, RamSamples samples)
         {
-            RamTempC = Math.Max(0f, maximum);
-            RamTempAvailable = maximum > 0;
-            MultipleRamTemps = samples.Count > 1 && samples.ValidCount > 0;
-            RamDetails = samples.Format(true);
+            RamTempAvailable = maximum >= 5f && maximum <= 115f;
+            RamTempC = RamTempAvailable ? maximum : 0f;
+            MultipleRamTemps = RamTempAvailable && samples.Count > 1 && samples.ValidCount > 0;
+            RamDetails = RamTempAvailable ? samples.Format(true) : null;
             RamDegrees = !RamTempAvailable ? "--" : MultipleRamTemps && samples.Count <= 2
                 ? samples.Format(false) : maximum.ToString("0") + "°";
             RamUnitText = RamTempAvailable && !MultipleRamTemps ? RamDegrees + "C" : RamDegrees;
@@ -1189,8 +1207,8 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig != 0x53695748) // "HWiS"
+                    uint sig = acc.Capacity >= 4 ? acc.ReadUInt32(0) : 0u;
+                    if (acc.Capacity < 44 || sig != 0x53695748) // "HWiS"
                     {
                         _lastHwInfoProbeTicks = now;
                         return false;
@@ -1199,7 +1217,7 @@ namespace TempPulse
                     uint offReadings = acc.ReadUInt32(32);
                     uint szReading = acc.ReadUInt32(36);
                     uint numReadings = acc.ReadUInt32(40);
-                    if (szReading < 292 || numReadings == 0 || numReadings > 4096)
+                    if (!FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                     {
                         _lastHwInfoProbeTicks = now;
                         return false;
@@ -1253,8 +1271,8 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig != 0x4D41484D) // "MAHM"
+                    uint sig = acc.Capacity >= 4 ? acc.ReadUInt32(0) : 0u;
+                    if (acc.Capacity < 24 || sig != 0x4D41484D) // "MAHM"
                     {
                         _lastAfterburnerProbeTicks = now;
                         return false;
@@ -1263,7 +1281,7 @@ namespace TempPulse
                     uint headerSize = acc.ReadUInt32(8);
                     uint entryCount = acc.ReadUInt32(12);
                     uint entrySize = acc.ReadUInt32(16);
-                    if (headerSize < 24 || entrySize < 1304 || entryCount == 0 || entryCount > 2048)
+                    if (!FitsAfterburner(acc.Capacity, headerSize, entrySize, entryCount))
                     {
                         _lastAfterburnerProbeTicks = now;
                         return false;
@@ -1605,12 +1623,12 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.ReadUInt32(0) == 0x53695748)
+                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
                     {
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
                         uint numReadings = acc.ReadUInt32(40);
-                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        if (FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         {
                             float best = -1f;
                             for (uint i = 0; i < numReadings; i++)
@@ -1650,12 +1668,12 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.ReadUInt32(0) == 0x4D41484D)
+                    if (acc.Capacity >= 24 && acc.ReadUInt32(0) == 0x4D41484D)
                     {
                         uint headerSize = acc.ReadUInt32(8);
                         uint entryCount = acc.ReadUInt32(12);
                         uint entrySize = acc.ReadUInt32(16);
-                        if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                        if (FitsAfterburner(acc.Capacity, headerSize, entrySize, entryCount))
                         {
                             for (uint i = 0; i < entryCount; i++)
                             {
@@ -1902,6 +1920,20 @@ namespace TempPulse
             return label[start] - '0';
         }
 
+        // Validate the entire declared table before accepting even its first sample.
+        // Bound count before multiplication, and promote the stride to 64 bits.
+        internal static bool FitsHwInfo(long capacity, uint offset, uint stride, uint count)
+        {
+            return offset >= 44 && stride >= 292 && count > 0 && count <= 4096 &&
+                offset + (long)stride * count <= capacity;
+        }
+
+        internal static bool FitsAfterburner(long capacity, uint header, uint stride, uint count)
+        {
+            return header >= 24 && stride >= 1304 && count > 0 && count <= 2048 &&
+                header + (long)stride * count <= capacity;
+        }
+
         // SM2 units are NUL-terminated ANSI or UTF-8. Empty means the default Celsius.
         internal static double SharedCelsius(MemoryMappedViewAccessor view, long row)
         {
@@ -1995,13 +2027,13 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig == 0x4D41484D)
+                    uint sig = acc.Capacity >= 4 ? acc.ReadUInt32(0) : 0u;
+                    if (acc.Capacity >= 24 && sig == 0x4D41484D)
                     {
                         uint headerSize = acc.ReadUInt32(8);
                         uint entryCount = acc.ReadUInt32(12);
                         uint entrySize = acc.ReadUInt32(16);
-                        if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                        if (FitsAfterburner(acc.Capacity, headerSize, entrySize, entryCount))
                         {
                             for (uint i = 0; i < entryCount; i++)
                             {
@@ -2110,7 +2142,7 @@ namespace TempPulse
         {
             Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
             Snapshot.GpuClockMhz = Snapshot.VramClockMhz = 0;
-            Snapshot.VramUsedGb = Snapshot.VramPercent = 0;
+            Snapshot.VramUsedGb = Snapshot.VramPercent = Snapshot.VramTotalGb = 0;
             if (Snapshot.Gpu.Available) Snapshot.Gpu.History.Clear();
             Snapshot.GpuLoadAvailable = Snapshot.GpuPowerAvailable = false;
             Snapshot.GpuClockAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
@@ -2468,21 +2500,11 @@ namespace TempPulse
                 }
 
                 NvmlMemory mem;
-                if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) == 0 && mem.total > 0)
-                {
-                    double usedGb = mem.used / (1024.0 * 1024.0 * 1024.0);
-                    double totalGb = mem.total / (1024.0 * 1024.0 * 1024.0);
-                    Snapshot.VramUsedGb = (float)usedGb;
-                    Snapshot.VramTotalGb = (float)totalGb;
-                    Snapshot.VramPercent = (float)(mem.used * 100.0 / mem.total);
-                    Snapshot.VramAvailable = true;
+                if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) != 0)
+                    mem = new NvmlMemory();
+                if (Snapshot.SetNvmlVram(mem.total, mem.used, mem.free))
                     sub += (sub.Length > 0 ? "  •  " : "") +
-                           string.Format("VRAM: {0:0.0} / {1:0.0} GB", usedGb, totalGb);
-                }
-                else
-                {
-                    Snapshot.VramAvailable = false;
-                }
+                           "VRAM: " + SystemSnapshot.MemoryText(Snapshot.VramUsedGb, Snapshot.VramTotalGb);
 
                 Snapshot.Gpu.UpdateTemp((float)temp, sub);
                 if (!_isDesktop)
@@ -3156,6 +3178,13 @@ namespace TempPulse
             _lastHwInfoGpuProbeTicks = now;
         }
 
+        // Reject status codes and percentage-sized values before selecting a source.
+        // 0 is a measured stop. Keep low-speed desktop fans below the Lenovo 300 RPM limit.
+        internal static bool ValidFanRpm(double rpm)
+        {
+            return rpm == 0 || (rpm >= 100 && rpm <= 12000);
+        }
+
         private void PollFanSpeeds()
         {
             long now = Stopwatch.GetTimestamp();
@@ -3175,8 +3204,8 @@ namespace TempPulse
                 int acpiCpuRpm, acpiGpuRpm;
                 if (_asusFanReader.TryReadFans(out hasAcpiCpu, out acpiCpuRpm, out hasAcpiGpu, out acpiGpuRpm))
                 {
-                    if (hasAcpiCpu && acpiCpuRpm >= 0) { cpuRpm = acpiCpuRpm; cpuSource = "ASUS ACPI"; }
-                    if (hasAcpiGpu && acpiGpuRpm >= 0) { gpuRpm = acpiGpuRpm; rpmSource = "ASUS ACPI"; }
+                    if (hasAcpiCpu && ValidFanRpm(acpiCpuRpm)) { cpuRpm = acpiCpuRpm; cpuSource = "ASUS ACPI"; }
+                    if (hasAcpiGpu && ValidFanRpm(acpiGpuRpm)) { gpuRpm = acpiGpuRpm; rpmSource = "ASUS ACPI"; }
                 }
             }
 
@@ -3189,8 +3218,8 @@ namespace TempPulse
                     int uniCpuRpm, uniGpuRpm;
                     if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
                     {
-                        if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
-                        if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
+                        if (cpuRpm < 0 && uniHasCpu && ValidFanRpm(uniCpuRpm)) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
+                        if (gpuRpm < 0 && uniHasGpu && ValidFanRpm(uniGpuRpm)) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                     }
                 }
 
@@ -3200,8 +3229,8 @@ namespace TempPulse
                     int ecCpuRpm, ecGpuRpm;
                     if (_laptopEcFan.TryReadFans(out ecHasCpu, out ecCpuRpm, out ecHasGpu, out ecGpuRpm))
                     {
-                        if (cpuRpm < 0 && ecHasCpu && ecCpuRpm >= 0) { cpuRpm = ecCpuRpm; cpuSource = _laptopEcFan.SourceLabel; }
-                        if (gpuRpm < 0 && ecHasGpu && ecGpuRpm >= 0) { gpuRpm = ecGpuRpm; rpmSource = _laptopEcFan.SourceLabel; }
+                        if (cpuRpm < 0 && ecHasCpu && ValidFanRpm(ecCpuRpm)) { cpuRpm = ecCpuRpm; cpuSource = _laptopEcFan.SourceLabel; }
+                        if (gpuRpm < 0 && ecHasGpu && ValidFanRpm(ecGpuRpm)) { gpuRpm = ecGpuRpm; rpmSource = _laptopEcFan.SourceLabel; }
                     }
                 }
             }
@@ -3210,7 +3239,7 @@ namespace TempPulse
             if (cpuRpm < 0 && _superIoFan != null)
             {
                 int superIoRpm;
-                if (_superIoFan.TryReadCpuFanRpm(out superIoRpm) && superIoRpm >= 0)
+                if (_superIoFan.TryReadCpuFanRpm(out superIoRpm) && ValidFanRpm(superIoRpm))
                     { cpuRpm = superIoRpm; cpuSource = "Super I/O"; }
             }
 
@@ -3222,15 +3251,15 @@ namespace TempPulse
                 int nvRpm, nvPct;
                 if (_nvApiFan.TryReadGpuFan(out nvHasRpm, out nvRpm, out nvHasPct, out nvPct))
                 {
-                    if (gpuRpm < 0 && nvHasRpm && nvRpm >= 0) { gpuRpm = nvRpm; rpmSource = "NVAPI"; }
-                    if (gpuPct < 0 && nvHasPct && nvPct >= 0) { gpuPct = nvPct; pctSource = "NVAPI"; }
+                    if (gpuRpm < 0 && nvHasRpm && ValidFanRpm(nvRpm)) { gpuRpm = nvRpm; rpmSource = "NVAPI"; }
+                    if (gpuPct < 0 && nvHasPct && nvPct >= 0 && nvPct <= 100) { gpuPct = nvPct; pctSource = "NVAPI"; }
                 }
             }
-            if (gpuRpm < 0 && _adlFanRpm >= 0)
+            if (gpuRpm < 0 && ValidFanRpm(_adlFanRpm))
                 { gpuRpm = _adlFanRpm; rpmSource = "ADL2"; }
-            if (gpuRpm < 0 && _igclFanRpm >= 0)
+            if (gpuRpm < 0 && ValidFanRpm(_igclFanRpm))
                 { gpuRpm = _igclFanRpm; rpmSource = "IGCL"; }
-            if (gpuPct < 0 && _adlFanPercent >= 0)
+            if (gpuPct < 0 && _adlFanPercent >= 0 && _adlFanPercent <= 100)
                 { gpuPct = _adlFanPercent; pctSource = "ADL2"; }
 
             // Priority 3 (Desktop WMI/LHM fallback): DellSMM, LHM/FanControl WMI, Win32_Fan
@@ -3240,13 +3269,13 @@ namespace TempPulse
                 int uniCpuRpm, uniGpuRpm;
                 if (_universalFan.TryReadFans(out uniHasCpu, out uniCpuRpm, out uniHasGpu, out uniGpuRpm))
                 {
-                    if (cpuRpm < 0 && uniHasCpu && uniCpuRpm >= 0) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
-                    if (gpuRpm < 0 && uniHasGpu && uniGpuRpm >= 0) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
+                    if (cpuRpm < 0 && uniHasCpu && ValidFanRpm(uniCpuRpm)) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
+                    if (gpuRpm < 0 && uniHasGpu && ValidFanRpm(uniGpuRpm)) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                 }
             }
 
             // Priority 4 (GPU %): NVIDIA NVML fan % fallback
-            if (gpuPct < 0 && _nvmlFanPercent >= 0)
+            if (gpuPct < 0 && _nvmlFanPercent >= 0 && _nvmlFanPercent <= 100)
                 { gpuPct = _nvmlFanPercent; pctSource = "NVML"; }
 
             // Priority 5: HWiNFO SM2 / Afterburner MAHM Shared Memory fallback (throttled on miss)
@@ -3255,9 +3284,9 @@ namespace TempPulse
                 int fbCpuRpm, fbGpuRpm, fbGpuPct;
                 string fbRpmSource, fbPctSource;
                 TryReadFallbackFans(out fbCpuRpm, out fbGpuRpm, out fbGpuPct, out fbRpmSource, out fbPctSource);
-                if (cpuRpm < 0 && fbCpuRpm >= 0) { cpuRpm = fbCpuRpm; cpuSource = "HWiNFO"; }
-                if (gpuRpm < 0 && fbGpuRpm >= 0) { gpuRpm = fbGpuRpm; rpmSource = fbRpmSource; }
-                if (gpuPct < 0 && fbGpuPct >= 0) { gpuPct = fbGpuPct; pctSource = fbPctSource; }
+                if (cpuRpm < 0 && ValidFanRpm(fbCpuRpm)) { cpuRpm = fbCpuRpm; cpuSource = "HWiNFO"; }
+                if (gpuRpm < 0 && ValidFanRpm(fbGpuRpm)) { gpuRpm = fbGpuRpm; rpmSource = fbRpmSource; }
+                if (gpuPct < 0 && fbGpuPct >= 0 && fbGpuPct <= 100) { gpuPct = fbGpuPct; pctSource = fbPctSource; }
             }
 
             _report.CpuFanSource = cpuSource;
@@ -3286,12 +3315,12 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.ReadUInt32(0) == 0x53695748)
+                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
                     {
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
                         uint numReadings = acc.ReadUInt32(40);
-                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
+                        if (FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         {
                             int exactCpuRpm = -1;
                             int aioRpm = -1;
@@ -3310,7 +3339,7 @@ namespace TempPulse
                                     if (len < 0) len = 128;
                                     string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
                                     double val = acc.ReadDouble(baseOff + 284);
-                                    if (double.IsNaN(val) || double.IsInfinity(val) || val < 0.0 || val > 12000.0) continue;
+                                    if (!ValidFanRpm(val)) continue;
                                     int rpmVal = (int)Math.Round(val);
 
                                     if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -3377,12 +3406,12 @@ namespace TempPulse
                     using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
                     using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                     {
-                        if (acc.ReadUInt32(0) == 0x4D41484D)
+                        if (acc.Capacity >= 24 && acc.ReadUInt32(0) == 0x4D41484D)
                         {
                             uint headerSize = acc.ReadUInt32(8);
                             uint entryCount = acc.ReadUInt32(12);
                             uint entrySize = acc.ReadUInt32(16);
-                            if (headerSize >= 24 && entrySize >= 1304 && entryCount > 0 && entryCount <= 2048)
+                            if (FitsAfterburner(acc.Capacity, headerSize, entrySize, entryCount))
                             {
                                 for (uint i = 0; i < entryCount; i++)
                                 {
@@ -3397,7 +3426,7 @@ namespace TempPulse
                                          name.Equals("Fan tachometer 1", StringComparison.OrdinalIgnoreCase)))
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
-                                        if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 0f && val <= 12000f)
+                                        if (ValidFanRpm(val))
                                             { gpuRpm = (int)Math.Round(val); rpmSource = "Afterburner"; }
                                     }
                                     else if (gpuPct < 0 &&
@@ -3866,14 +3895,16 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting("Global\\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.ReadUInt32(0) != 0x53695748) return false;
+                    if (acc.Capacity < 44 || acc.ReadUInt32(0) != 0x53695748) return false;
                     uint offSensors = acc.ReadUInt32(20);
                     uint szSensor = acc.ReadUInt32(24);
                     uint numSensors = acc.ReadUInt32(28);
                     uint offReadings = acc.ReadUInt32(32);
                     uint szReading = acc.ReadUInt32(36);
                     uint numReadings = acc.ReadUInt32(40);
-                    if (szSensor < 136 || szReading < 292 || numSensors == 0 || numSensors > 512 || numReadings == 0 || numReadings > 4096)
+                    if (offSensors < 44 || szSensor < 136 || numSensors == 0 || numSensors > 512 ||
+                        offSensors + (long)szSensor * numSensors > offReadings ||
+                        !FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         return false;
 
                     // Extract distinctive model keyword (e.g., "CT1000E100SSD8", "NM610", "980")

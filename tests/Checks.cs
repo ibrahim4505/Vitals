@@ -455,8 +455,58 @@ class Checks
         Check(Ec.DecodeMsiRpm(47) == -1 && Ec.DecodeMsiRpm(1601) == -1 && Ec.DecodeMsiRpm(65535) == -1, "MSI invalid period");
     }
 
+    static void SensorGuardChecks()
+    {
+        var metric = new SensorMetric("test", "CPU", "test");
+        foreach (float bad in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity, 0f, 200f, 255f })
+        {
+            metric.UpdateTemp(42, "live");
+            int count = metric.History.Count;
+            metric.UpdateTemp(bad, "bad");
+            Check(!metric.Available && metric.Subtitle == "" && metric.History.Count == count, "drop stale temperature " + bad);
+            Check(metric.AvgC == 42 && metric.MaxC == 42 && metric.MinC == 42, "invalid temperature excluded");
+        }
+        metric.UpdateTemp(111, "load");
+        Check(metric.Available && metric.MaxC == 111 && metric.CurrentC == 111, "retain real thermal surge");
+        var snap = new SystemSnapshot();
+        var samples = new RamSamples();
+        samples.Add(0, 37); samples.Add(1, 39);
+        snap.UpdateRamTemps(39, samples);
+        foreach (float bad in new[] { float.NaN, float.PositiveInfinity, 255f })
+        {
+            snap.UpdateRamTemps(bad, samples);
+            Check(!snap.RamTempAvailable && !snap.MultipleRamTemps && snap.RamTempC == 0 &&
+                snap.RamDetails == null && snap.RamUnitText == "--", "discard invalid DIMM aggregate");
+        }
+        snap.UpdateRamTemps(39, samples);
+        Check(snap.MultipleRamTemps && snap.RamDegrees == "37°/39°", "DIMM recovery");
+
+        const ulong gb = 1UL << 30;
+        Check(snap.SetNvmlVram(6*gb, 3*gb, 3*gb) && snap.VramPercent == 50, "NVML half full");
+        Check(!snap.SetNvmlVram(6*gb, 7*gb, 0) && !snap.VramAvailable && snap.VramPercent == 0 &&
+            snap.VramTotalGb == 0 && snap.VramUsedGb == 0, "NVML impossible usage clears old sample");
+        Check(!snap.SetNvmlVram(0, 0, 0) && !snap.SetNvmlVram(6*gb, 0, ulong.MaxValue) &&
+            !snap.SetNvmlVram(ulong.MaxValue, 0, 0), "NVML API failure and sentinels");
+        Check(!snap.SetNvmlVram(6*gb, 4*gb, 4*gb), "NVML conflicting free and used");
+        Check(snap.SetNvmlVram(6*gb, 0, 6*gb) && snap.VramAvailable && snap.VramPercent == 0, "NVML empty");
+        Check(snap.SetNvmlVram(6*gb, 6*gb, 0) && snap.VramPercent == 100, "NVML full");
+
+        foreach (object raw in new object[] { null, DBNull.Value, false, "0", 1, 99, -1, float.NaN,
+            0.25, double.PositiveInfinity, 12001, 65535, ulong.MaxValue })
+            Check(Fan.WmiFanRpm(raw) == -1, "invalid WMI RPM " + raw);
+        Check(Fan.WmiFanRpm(0f) == 0 && Fan.WmiFanRpm(100u) == 100 && Fan.WmiFanRpm(220.7) == 221 &&
+            Fan.WmiFanRpm(12000) == 12000, "stopped, slow and fast fans");
+        Check(NativeSensorEngine.FitsHwInfo(336, 44, 292, 1) && NativeSensorEngine.FitsHwInfo(2704, 2048, 328, 2), "SM2 complete");
+        Check(!NativeSensorEngine.FitsHwInfo(335, 44, 292, 1) && !NativeSensorEngine.FitsHwInfo(336, 43, 292, 1) &&
+            !NativeSensorEngine.FitsHwInfo(4096, 44, uint.MaxValue, 2), "SM2 truncated, header overlap and overflow");
+        Check(NativeSensorEngine.FitsAfterburner(1328, 24, 1304, 1), "MAHM complete");
+        Check(!NativeSensorEngine.FitsAfterburner(1327, 24, 1304, 1) && !NativeSensorEngine.FitsAfterburner(4096, 24, 1303, 1) &&
+            !NativeSensorEngine.FitsAfterburner(4096, 24, uint.MaxValue, 2), "MAHM invalid bounds");
+    }
+
     static void Main()
     {
+        SensorGuardChecks();
         LaptopFanChecks();
         ReportChecks();
         DiagnosticChecks();
