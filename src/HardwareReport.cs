@@ -90,38 +90,165 @@ namespace TempPulse
                 "  modules=" + (info.Modules > 0 ? info.Modules.ToString() : "--"));
 
             b.Append(en ? "\r\n[Sensors]\r\n" : "\r\n[Sensörler]\r\n");
-            row(en ? "CPU temperature" : "CPU sıcaklığı", Temp(s.Cpu));
-            row(en ? "CPU power" : "CPU gücü", !s.CpuPowerAvailable ? State(false) :
+            // Count only measurement rows, excluding device metadata and duplicate RAM details.
+            int ok = 0, missing = 0, estimated = 0, sleeping = 0;
+            Action<string, string> sensor = (label, value) =>
+            {
+                row(label, value);
+                if (value == "SLEEPING") sleeping++;
+                else if (value == "ESTIMATED") estimated++;
+                else if (value.StartsWith("OK", StringComparison.Ordinal)) ok++;
+                else missing++;
+            };
+            sensor(en ? "CPU temperature" : "CPU sıcaklığı", Temp(s.Cpu));
+            sensor(en ? "CPU power" : "CPU gücü", !s.CpuPowerAvailable ? State(false) :
                 s.CpuPowerEstimated ? "ESTIMATED" : State(true, s.CpuPowerFromPawnIo ? "PawnIO" : info.CpuSource));
             bool asleep = s.Gpu != null && !s.Gpu.Available && s.Gpu.UnavailableReason == "Uyku modunda";
             string gpu = info.Sources == ReportGpu.None ? State(false) : info.Sources.ToString();
             if (asleep) gpu += info.PowerState >= 2 && info.PowerState <= 4
                 ? " (D" + (info.PowerState - 1) + "/Sleeping)" : " (Sleeping)";
             row(en ? "GPU source" : "GPU kaynağı", gpu);
-            row(en ? "GPU temperature" : "GPU sıcaklığı", asleep ? "SLEEPING" : Temp(s.Gpu));
-            row(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(s.GpuPowerAvailable));
-            row("VRAM", asleep ? "SLEEPING" : State(s.VramAvailable, s.VramAvailable ?
+            sensor(en ? "GPU temperature" : "GPU sıcaklığı", asleep ? "SLEEPING" : Temp(s.Gpu));
+            sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(s.GpuPowerAvailable));
+            sensor("VRAM", asleep ? "SLEEPING" : State(s.VramAvailable, s.VramAvailable ?
                 SystemSnapshot.MemoryText(s.VramUsedGb, s.VramTotalGb) : null));
-            row(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
+            sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
                 (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + (info.Smbus ?? "--") + ", slots=" + info.Slots));
             if (s.RamTempAvailable) row(en ? "RAM readings" : "RAM ölçümleri", s.RamDetails ?? s.RamDegrees ?? "--");
-            row(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
+            sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
                 (s.PchTempAvailable && !s.IsBoardTemperature ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
-            if (s.IsBoardTemperature && s.PchTempAvailable) row(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
-            row("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
-            row("GPU fan", State(s.GpuFanAvailable, !s.GpuFanAvailable ? null :
+            if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
+            sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
+            sensor("GPU fan", State(s.GpuFanAvailable, !s.GpuFanAvailable ? null :
                 s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
             if (s.Drives != null)
                 for (int i = 0; i < s.Drives.Count; i++)
-                    row((en ? "Disk temperature " : "Disk sıcaklığı ") + (i + 1), Temp(s.Drives[i]));
+                    sensor((en ? "Disk temperature " : "Disk sıcaklığı ") + (i + 1), Temp(s.Drives[i]));
 
             b.Append(en ? "\r\n[Access and drivers]\r\n" : "\r\n[Erişim ve sürücüler]\r\n");
             row(en ? "Administrator" : "Yönetici", s.IsAdmin ? "YES" : "NO");
             row("PawnIO / RAPL", s.PawnIoActive ? "ACTIVE" : s.PawnIoInstalled ? "INSTALLED / INACTIVE" : "NOT DETECTED");
             row("ASUS ACPI", info.Asus ? "AVAILABLE" : "UNAVAILABLE");
             row("ETW FPS", s.FpsTrackingActive ? "ACTIVE" : s.FpsRequiresAdmin ? "ADMIN REQUIRED" : "INACTIVE");
+            b.Append(en ? "\r\n[System diagnostics]\r\n" : "\r\n[Sistem tanılaması]\r\n");
+            b.AppendFormat(CultureInfo.InvariantCulture, en
+                ? "Measured {0}  |  Unavailable {1}  |  Estimated {2}  |  Sleeping {3}\r\n"
+                : "Okunan {0}  |  Okunamayan {1}  |  Tahmini {2}  |  Uykuda {3}\r\n",
+                ok, missing, estimated, sleeping);
+            AppendDiagnostics(b, s, info, asleep, en);
             return b.ToString();
         }
+
+        private static string ThermalHint(string code, bool en)
+        {
+            switch (code)
+            {
+                case "no-readable-dimm":
+                    return en ? "No RAM temperature sensor could be read. The modules may lack a sensor or access may be restricted. Check the module specifications."
+                        : "Okunabilir RAM sıcaklık sensörü bulunamadı. Modüllerde sensör olmayabilir veya erişim kısıtlı olabilir. RAM modelinin teknik özelliklerini kontrol et.";
+                case "bus-busy":
+                    return en ? "The SMBus was busy. Wait briefly and reopen the report."
+                        : "SMBus meşguldü. Biraz bekleyip raporu yeniden aç.";
+                case "invalid-sample":
+                    return en ? "The PCH reading was invalid. Reopen the report after a few seconds."
+                        : "PCH sensöründen geçerli ölçüm alınamadı. Birkaç saniye sonra raporu yeniden aç.";
+                case "read-failed":
+                    return en ? "Repeated sensor reads failed. Wait for the next scan and reopen the report."
+                        : "Sensör art arda okunamadı. Sonraki taramadan sonra raporu yeniden aç.";
+                case "unknown-vendor":
+                case "non-intel":
+                    return en ? "The direct reader does not support this platform."
+                        : "Doğrudan okuma yöntemi bu platformu desteklemiyor.";
+                case "missing-module":
+                    return en ? "A PawnIO reader module is missing. Check the Vitals package."
+                        : "PawnIO okuma modülü bulunamadı. Vitals paketini kontrol et.";
+                case "resume":
+                case "attached":
+                case "detected":
+                    return en ? "Waiting for a reading. Reopen the report shortly."
+                        : "Ölçüm bekleniyor. Biraz sonra raporu yeniden aç.";
+            }
+            if (code != null && code.StartsWith("module-error-", StringComparison.Ordinal))
+                return en ? "PawnIO could not load the reader module. Check the driver and module versions."
+                    : "PawnIO okuma modülünü yükleyemedi. Sürücü ve modül sürümlerini kontrol et.";
+            if (code != null && code.StartsWith("open-error-", StringComparison.Ordinal))
+                return en ? "Could not open PawnIO. Check the driver status and error code above."
+                    : "PawnIO açılamadı. Yukarıdaki sürücü durumunu ve hata kodunu kontrol et.";
+            return en ? "No reading yet. The cause is unknown." : "Ölçüm alınamadı. Nedeni henüz bilinmiyor.";
+        }
+
+        private static bool Denied(string code)
+        {
+            return code == "open-error-5" || code == "module-error-5";
+        }
+
+        // Reuse this report's snapshot. Never parse logs or issue probes from the preview.
+        private static void AppendDiagnostics(StringBuilder b, SystemSnapshot s, ReportState info, bool asleep, bool en)
+        {
+            Action<string, string> note = (label, message) =>
+                b.Append("\r\n").Append(label).Append(" — ").Append(message).Append("\r\n");
+            bool ramMissing = !s.RamTempAvailable;
+            bool chipMissing = !s.PchTempAvailable || s.IsBoardTemperature;
+            bool ramDenied = ramMissing && Denied(info.Smbus);
+            bool chipDenied = chipMissing && Denied(info.Pch);
+            if (ramDenied || chipDenied)
+                note(ramDenied && chipDenied ? "RAM / PCH" : ramDenied ? "RAM" : "PCH",
+                    s.IsAdmin ? (en ? "Access denied even as administrator. Check PawnIO status."
+                        : "Yönetici yetkisine rağmen erişim reddedildi. PawnIO durumunu kontrol et.")
+                    : (en ? "Access denied. Try running Vitals as administrator."
+                        : "Erişim reddedildi. Vitals’ı yönetici olarak çalıştırmayı dene."));
+            if (ramMissing && !ramDenied) note("RAM", ThermalHint(info.Smbus, en));
+            if (!ramMissing && s.MultipleRamTemps && s.RamDetails != null && s.RamDetails.Contains("--"))
+                note("RAM", en ? "Only some module temperatures are available. Reopen the report after the next scan."
+                    : "Bazı RAM modüllerinin sıcaklığı okunamadı. Sonraki taramadan sonra raporu yeniden aç.");
+            if (chipMissing && !chipDenied) note("PCH", ThermalHint(info.Pch, en));
+            if (s.PchTempAvailable && s.IsBoardTemperature)
+                note(en ? "Motherboard" : "Anakart", en ? "The displayed value is the motherboard temperature. PCH temperature is unavailable."
+                    : "Gösterilen değer anakart sıcaklığıdır. PCH sıcaklığı okunamadı.");
+
+            if (s.CpuPowerAvailable && s.CpuPowerEstimated)
+                note(en ? "CPU power" : "CPU gücü", en ? "Vitals estimated power because a direct reading was unavailable."
+                    : "Doğrudan ölçüm alınamadığı için Vitals güç tüketimini tahmin etti.");
+            else if (!s.CpuPowerAvailable)
+                note(en ? "CPU power" : "CPU gücü", en ? "No power reading yet. Check the RAPL status above."
+                    : "Henüz güç verisi yok. Yukarıdaki RAPL durumunu kontrol et.");
+            if (!s.PawnIoInstalled && !s.PawnIoActive &&
+                (s.CpuPowerEstimated || ramMissing || chipMissing) && !ramDenied && !chipDenied)
+                note("PawnIO", en ? "The driver was not detected. Some direct readings may be unavailable."
+                    : "Sürücü algılanmadı. Bazı sensörlere doğrudan erişilemeyebilir.");
+            if (asleep)
+                note("GPU", en ? "The GPU is asleep. Readings resume when it wakes. No action needed."
+                    : "Ekran kartı uykuda. Uyandığında ölçümler devam eder. İşlem yapmana gerek yok.");
+            else if (s.Gpu == null || !s.Gpu.Available)
+                note("GPU", s.Gpu != null && s.Gpu.UnavailableReason == "GPU yeniden bağlanıyor"
+                    ? (en ? "Reconnecting. Reopen the report shortly." : "Bağlantı yenileniyor. Biraz sonra raporu yeniden aç.")
+                    : (en ? "No GPU temperature reading. Check sensor support for this GPU."
+                        : "GPU sıcaklığı okunamadı. Kartın sensör desteğini kontrol et."));
+            else if (!s.GpuPowerAvailable || !s.VramAvailable)
+                note(!s.GpuPowerAvailable && !s.VramAvailable ? "GPU / VRAM" :
+                    !s.GpuPowerAvailable ? (en ? "GPU power" : "GPU gücü") : "VRAM",
+                    en ? "The GPU is reporting temperature but some other readings are missing. Check driver support."
+                        : "GPU sıcaklığı okunuyor ancak bazı veriler eksik. Sürücü desteğini kontrol et.");
+            if (s.Cpu == null || !s.Cpu.Available)
+                note("CPU", en ? "No CPU temperature reading. Check driver access."
+                    : "CPU sıcaklığı okunamadı. Sürücü erişimini kontrol et.");
+            if (!s.CpuFanAvailable || !s.GpuFanAvailable)
+                note(en ? "Fans" : "Fanlar", en ? "Missing speed data does not mean a fan has stopped."
+                    : "Devir bilgisi alınamaması fanın durduğu anlamına gelmez.");
+            if (!s.FpsTrackingActive && s.FpsRequiresAdmin && !s.IsAdmin)
+                note("ETW FPS", en ? "FPS tracking requires administrator access." : "FPS takibi için yönetici izni gerekiyor.");
+            if (s.Drives != null)
+                for (int i = 0; i < s.Drives.Count; i++)
+                {
+                    var d = s.Drives[i];
+                    if (d == null || d.Available) continue;
+                    bool needsAdmin = !s.IsAdmin && d.UnavailableReason == "SSD sıcaklığı için Yönetici izni gerekir";
+                    note("Disk " + (i + 1), needsAdmin ?
+                        (en ? "Try running Vitals as administrator for disk temperature." : "Disk sıcaklığı için Vitals’ı yönetici olarak çalıştırmayı dene.") :
+                        (en ? "Disk temperature unavailable. Check sensor support." : "Disk sıcaklığı okunamadı. Sensör desteğini kontrol et."));
+                }
+        }
+
 
         internal static void Save(string path, string report)
         {

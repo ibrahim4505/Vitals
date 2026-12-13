@@ -322,9 +322,84 @@ class Checks
         }
     }
 
+    static void DiagnosticChecks()
+    {
+        bool original = UiText.English;
+        try
+        {
+            UiText.English = false;
+            var s = new SystemSnapshot {
+                Cpu = new SensorMetric("cpu","CPU","i5"), Gpu = new SensorMetric("gpu","GPU","RTX 3060"),
+                Drives = new System.Collections.Generic.List<SensorMetric>(),
+                CpuPowerAvailable = true, CpuPowerEstimated = true, PawnIoInstalled = true,
+                CpuFanAvailable = true, GpuFanAvailable = true
+            };
+            s.Cpu.UpdateTemp(34, "");
+            s.Gpu.SetUnavailable("Uyku modunda");
+            for (int i = 0; i < 2; i++)
+            {
+                var disk = new SensorMetric("disk", "disk", "PRIVATE");
+                disk.UpdateTemp(25 + i, "");
+                s.Drives.Add(disk);
+            }
+            var info = new ReportState { Smbus = "open-error-5", Pch = "open-error-5", Modules = 2,
+                PowerState = 4, Sources = ReportGpu.NVML };
+            Func<string> notes = () => {
+                string report = HardwareReport.Format(s, info, "--");
+                string heading = UiText.English ? "[System diagnostics]" : "[Sistem tanılaması]";
+                return report.Substring(report.IndexOf(heading, StringComparison.Ordinal));
+            };
+            string text = notes();
+            Check(text.Contains("Okunan 5  |  Okunamayan 2  |  Tahmini 1  |  Uykuda 3"), "standard report counts");
+            Check(text.Contains("RAM / PCH") && text.Contains("yönetici olarak") && text.Contains("tahmin etti"), "grouped access advice");
+            Check(text.Contains("uykuda") && !text.Contains("PRIVATE"), "sleep is informational");
+            s.IsAdmin = s.PawnIoActive = s.CpuPowerFromPawnIo = true;
+            s.CpuPowerEstimated = false;
+            Check(notes().Contains("yetkisine rağmen") && !notes().Contains("yönetici olarak"), "already elevated");
+            info.Smbus = "no-readable-dimm"; info.Pch = "ok";
+            s.PchTempAvailable = true;
+            text = notes();
+            Check(text.Contains("Okunan 7  |  Okunamayan 1  |  Tahmini 0  |  Uykuda 3"), "admin report counts");
+            Check(text.Contains("sensör olmayabilir") && !text.Contains("reddedildi"), "RAM absence is not certain");
+            UiText.English = true;
+            Check(notes().Contains("may lack a sensor") && notes().Contains("No action needed"), "English diagnosis");
+            info.Smbus = "bus-busy";
+            Check(notes().Contains("SMBus was busy"), "temporary contention");
+            info.Smbus = "module-error-22";
+            Check(notes().Contains("could not load"), "module error");
+            info.Smbus = "module-error-5";
+            Check(notes().Contains("Access denied"), "module access denial");
+            info.Smbus = "read-failed";
+            Check(notes().Contains("Repeated sensor reads"), "sensor disconnect");
+            info.Smbus = "open-error-5";
+            var samples = new RamSamples(); samples.Add(0, 42); samples.Add(1, -1);
+            s.UpdateRamTemps(42, samples); info.RamSource = "HWiNFO";
+            Check(notes().Contains("Only some module") && !notes().Contains("denied"), "partial fallback");
+            samples.Add(1, 43); s.UpdateRamTemps(43, samples);
+            s.IsBoardTemperature = true; info.Pch = "invalid-sample";
+            Check(notes().Contains("reading was invalid") && notes().Contains("motherboard temperature"), "board and PCH distinct");
+            s.IsBoardTemperature = false;
+            s.Gpu.UpdateTemp(41, "");
+            Check(notes().Contains("driver support") && !notes().Contains("asleep"), "awake GPU partial");
+            s.VramAvailable = s.GpuPowerAvailable = true;
+            text = notes();
+            Check(text.Contains("Measured 11  |  Unavailable 0") && !text.Contains("denied") && !text.Contains(" — "), "healthy report without false alarms");
+            s.PchTempAvailable = false; info.Pch = "non-intel";
+            Check(notes().Contains("does not support this platform"), "platform scope");
+            s.PawnIoInstalled = s.PawnIoActive = false;
+            info.Pch = "unrecognized";
+            Check(notes().Contains("cause is unknown") && notes().Contains("driver was not detected"), "unknown reason and driver detection");
+            s.GpuFanAvailable = false;
+            s.Drives[0].SetUnavailable("PRIVATE");
+            Check(notes().Contains("Disk 1") && !notes().Contains("PRIVATE") && notes().Contains("fan has stopped"), "safe disk and fan notes");
+        }
+        finally { UiText.English = original; }
+    }
+
     static void Main()
     {
         ReportChecks();
+        DiagnosticChecks();
         FallbackChecks();
         CompatibilityChecks();
         ThermalChecks();
