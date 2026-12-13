@@ -5,6 +5,8 @@ using System.Text;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using TempPulse;
+using Fan = TempPulse.UniversalFanReader;
+using Ec = TempPulse.PawnIoLaptopEcFan;
 using State = TempPulse.NativeSensorEngine.GpuState;
 
 namespace TempPulse
@@ -384,7 +386,14 @@ class Checks
             s.VramAvailable = s.GpuPowerAvailable = true;
             text = notes();
             Check(text.Contains("Measured 11  |  Unavailable 0") && !text.Contains("denied") && !text.Contains(" — "), "healthy report without false alarms");
-            s.PchTempAvailable = false; info.Pch = "non-intel";
+            info.Pch = "module-error-433";
+            Check(!notes().Contains("device requested"), "working PCH overrides module failure");
+            s.PchTempAvailable = false;
+            Check(notes().Contains("device requested by the PCH module"), "PCH device missing EN");
+            UiText.English = false;
+            Check(notes().Contains("istediği aygıtı bulamadı"), "PCH device missing TR");
+            UiText.English = true;
+            info.Pch = "non-intel";
             Check(notes().Contains("does not support this platform"), "platform scope");
             s.PawnIoInstalled = s.PawnIoActive = false;
             info.Pch = "unrecognized";
@@ -396,8 +405,31 @@ class Checks
         finally { UiText.English = original; }
     }
 
+    static void LaptopFanChecks()
+    {
+        foreach (string key in new[] { "Fan_Id", "FanCount", "FanMode", "FanTable", "FanStatus", "CPUFanSpeedPercent", "CPUFanTargetSpeed", "GPUFanSpeedStep", "FanSpeed" })
+            Check(Fan.LenovoField(key) == 0, "reject " + key);
+        Check(Fan.LenovoField("CPU_FAN_RPM") == 1 && Fan.LenovoField("GpuFanSpeed") == 2, "named channels");
+        foreach (object raw in new object[] { null, true, "3000", new int[1], 1, 99, 299, -1, 12001, ulong.MaxValue })
+            Check(Fan.LenovoRpm(raw) == -1, "invalid Lenovo fan sample " + raw);
+        Check(Fan.LenovoRpm(0u) == 0 && Fan.LenovoRpm((ushort)300) == 300 && Fan.LenovoRpm(12000) == 12000, "Lenovo rpm boundaries");
+        var shared = Fan.MapLenovoFan(4, 1);
+        Check(Fan.LenovoGeneration(shared) == 0, "ambiguous single Fan_Id");
+        Check(Fan.LenovoGeneration(Fan.MapLenovoFan(0, 0) | Fan.MapLenovoFan(0, 1)) == 1, "Lenovo V1");
+        Check(Fan.LenovoGeneration(shared | Fan.MapLenovoFan(3, 0)) == 2, "Lenovo V2");
+        Check(Fan.LenovoGeneration(shared | Fan.MapLenovoFan(5, 2)) == 3, "Lenovo V3");
+        Check(Fan.LenovoRequestId(false, false) == 0 && Fan.LenovoRequestId(false, true) == 1, "Lenovo fan IDs");
+        Check(Fan.LenovoRequestId(true, false) == 0x04030001 && Fan.LenovoRequestId(true, true) == 0x04030002, "Lenovo feature IDs");
+        Check(Ec.CyborgFirmware(true, "15K1IMS1.101"), "Cyborg firmware family");
+        Check(!Ec.CyborgFirmware(false, "15K1IMS1.101") && !Ec.CyborgFirmware(true, "15H2IMS1.101"), "MSI host and firmware guards");
+        Check(!Ec.CyborgFirmware(true, null) && !Ec.CyborgFirmware(true, "15K1IMS"), "partial EC read");
+        Check(Ec.DecodeMsiRpm(120) == 4000 && Ec.DecodeMsiRpm(0) == 0, "MSI period and stop");
+        Check(Ec.DecodeMsiRpm(47) == -1 && Ec.DecodeMsiRpm(1601) == -1 && Ec.DecodeMsiRpm(65535) == -1, "MSI invalid period");
+    }
+
     static void Main()
     {
+        LaptopFanChecks();
         ReportChecks();
         DiagnosticChecks();
         FallbackChecks();

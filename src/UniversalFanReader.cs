@@ -52,6 +52,10 @@ namespace TempPulse
         private int _dellMult0 = -1;
         private int _dellMult1 = -1;
         private string _lenovoClass;
+        private ManagementObject _lenovoDevice;
+        private bool _lenovoFeature;
+        private ManagementBaseObject _lenovoCpuArgs, _lenovoGpuArgs;
+        private int _lenovoFailures;
         private int _hpFanMode; // 0 = auto, 1 = classic 0x11, 2 = victus_s 0x2D
         private string _acerClass;
         private readonly string _deviceName;
@@ -166,7 +170,7 @@ namespace TempPulse
                 return;
             }
 
-            // 6. Lenovo WMI fan tables (Legion / LOQ)
+            // 6. Lenovo WMI current fan speed (Legion / LOQ)
             if (_deviceName.IndexOf("Lenovo", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 if (TryInitLenovoWmi(out c, out g))
@@ -197,7 +201,9 @@ namespace TempPulse
             }
 
             // 6. Standard Win32_Fan DesiredSpeed
-            if (TryReadWin32Fan(out c))
+            // DesiredSpeed is a target, not actual tachometer data on these laptops.
+            if (_deviceName.IndexOf("Lenovo", StringComparison.OrdinalIgnoreCase) < 0 &&
+                _deviceName.IndexOf("Cyborg", StringComparison.OrdinalIgnoreCase) < 0 && TryReadWin32Fan(out c))
             {
                 _backend = BackendKind.Win32Fan;
                 _cachedCpuRpm = c;
@@ -241,6 +247,13 @@ namespace TempPulse
                         if (!_isDesktop && !_asusIoctlActive && TryReadUniwillWmi(out c, out g, true))
                         {
                             _backend = BackendKind.UniwillWmi;
+                            _cachedCpuRpm = c;
+                            _cachedGpuRpm = g;
+                        }
+                        else if (_deviceName.IndexOf("Lenovo", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                 TryInitLenovoWmi(out c, out g))
+                        {
+                            _backend = BackendKind.LenovoWmi;
                             _cachedCpuRpm = c;
                             _cachedGpuRpm = g;
                         }
@@ -288,6 +301,14 @@ namespace TempPulse
                     break;
                 case BackendKind.LenovoWmi:
                     ok = TryReadLenovoWmi(out nc, out ng);
+                    if (ok) _lenovoFailures = 0;
+                    else if (++_lenovoFailures >= 3)
+                    {
+                        _lenovoFailures = 0;
+                        CloseLenovo();
+                        _backend = BackendKind.None;
+                        _lastLateWmiProbeTicks = now;
+                    }
                     break;
                 case BackendKind.LhmWmi:
                     ok = TryReadSensorNamespace(@"root\LibreHardwareMonitor", out nc, out ng);
@@ -1071,77 +1092,178 @@ namespace TempPulse
 
         #region Lenovo WMI
 
+        // Fan tables describe topology, not live speed. Match the known sensor/fan
+        // pairs before selecting a read-only WMI method (Legion Toolkit V1/V2/V3).
+        [Flags]
+        internal enum FanMap { None = 0, OldCpu = 1, OldGpu = 2, Cpu = 4, Gpu = 8, NewCpu = 16, NewGpu = 32 }
+
+        internal static FanMap MapLenovoFan(int sensor, int fan)
+        {
+            if (sensor == 0 && fan == 0) return FanMap.OldCpu;
+            if (sensor == 0 && fan == 1) return FanMap.OldGpu;
+            if (sensor == 3 && fan == 0) return FanMap.Cpu;
+            if (sensor == 4 && fan == 1) return FanMap.Gpu | FanMap.NewCpu;
+            if (sensor == 5 && fan == 2) return FanMap.NewGpu;
+            return FanMap.None;
+        }
+
+        internal static int LenovoGeneration(FanMap map)
+        {
+            if ((map & (FanMap.NewCpu | FanMap.NewGpu)) == (FanMap.NewCpu | FanMap.NewGpu)) return 3;
+            if ((map & (FanMap.Cpu | FanMap.Gpu)) == (FanMap.Cpu | FanMap.Gpu)) return 2;
+            if ((map & (FanMap.OldCpu | FanMap.OldGpu)) == (FanMap.OldCpu | FanMap.OldGpu)) return 1;
+            return 0;
+        }
+
+        internal static int LenovoRpm(object raw)
+        {
+            if (!(raw is int || raw is uint || raw is ushort || raw is short || raw is long ||
+                raw is ulong || raw is byte)) return -1;
+            long rpm;
+            if (raw is ulong && (ulong)raw > 12000UL) return -1;
+            rpm = Convert.ToInt64(raw);
+            return rpm == 0 || (rpm >= 300 && rpm <= 12000) ? (int)rpm : -1;
+        }
+
+        internal static int LenovoField(string name)
+        {
+            if (name == null || name.IndexOf("fan", StringComparison.OrdinalIgnoreCase) < 0) return 0;
+            switch (name.Replace("_", "").ToUpperInvariant())
+            {
+                case "CPUFANRPM": case "CPUFANSPEED": case "CPUCURRENTFANSPEED":
+                case "CPUFANCURRENTSPEED": case "CPUFANSPEEDRPM": return 1;
+                case "GPUFANRPM": case "GPUFANSPEED": case "GPUCURRENTFANSPEED":
+                case "GPUFANCURRENTSPEED": case "GPUFANSPEEDRPM": return 2;
+                default: return 0;
+            }
+        }
+
         private bool TryInitLenovoWmi(out int cpuRpm, out int gpuRpm)
         {
-            cpuRpm = -1;
-            gpuRpm = -1;
-
-            string[] candidates = { "LENOVO_FAN_TABLE_DATA", "LENOVO_GAMEZONE_DATA", "LENOVO_CAPABILITY_DATA_00" };
-            for (int i = 0; i < candidates.Length; i++)
+            cpuRpm = gpuRpm = -1;
+            FanMap map = FanMap.None;
+            _lenovoClass = "LENOVO_FAN_TABLE_DATA";
+            bool tableSpeeds = ReadLenovoFields(ref map, out cpuRpm, out gpuRpm);
+            int generation = LenovoGeneration(map);
+            if (generation != 0)
             {
-                _lenovoClass = candidates[i];
-                if (TryReadLenovoWmi(out cpuRpm, out gpuRpm))
-                    return true;
+                _lenovoFeature = generation == 3;
+                string cls = _lenovoFeature ? "LENOVO_OTHER_METHOD" : "LENOVO_FAN_METHOD";
+                try
+                {
+                    using (var query = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM " + cls))
+                    using (var rows = query.Get())
+                    foreach (ManagementObject row in rows)
+                    using (row)
+                    {
+                        _lenovoDevice = (ManagementObject)row.Clone();
+                        int cpu, gpu;
+                        if (TryReadLenovoWmi(out cpu, out gpu))
+                        {
+                            cpuRpm = cpu;
+                            gpuRpm = gpu;
+                            return true;
+                        }
+                        CloseLenovo();
+                    }
+                }
+                catch { CloseLenovo(); }
             }
-
+            if (tableSpeeds) return true;
+            _lenovoClass = "LENOVO_GAMEZONE_DATA";
+            if (ReadLenovoFields(ref map, out cpuRpm, out gpuRpm)) return true;
+            _lenovoClass = "LENOVO_CAPABILITY_DATA_00";
+            if (ReadLenovoFields(ref map, out cpuRpm, out gpuRpm)) return true;
             _lenovoClass = null;
             return false;
         }
 
+        internal static int LenovoRequestId(bool feature, bool gpu)
+        {
+            return feature ? (gpu ? 0x04030002 : 0x04030001) : (gpu ? 1 : 0);
+        }
+
+        private int ReadLenovoSpeed(bool gpu, ref ManagementBaseObject args)
+        {
+            string method = _lenovoFeature ? "GetFeatureValue" : "Fan_GetCurrentFanSpeed";
+            try
+            {
+                if (args == null)
+                {
+                    args = _lenovoDevice.GetMethodParameters(method);
+                    args[_lenovoFeature ? "IDs" : "FanID"] = LenovoRequestId(_lenovoFeature, gpu);
+                }
+                using (var result = _lenovoDevice.InvokeMethod(method, args, null))
+                {
+                    if (result == null) return -1;
+                    foreach (PropertyData p in result.Properties)
+                        if (p.Name.Equals("ReturnValue", StringComparison.OrdinalIgnoreCase) &&
+                            p.Value != null && Convert.ToInt64(p.Value) != 0) return -1;
+                    return LenovoRpm(result[_lenovoFeature ? "Value" : "CurrentFanSpeed"]);
+                }
+            }
+            catch
+            {
+                if (args != null) args.Dispose();
+                args = null;
+                return -1;
+            }
+        }
+
         private bool TryReadLenovoWmi(out int cpuRpm, out int gpuRpm)
         {
-            cpuRpm = -1;
-            gpuRpm = -1;
-            if (string.IsNullOrEmpty(_lenovoClass)) return false;
+            if (_lenovoDevice == null)
+            {
+                FanMap unused = FanMap.None;
+                return ReadLenovoFields(ref unused, out cpuRpm, out gpuRpm);
+            }
+            cpuRpm = ReadLenovoSpeed(false, ref _lenovoCpuArgs);
+            gpuRpm = ReadLenovoSpeed(true, ref _lenovoGpuArgs);
+            return cpuRpm >= 0 || gpuRpm >= 0;
+        }
 
+        private bool ReadLenovoFields(ref FanMap map, out int cpu, out int gpu)
+        {
+            cpu = gpu = -1;
             try
             {
                 using (var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM " + _lenovoClass))
                 using (var results = searcher.Get())
+                foreach (ManagementObject obj in results)
+                using (obj)
                 {
-                    foreach (ManagementObject obj in results)
+                    int sensor = -1, fan = -1;
+                    foreach (PropertyData prop in obj.Properties)
                     {
-                        using (obj)
+                        if (prop.Name.Equals("Sensor_ID", StringComparison.OrdinalIgnoreCase))
                         {
-                            foreach (PropertyData prop in obj.Properties)
-                            {
-                                if (prop.Value == null) continue;
-                                string pName = prop.Name ?? "";
-                                if (pName.IndexOf("Fan", StringComparison.OrdinalIgnoreCase) < 0 &&
-                                    pName.IndexOf("RPM", StringComparison.OrdinalIgnoreCase) < 0 &&
-                                    pName.IndexOf("Speed", StringComparison.OrdinalIgnoreCase) < 0)
-                                    continue;
-
-                                if (pName.IndexOf("Max", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    pName.IndexOf("Min", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    pName.IndexOf("Support", StringComparison.OrdinalIgnoreCase) >= 0)
-                                    continue;
-
-                                try
-                                {
-                                    int val = Convert.ToInt32(prop.Value);
-                                    if (val > 0 && val <= 12000)
-                                    {
-                                        if (pName.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                            pName.IndexOf("2", StringComparison.OrdinalIgnoreCase) >= 0)
-                                        {
-                                            if (gpuRpm < 0) gpuRpm = val;
-                                        }
-                                        else if (cpuRpm < 0)
-                                        {
-                                            cpuRpm = val;
-                                        }
-                                    }
-                                }
-                                catch { }
-                            }
+                            if (prop.Value != null) sensor = Convert.ToInt32(prop.Value);
+                        }
+                        else if (prop.Name.Equals("Fan_Id", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (prop.Value != null) fan = Convert.ToInt32(prop.Value);
+                        }
+                        else
+                        {
+                            int field = LenovoField(prop.Name);
+                            if (field == 1 && cpu < 0) cpu = LenovoRpm(prop.Value);
+                            if (field == 2 && gpu < 0) gpu = LenovoRpm(prop.Value);
                         }
                     }
+                    map |= MapLenovoFan(sensor, fan);
                 }
             }
             catch { }
+            return cpu >= 0 || gpu >= 0;
+        }
 
-            return cpuRpm >= 0 || gpuRpm >= 0;
+        private void CloseLenovo()
+        {
+            if (_lenovoCpuArgs != null) _lenovoCpuArgs.Dispose();
+            if (_lenovoGpuArgs != null) _lenovoGpuArgs.Dispose();
+            _lenovoCpuArgs = _lenovoGpuArgs = null;
+            if (_lenovoDevice != null) _lenovoDevice.Dispose();
+            _lenovoDevice = null;
         }
 
         #endregion
@@ -1266,6 +1388,7 @@ namespace TempPulse
         {
             if (_disposed) return;
             _disposed = true;
+            CloseLenovo();
             CloseDellHandle();
         }
 
