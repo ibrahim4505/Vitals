@@ -1805,7 +1805,7 @@ namespace TempPulse
                 if (snap.Drives[i].Available || snap.Drives[i].HasDiskCapacity) driveRows++;
 
             string modules = snap.RamDetails;
-            int c2H = 44 + (6 + driveRows + (modules == null ? 0 : 1)) * 34 + 14;
+            int c2H = 56 + (6 + driveRows + (modules == null ? 0 : 1)) * 34 + 14;
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
@@ -1813,7 +1813,9 @@ namespace TempPulse
             int iw = c2.Width - 36;
             int iy = c2.Y + 14;
             DrawSectionLabel(g, UiText.Get("CANLI SİSTEM & SENSÖR TANILAMA"), ix, iy);
-            iy += 24;
+            DrawActionPill(g, "about_report", new Rectangle(ix + iw - 148, iy - 5, 148, 28),
+                UiText.English ? "HARDWARE REPORT" : "DONANIM RAPORU", Accent, Accent, ShowHardwareReport);
+            iy += 36;
 
             iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("Cihaz"), snap.DeviceName + (snap.IsDesktop ? UiText.Get(" (Masaüstü)") : " (Laptop)"), TextPrimary);
             iy = DrawDiagRow(g, ix, iw, iy, UiText.Get("İşlemci (CPU)"), snap.Cpu != null ? snap.Cpu.Name : "--", TextPrimary);
@@ -1844,6 +1846,19 @@ namespace TempPulse
 
             y += c2H + 18;
             return y - startY;
+        }
+
+        private void ShowHardwareReport()
+        {
+            string report = _engine.CreateHardwareReport();
+            if (report == null)
+            {
+                MessageBox.Show(this, UiText.English ? "Sensors are busy. Please try again." :
+                    "Sensörler meşgul. Lütfen tekrar deneyin.", "Vitals PC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (var dialog = new HardwareReportDialog(report, T))
+                dialog.ShowDialog(this);
         }
 
         private int DrawDiagRow(Graphics g, int x, int w, int y, string key, string val, Color valCol, int split = 210)

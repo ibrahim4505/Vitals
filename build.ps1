@@ -28,6 +28,7 @@ $sources = @(
     (Join-Path $root "src\TaskbarWidgetForm.cs"),
     (Join-Path $root "src\OverlayForm.cs"),
     (Join-Path $root "src\PanelDashboardLayouts.cs"),
+    (Join-Path $root "src\HardwareReport.cs"),
     (Join-Path $root "src\MiniPanelForm.cs"),
     (Join-Path $root "src\Program.cs")
 )
