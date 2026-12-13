@@ -35,8 +35,8 @@ namespace TempPulse
     /// </summary>
     internal sealed class UpdateChecker
     {
-        internal const string CurrentVersion = "0.5.1";
-        private const string LatestApiUrl = "https://api.github.com/repos/ibrahim4505/Vitals/releases/latest";
+        internal const string CurrentVersion = "0.5.2";
+        private const string LatestWebUrl = "https://github.com/ibrahim4505/Vitals/releases/latest";
         private const string AllowedDownloadPrefix = "https://github.com/ibrahim4505/Vitals/releases/download/";
         private const string ReleasesPageFallback = "https://github.com/ibrahim4505/Vitals/releases";
 
@@ -73,8 +73,7 @@ namespace TempPulse
                 {
                     if (silent) Thread.Sleep(3000);
                     EnsureTls12();
-                    string json = DownloadString(LatestApiUrl, 10000);
-                    UpdateInfo info = ParseReleaseJson(json);
+                    UpdateInfo info = FetchLatestFromRedirect(10000);
                     if (info == null || string.IsNullOrEmpty(info.Tag))
                     {
                         SetResult(UpdateState.UpToDate, null,
@@ -209,18 +208,40 @@ namespace TempPulse
             catch { }
         }
 
-        private static string DownloadString(string url, int timeoutMs)
+        // Uses github.com/releases/latest 302 Location header — zero api.github.com 403 rate limits on CGNAT/Wi-Fi.
+        private static UpdateInfo FetchLatestFromRedirect(int timeoutMs)
         {
-            var req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "GET";
+            var req = (HttpWebRequest)WebRequest.Create(LatestWebUrl);
+            req.Method = "HEAD";
             req.UserAgent = "Vitals-PC/" + CurrentVersion;
-            req.Accept = "application/vnd.github+json";
+            req.AllowAutoRedirect = false;
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var stream = resp.GetResponseStream())
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                return reader.ReadToEnd();
+            {
+                string location = resp.Headers["Location"];
+                return ParseRedirectLocation(location);
+            }
+        }
+
+        internal static UpdateInfo ParseRedirectLocation(string location)
+        {
+            if (string.IsNullOrEmpty(location)) return null;
+            const string marker = "/releases/tag/";
+            int idx = location.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+            string tag = location.Substring(idx + marker.Length).Trim().Trim('/');
+            int q = tag.IndexOfAny(new[] { '?', '#' });
+            if (q >= 0) tag = tag.Substring(0, q);
+            if (string.IsNullOrEmpty(tag)) return null;
+            string dl = AllowedDownloadPrefix + tag + "/Vitals.exe";
+            return new UpdateInfo
+            {
+                Tag = tag,
+                DownloadUrl = IsTrustedDownloadUrl(dl) ? dl : null,
+                ReleasePageUrl = location.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? location : ReleasesPageFallback,
+                IsZip = false
+            };
         }
 
         private static byte[] DownloadBytes(string url, int timeoutMs, Action<int> onProgress)

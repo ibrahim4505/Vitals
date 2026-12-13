@@ -187,7 +187,7 @@ namespace TempPulse
             bool en = UiText.English;
             var b = new StringBuilder(1024);
             Action<string, string> row = (label, value) => b.Append(label.PadRight(23)).Append(value).Append("\r\n");
-            b.Append("VITALS PC  v0.5.1 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
+            b.Append("VITALS PC  v0.5.2 Beta  /  ").Append(en ? "Hardware report" : "Donanım raporu").Append("\r\n");
             row(en ? "Vitals build" : "Vitals derlemesi", BuildId);
             b.Append("\r\n");
             row("Windows", windows);
