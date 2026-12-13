@@ -208,6 +208,9 @@ class Checks
         snap.SetCounterVram(float.NaN, 8, false);
         Check(!snap.VramAvailable && snap.VramUsedGb == 0 && snap.VramPercent == 0, "invalid clears VRAM");
         Check(NativeSensorEngine.DedicatedBytes(0, uint.MaxValue) == 0, "DWORD saturation");
+        Check(NativeSensorEngine.DedicatedBytes(0, 0xFFF00000UL) == 0, "WDDM 4095 MiB WMI saturation");
+        Check(NativeSensorEngine.DedicatedBytes(0xFFF00000UL, 0xFFF00000UL) == 0, "WDDM 4095 MiB registry saturation");
+        Check(NativeSensorEngine.DedicatedBytes(0, 2UL << 30) == 2UL << 30, "valid sub-4 GiB WMI capacity");
         Check(NativeSensorEngine.DedicatedBytes(8UL << 30, uint.MaxValue) == 8UL << 30, "64-bit capacity");
 
         using (var f = MemoryMappedFile.CreateNew("VitalsGPU-" + Guid.NewGuid().ToString("N"), 8192))

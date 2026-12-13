@@ -2032,7 +2032,7 @@ namespace TempPulse
 
             // Row 4: VRAM
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                "VRAM", snap.VramRatioAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", snap.VramAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
+                "VRAM", snap.VramRatioAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", snap.VramRatioAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
                 snap.VramAvailable ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb) : "--",
                 snap.VramClockAvailable ? (snap.VramClockMhz + " MHz") : "--", t.TextMuted);
 

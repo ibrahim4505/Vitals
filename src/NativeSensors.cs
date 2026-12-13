@@ -2524,8 +2524,9 @@ namespace TempPulse
 
         internal static ulong DedicatedBytes(ulong registry, ulong wmi)
         {
-            if (registry > 0 && registry != uint.MaxValue && registry != ulong.MaxValue) return registry;
-            return wmi < uint.MaxValue ? wmi : 0;
+            // WDDM caps 32-bit AdapterRAM / MemorySize at 0xFFF00000 (4095 MiB) for >=4 GiB GPUs.
+            if (registry > 0 && registry != 0xFFF00000UL && registry != uint.MaxValue && registry != ulong.MaxValue) return registry;
+            return wmi < 0xFFF00000UL ? wmi : 0;
         }
 
         private void InitGenericGpuFallback()
