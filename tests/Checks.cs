@@ -812,6 +812,9 @@ class Checks
             tracker.CopyFrameTimes(history, out count, out ms, out low, 100);
             Check(count == 1 && low == -1 && Math.Abs(ms - 10) < 0.01, "resume");
         }
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.5.4", 0, false) == "Güncelsin (v0.5.4)", "updater status TR");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpToDateTag, "v0.5.4", 0, true) == "Up to date (v0.5.4)", "updater status EN");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.Downloading, "", 45, true) == "Downloading update... 45%", "updater download pct EN");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

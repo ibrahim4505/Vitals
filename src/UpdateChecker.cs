@@ -20,6 +20,21 @@ namespace TempPulse
         Error
     }
 
+    internal enum UpdateStatusKind
+    {
+        None,
+        Checking,
+        LatestNoTag,
+        Available,
+        UpToDateTag,
+        NoReleaseYet,
+        GitHubUnreachable,
+        CheckFailed,
+        Downloading,
+        Applying,
+        DownloadFailed
+    }
+
     internal sealed class UpdateInfo
     {
         public string Tag;
@@ -43,15 +58,63 @@ namespace TempPulse
         private readonly object _sync = new object();
         private UpdateState _state = UpdateState.Idle;
         private UpdateInfo _available;
-        private string _statusMessage = "";
+        private UpdateStatusKind _statusKind = UpdateStatusKind.None;
+        private string _statusArg = "";
         private int _downloadPercent;
         private int _busy;
 
         public UpdateState State { get { lock (_sync) return _state; } }
         public UpdateInfo Available { get { lock (_sync) return _available; } }
-        public string StatusMessage { get { lock (_sync) return _statusMessage; } }
+        public string StatusMessage
+        {
+            get
+            {
+                UpdateStatusKind kind;
+                string arg;
+                int pct;
+                lock (_sync)
+                {
+                    kind = _statusKind;
+                    arg = _statusArg;
+                    pct = _downloadPercent;
+                }
+                return FormatStatusMessage(kind, arg, pct, UiText.English);
+            }
+        }
         public int DownloadPercent { get { lock (_sync) return _downloadPercent; } }
         public bool HasUpdate { get { lock (_sync) return _state == UpdateState.Available && _available != null; } }
+
+        internal static string FormatStatusMessage(UpdateStatusKind kind, string arg, int downloadPercent, bool english)
+        {
+            string a = arg ?? "";
+            switch (kind)
+            {
+                case UpdateStatusKind.Checking:
+                    return english ? "Checking for updates..." : "Güncellemeler kontrol ediliyor...";
+                case UpdateStatusKind.LatestNoTag:
+                    return english ? "You are on the latest version." : "En güncel sürümü kullanıyorsun.";
+                case UpdateStatusKind.Available:
+                    return english ? ("Update available: " + a) : ("Yeni sürüm mevcut: " + a);
+                case UpdateStatusKind.UpToDateTag:
+                    return english ? ("Up to date (" + a + ")") : ("Güncelsin (" + a + ")");
+                case UpdateStatusKind.NoReleaseYet:
+                    return english ? "No release published yet." : "Henüz yayınlanmış yeni sürüm yok.";
+                case UpdateStatusKind.GitHubUnreachable:
+                    return english ? ("Could not reach GitHub" + a + ".") : ("GitHub’a bağlanılamadı" + a + ".");
+                case UpdateStatusKind.CheckFailed:
+                    return english ? "Update check failed." : "Güncelleme kontrolü başarısız.";
+                case UpdateStatusKind.Downloading:
+                    if (downloadPercent > 0)
+                        return english ? ("Downloading update... " + downloadPercent + "%") : ("Güncelleme indiriliyor... %" + downloadPercent);
+                    return english ? "Downloading update..." : "Güncelleme indiriliyor...";
+                case UpdateStatusKind.Applying:
+                    return english ? "Applying update and restarting..." : "Güncelleme uygulanıyor, yeniden başlatılıyor...";
+                case UpdateStatusKind.DownloadFailed:
+                    return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
+                default:
+                    return "";
+            }
+        }
 
         public void CheckAsync(bool silent, Action onChanged)
         {
@@ -62,7 +125,8 @@ namespace TempPulse
                 if (!silent)
                 {
                     _state = UpdateState.Checking;
-                    _statusMessage = UiText.English ? "Checking for updates..." : "Güncellemeler kontrol ediliyor...";
+                    _statusKind = UpdateStatusKind.Checking;
+                    _statusArg = "";
                 }
             }
             if (!silent && onChanged != null) onChanged();
@@ -77,17 +141,16 @@ namespace TempPulse
                     if (info == null || string.IsNullOrEmpty(info.Tag))
                     {
                         SetResult(UpdateState.UpToDate, null,
-                            silent ? "" : (UiText.English ? "You are on the latest version." : "En güncel sürümü kullanıyorsun."));
+                            silent ? UpdateStatusKind.None : UpdateStatusKind.LatestNoTag, "");
                     }
                     else if (IsNewerVersion(CurrentVersion, HardwareReport.BuildId, info.Tag))
                     {
-                        SetResult(UpdateState.Available, info,
-                            UiText.English ? ("Update available: " + info.Tag) : ("Yeni sürüm mevcut: " + info.Tag));
+                        SetResult(UpdateState.Available, info, UpdateStatusKind.Available, info.Tag);
                     }
                     else
                     {
                         SetResult(UpdateState.UpToDate, null,
-                            silent ? "" : (UiText.English ? ("Up to date (" + info.Tag + ")") : ("Güncelsin (" + info.Tag + ")")));
+                            silent ? UpdateStatusKind.None : UpdateStatusKind.UpToDateTag, info.Tag);
                     }
                 }
                 catch (WebException wex)
@@ -96,19 +159,19 @@ namespace TempPulse
                     if (resp != null && resp.StatusCode == HttpStatusCode.NotFound)
                     {
                         SetResult(UpdateState.UpToDate, null,
-                            silent ? "" : (UiText.English ? "No release published yet." : "Henüz yayınlanmış yeni sürüm yok."));
+                            silent ? UpdateStatusKind.None : UpdateStatusKind.NoReleaseYet, "");
                     }
                     else
                     {
                         string code = resp != null ? (" (" + (int)resp.StatusCode + ")") : (" (" + wex.Status + ")");
                         SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
-                            silent ? "" : (UiText.English ? ("Could not reach GitHub" + code + ".") : ("GitHub’a bağlanılamadı" + code + ".")));
+                            silent ? UpdateStatusKind.None : UpdateStatusKind.GitHubUnreachable, code);
                     }
                 }
                 catch
                 {
                     SetResult(silent ? UpdateState.Idle : UpdateState.Error, null,
-                        silent ? "" : (UiText.English ? "Update check failed." : "Güncelleme kontrolü başarısız."));
+                        silent ? UpdateStatusKind.None : UpdateStatusKind.CheckFailed, "");
                 }
                 finally
                 {
@@ -137,7 +200,8 @@ namespace TempPulse
             {
                 _state = UpdateState.Downloading;
                 _downloadPercent = 0;
-                _statusMessage = UiText.English ? "Downloading update..." : "Güncelleme indiriliyor...";
+                _statusKind = UpdateStatusKind.Downloading;
+                _statusArg = "";
             }
             if (onChanged != null) onChanged();
 
@@ -154,9 +218,8 @@ namespace TempPulse
                         lock (_sync)
                         {
                             _downloadPercent = pct;
-                            _statusMessage = UiText.English
-                                ? ("Downloading update... " + pct + "%")
-                                : ("Güncelleme indiriliyor... %" + pct);
+                            _statusKind = UpdateStatusKind.Downloading;
+                            _statusArg = "";
                         }
                         if (onChanged != null) onChanged();
                     });
@@ -170,7 +233,8 @@ namespace TempPulse
                     lock (_sync)
                     {
                         _state = UpdateState.Applying;
-                        _statusMessage = UiText.English ? "Applying update and restarting..." : "Güncelleme uygulanıyor, yeniden başlatılıyor...";
+                        _statusKind = UpdateStatusKind.Applying;
+                        _statusArg = "";
                     }
                     if (onChanged != null) onChanged();
 
@@ -183,7 +247,8 @@ namespace TempPulse
                     lock (_sync)
                     {
                         _state = UpdateState.Available;
-                        _statusMessage = UiText.English ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
+                        _statusKind = UpdateStatusKind.DownloadFailed;
+                        _statusArg = "";
                     }
                     Interlocked.Exchange(ref _busy, 0);
                     if (onChanged != null) onChanged();
@@ -191,13 +256,14 @@ namespace TempPulse
             });
         }
 
-        private void SetResult(UpdateState state, UpdateInfo info, string msg)
+        private void SetResult(UpdateState state, UpdateInfo info, UpdateStatusKind kind, string arg)
         {
             lock (_sync)
             {
                 _state = state;
                 _available = info;
-                _statusMessage = msg;
+                _statusKind = kind;
+                _statusArg = arg ?? "";
             }
         }
 

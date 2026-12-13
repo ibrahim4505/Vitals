@@ -8,6 +8,20 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 
 ---
 
+## Screenshots
+
+### Dashboard
+![Vitals PC Dashboard](docs/screenshots/dashboard.png)
+
+### In-Game ETW FPS & Hardware HUD
+| Valorant (Top Strip Overlay) | Counter-Strike 2 (Top Strip Overlay) |
+| :---: | :---: |
+| ![Vitals PC Overlay in Valorant](docs/screenshots/overlay-valorant.jpg) | ![Vitals PC Overlay in CS2](docs/screenshots/overlay-cs2.jpg) |
+
+> *Note: Because Vitals uses a zero-injection native overlay for anti-cheat safety, competitive games should be run in **Borderless Windowed** mode for the HUD to appear on top.*
+
+---
+
 ## Key Features
 
 - **Real-time Hardware Monitoring:** CPU temperature, load, clock, and real package power (RAPL via WHQL-signed [PawnIO](https://pawnio.eu/)); GPU temperature, load, clock, VRAM, power, and fan speed (RPM + measured `%`).
