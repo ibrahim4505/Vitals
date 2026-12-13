@@ -259,6 +259,9 @@ namespace TempPulse
 
         public void CopyFrom(RamSamples source)
         {
+            if (source == this) return;
+            _values.Clear();
+            ValidCount = 0;
             foreach (var value in source._values) Add(value.Key, value.Value);
         }
 
@@ -318,6 +321,22 @@ namespace TempPulse
         public float VramUsedGb { get; set; }
         public float VramTotalGb { get; set; }
         public float VramPercent { get; set; }
+        public bool VramRatioAvailable { get { return VramAvailable && VramTotalGb > 0; } }
+
+        internal static string MemoryText(float used, float total, bool compact = false)
+        {
+            if (total <= 0) return string.Format(compact ? "{0:0.0}G" : "{0:0.0} GB", used);
+            return string.Format(compact ? "{0:0.0}/{1:0.0}G" : "{0:0.0} / {1:0.0} GB", used, total);
+        }
+
+        internal void SetCounterVram(float used, float dedicatedCapacity, bool shared)
+        {
+            VramAvailable = used >= 0 && !float.IsInfinity(used);
+            VramUsedGb = VramAvailable ? used : 0;
+            VramTotalGb = VramAvailable && !shared && dedicatedCapacity >= used &&
+                dedicatedCapacity > 0 && !float.IsInfinity(dedicatedCapacity) ? dedicatedCapacity : 0;
+            VramPercent = VramRatioAvailable ? used / VramTotalGb * 100f : 0;
+        }
         public bool VramAvailable { get; set; }
 
         // Motherboard / PCH temperature
@@ -461,6 +480,8 @@ namespace TempPulse
         // AMD / Intel GPU Fallback (Windows 10/11 native GPU Performance Counters)
         private bool _gpuFallbackActive;
         private float _gpuFallbackTotalVramGb;
+        private bool _sharedVramCounter;
+        private int _videoAdapterCount;
         private PerformanceCounter _gpuVramUsedCounter;
         private string _gpuCounterKey;
         private readonly List<PerformanceCounter> _gpu3dLoadCounters = new List<PerformanceCounter>();
@@ -1745,6 +1766,11 @@ namespace TempPulse
             return best;
         }
 
+        internal static bool NeedsRamFallback(int installed, RamSamples samples)
+        {
+            return installed > 1 && samples.ValidCount < Math.Min(8, installed);
+        }
+
         private void PollMemoryAndChipset()
         {
             long now = Stopwatch.GetTimestamp();
@@ -1768,7 +1794,19 @@ namespace TempPulse
             }
 
             float board = -1f;
-            bool missingModule = _installedDimms > 1 && samples.Count < 2;
+            bool missingModule = NeedsRamFallback(_installedDimms, samples);
+            if (missingModule && rs == "PawnIO" && _ramZones.Count > samples.ValidCount)
+            {
+                var windows = new RamSamples();
+                float alternative = ReadNamedZones(_ramZones, 5, 115, windows);
+                if (windows.ValidCount > samples.ValidCount)
+                {
+                    samples = windows;
+                    ram = alternative;
+                    rs = "Windows";
+                    missingModule = NeedsRamFallback(_installedDimms, samples);
+                }
+            }
             if ((ram <= 0 || chip <= 0 || missingModule) && now >= _retrySharedThermalTicks)
             {
                 var sharedSamples = new RamSamples();
@@ -1786,7 +1824,7 @@ namespace TempPulse
                     AppSettings.LogError("Thermal.Shared", ex);
                 }
                 // Never merge sources: a single stick may be reported by all three.
-                if (sharedRam > 0 && (ram <= 0 || (missingModule && sharedSamples.ValidCount >= 2)))
+                if (sharedRam > 0 && (ram <= 0 || (missingModule && sharedSamples.ValidCount > samples.ValidCount)))
                 {
                     ram = sharedRam;
                     samples = sharedSamples;
@@ -1906,7 +1944,7 @@ namespace TempPulse
                 else if (valid && c >= 10 && (label == "MOTHERBOARD" || label == "MOTHERBOARD TEMPERATURE"))
                     board = Math.Max(board, (float)c);
             }
-            if (named != null && samples.Count == 0) samples.CopyFrom(named);
+            if (named != null && named.ValidCount > samples.ValidCount) samples.CopyFrom(named);
         }
 
         private bool TryReadFallbackVramClock(out int clockMhz)
@@ -1916,47 +1954,9 @@ namespace TempPulse
             if (_lastHwInfoVramClkProbeTicks != 0 && (now - _lastHwInfoVramClkProbeTicks) < Stopwatch.Frequency * 3)
                 return false;
 
-            try
-            {
-                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
-                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
-                {
-                    uint sig = acc.ReadUInt32(0);
-                    if (sig == 0x53695748)
-                    {
-                        uint offReadings = acc.ReadUInt32(32);
-                        uint szReading = acc.ReadUInt32(36);
-                        uint numReadings = acc.ReadUInt32(40);
-                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
-                        {
-                            for (uint i = 0; i < numReadings; i++)
-                            {
-                                long baseOff = offReadings + (long)i * szReading;
-                                int type = acc.ReadInt32(baseOff); // 6 = SENSOR_TYPE_CLOCK
-                                if (type != 6) continue;
-
-                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
-                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
-                                if (len < 0) len = 128;
-                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
-
-                                if (label.IndexOf("GPU Memory Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    label.IndexOf("VRAM Clock", StringComparison.OrdinalIgnoreCase) >= 0)
-                                {
-                                    double val = acc.ReadDouble(baseOff + 284);
-                                    if (val > 50.0 && val < 25000.0)
-                                    {
-                                        _lastHwInfoVramClkProbeTicks = 0;
-                                        clockMhz = (int)Math.Round(val);
-                                        return true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            catch { }
+            // HWiNFO memory clocks are already read with the selected GPU.
+            // Legacy MAHM entries here have no verified adapter identity.
+            if (_videoAdapterCount != 1) return false;
 
             try
             {
@@ -2284,8 +2284,6 @@ namespace TempPulse
                     return;
                 }
 
-                Snapshot.GpuLoadAvailable = Snapshot.GpuClockAvailable = false;
-                Snapshot.GpuPowerAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
                 _nvmlFanPercent = -1;
                 if (_gpuFallbackActive)
                 {
@@ -2295,6 +2293,8 @@ namespace TempPulse
                 }
                 else
                 {
+                    Snapshot.GpuLoadAvailable = Snapshot.GpuClockAvailable = false;
+                    Snapshot.GpuPowerAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
                     Snapshot.Gpu.SetUnavailable("GPU algılanmadı");
                 }
                 return;
@@ -2522,6 +2522,12 @@ namespace TempPulse
 
         #region AMD / Intel Native GPU Fallback (Zero extra drivers)
 
+        internal static ulong DedicatedBytes(ulong registry, ulong wmi)
+        {
+            if (registry > 0 && registry != uint.MaxValue && registry != ulong.MaxValue) return registry;
+            return wmi < uint.MaxValue ? wmi : 0;
+        }
+
         private void InitGenericGpuFallback()
         {
             try
@@ -2541,10 +2547,12 @@ namespace TempPulse
                             if (name.Length == 0 || name.IndexOf("Basic Display", StringComparison.OrdinalIgnoreCase) >= 0)
                                 continue;
 
+                            _videoAdapterCount++;
                             ulong ram = 0;
                             try { ram = Convert.ToUInt64(obj["AdapterRAM"]); } catch { }
                             ulong regVramBytes = TryReadRegistryVramBytes(name);
-                            ulong effRam = regVramBytes > ram ? regVramBytes : ram;
+                            // AdapterRAM is a DWORD. A saturated value is not a measured 4 GiB capacity.
+                            ulong effRam = DedicatedBytes(regVramBytes, ram);
                             float ramGb = (float)(effRam / (1024.0 * 1024.0 * 1024.0));
 
                             bool integrated = IsLikelyIntegratedGpu(name, ramGb);
@@ -2587,6 +2595,7 @@ namespace TempPulse
                     if (!string.IsNullOrEmpty(_intelIgcl.DeviceName) &&
                         (_gpuName == "GPU" || (_intelIgcl.IsDiscrete && _isIntegratedGpu)))
                     {
+                        _gpuFallbackTotalVramGb = 0;
                         _gpuName = _intelIgcl.DeviceName.Replace("(R)", "").Replace("(TM)", "").Trim();
                         _isIntegratedGpu = !_intelIgcl.IsDiscrete;
                     }
@@ -2628,6 +2637,7 @@ namespace TempPulse
                         }
                         if (chosen != null)
                         {
+                            _sharedVramCounter = counterToUse == "Shared Usage";
                             _gpuVramUsedCounter = new PerformanceCounter("GPU Adapter Memory", counterToUse, chosen, true);
                             _gpuVramUsedCounter.NextValue();
                             // Bind the engine fallback to the same adapter as memory.
@@ -2723,8 +2733,7 @@ namespace TempPulse
                                 string desc = (sub.GetValue("DriverDesc") ?? "").ToString();
                                 if (!string.IsNullOrEmpty(adapterName) && !string.IsNullOrEmpty(desc) &&
                                     desc.IndexOf("Microsoft Basic", StringComparison.OrdinalIgnoreCase) < 0 &&
-                                    (desc.IndexOf(adapterName, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     adapterName.IndexOf(desc, StringComparison.OrdinalIgnoreCase) >= 0))
+                                    desc.Trim().Equals(adapterName, StringComparison.OrdinalIgnoreCase))
                                 {
                                     object qw = sub.GetValue("HardwareInformation.qwMemorySize");
                                     ulong parsed = ParseRegistryQword(qw);
@@ -2846,55 +2855,35 @@ namespace TempPulse
             else
             {
                 long now = Stopwatch.GetTimestamp();
-                bool refreshedNow = false;
+                // Finish the previous interval before priming the next set of counters.
+                float totalLoad = 0f;
+                bool anyLoad = false;
+                for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
+                {
+                    try
+                    {
+                        float value = _gpu3dLoadCounters[i].NextValue();
+                        if (value >= 0f && value <= 100f) { totalLoad += value; anyLoad = true; }
+                    }
+                    catch { }
+                }
+                if (totalLoad > 100f) totalLoad = 100f;
+                Snapshot.GpuLoadPercent = totalLoad;
+                Snapshot.GpuLoadAvailable = anyLoad;
                 if (_lastGpuCounterRefreshTicks == 0 || (now - _lastGpuCounterRefreshTicks) >= Stopwatch.Frequency * 15)
                 {
                     _lastGpuCounterRefreshTicks = now;
                     RefreshGenericGpu3dCounters();
-                    refreshedNow = true;
-                }
-
-                // Skip the immediate 2nd NextValue() on the refresh tick so newly primed counters don't dip GPU load to 0%
-                if (!refreshedNow)
-                {
-                    float totalLoad = 0f;
-                    bool anyLoad = false;
-                    for (int i = 0; i < _gpu3dLoadCounters.Count; i++)
-                    {
-                        try
-                        {
-                            float value = _gpu3dLoadCounters[i].NextValue();
-                            if (value >= 0f && value <= 100f) { totalLoad += value; anyLoad = true; }
-                        }
-                        catch { }
-                    }
-                    if (totalLoad > 100f) totalLoad = 100f;
-                    Snapshot.GpuLoadPercent = totalLoad;
-                    Snapshot.GpuLoadAvailable = anyLoad;
                 }
             }
 
-            bool validVram = false;
+            float usedGb = -1;
             if (_gpuVramUsedCounter != null)
             {
-                try
-                {
-                    float usedBytes = _gpuVramUsedCounter.NextValue();
-                    if (usedBytes >= 0f && !float.IsInfinity(usedBytes))
-                    {
-                        float usedGb = (float)(usedBytes / (1024.0 * 1024.0 * 1024.0));
-                        float totalGb = (_isIntegratedGpu && _gpuFallbackTotalVramGb < 0.6f)
-                            ? (Snapshot.RamTotalGb > 1f ? Math.Max(usedGb, Snapshot.RamTotalGb * 0.5f) : 4f)
-                            : (_gpuFallbackTotalVramGb >= usedGb && _gpuFallbackTotalVramGb > 0 ? _gpuFallbackTotalVramGb : Math.Max(4f, usedGb));
-                        Snapshot.VramUsedGb = usedGb;
-                        Snapshot.VramTotalGb = totalGb;
-                        Snapshot.VramPercent = totalGb > 0f ? Math.Min(100f, usedGb * 100f / totalGb) : 0f;
-                        validVram = true;
-                    }
-                }
+                try { usedGb = _gpuVramUsedCounter.NextValue() / 1073741824f; }
                 catch { }
             }
-            Snapshot.VramAvailable = validVram;
+            Snapshot.SetCounterVram(usedGb, _gpuFallbackTotalVramGb, _sharedVramCounter);
 
             // Fill remaining AMD/Intel metrics via ADL2 or HWiNFO/Afterburner shared memory
             float fbTemp = 0f, fbPower = 0f;
@@ -2902,7 +2891,7 @@ namespace TempPulse
             bool hasFbTemp = false, hasFbGClk = false, hasFbVClk = false, hasFbPower = false;
             if (!adlTemp || !adlGClk || !adlVClk || !adlPower)
             {
-                TryReadHwInfoOrAfterburnerGpu(out hasFbTemp, out fbTemp, out hasFbGClk, out fbGClk, out hasFbVClk, out fbVClk, out hasFbPower, out fbPower);
+                TryReadHwInfoGpu(out hasFbTemp, out fbTemp, out hasFbGClk, out fbGClk, out hasFbVClk, out fbVClk, out hasFbPower, out fbPower);
             }
 
             if (adlGClk) { Snapshot.GpuClockMhz = adlGClkMhz; Snapshot.GpuClockAvailable = true; }
@@ -2936,7 +2925,7 @@ namespace TempPulse
                 if (Snapshot.GpuPowerAvailable)
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", Snapshot.GpuPowerWatts);
                 if (Snapshot.VramAvailable)
-                    sub += (sub.Length > 0 ? "  •  " : "") + string.Format("VRAM: {0:0.0} / {1:0.0} GB", Snapshot.VramUsedGb, Snapshot.VramTotalGb);
+                    sub += (sub.Length > 0 ? "  •  " : "") + "VRAM: " + SystemSnapshot.MemoryText(Snapshot.VramUsedGb, Snapshot.VramTotalGb);
                 Snapshot.Gpu.UpdateTemp(finalTemp, sub);
             }
             else
@@ -3002,7 +2991,97 @@ namespace TempPulse
             return _smoothedGpuWatts;
         }
 
-        private void TryReadHwInfoOrAfterburnerGpu(
+        private static string GpuModel(string name)
+        {
+            string model = (name ?? "").ToUpperInvariant().Replace("(R)", "").Replace("(TM)", "").Trim();
+            if (model.StartsWith("GPU", StringComparison.Ordinal))
+            {
+                int colon = model.IndexOf(':');
+                if (colon >= 0) model = model.Substring(colon + 1).Trim();
+            }
+            return model.Replace(" ", "");
+        }
+
+        // All fields must originate from one unambiguous SM2 group.
+        internal static void ReadGpuGroup(MemoryMappedViewAccessor acc, byte[] buffer, string name, int adapters,
+            out bool hasTemp, out float tempC, out bool hasClk, out int clkMhz,
+            out bool hasMemClk, out int memClkMhz, out bool hasPower, out float powerW)
+        {
+            hasTemp = hasClk = hasMemClk = hasPower = false;
+            tempC = powerW = 0;
+            clkMhz = memClkMhz = 0;
+            if (acc.Capacity < 44 || acc.ReadUInt32(0) != 0x53695748) return;
+            long groups = acc.ReadUInt32(20), stride = acc.ReadUInt32(24), count = acc.ReadUInt32(28);
+            long offReadings = acc.ReadUInt32(32), szReading = acc.ReadUInt32(36), numReadings = acc.ReadUInt32(40);
+            if (groups < 44 || stride < 136 || count > 4096 || groups + stride * count > offReadings ||
+                szReading < 292 || numReadings > 4096 || offReadings + szReading * numReadings > acc.Capacity) return;
+
+            string target = GpuModel(name);
+            int selected = -1, generic = -1, candidates = 0;
+            for (int g = 0; g < count; g++)
+            {
+                long pos = groups + g * stride + 8;
+                // Most groups are unrelated. Avoid decoding their 128-byte labels.
+                int first = acc.ReadByte(pos) | 32;
+                if (first != 'g' && (target.Length == 0 || first != (target[0] | 32))) continue;
+                string group = SharedName(acc, pos, buffer);
+                string model = GpuModel(group);
+                if (!group.StartsWith("GPU", StringComparison.Ordinal) && model != target) continue;
+                candidates++;
+                if (model == "GPU" || (model.StartsWith("GPU[#", StringComparison.Ordinal) && model.EndsWith("]")))
+                    generic = g;
+                else if (model == target && target.Length > 0)
+                {
+                    if (selected >= 0) return;
+                    selected = g;
+                }
+            }
+            if (selected < 0 && adapters == 1 && candidates == 1) selected = generic;
+            if (selected < 0) return;
+            for (uint i = 0; i < numReadings; i++)
+            {
+                long baseOff = offReadings + (long)i * szReading;
+                if (hasTemp && hasPower && hasClk && hasMemClk) break;
+                if (acc.ReadUInt32(baseOff + 4) != selected) continue;
+                int type = acc.ReadInt32(baseOff);
+                if (type != 1 && type != 5 && type != 6) continue;
+                acc.ReadArray(baseOff + 12, buffer, 0, 128);
+                int len = Array.IndexOf<byte>(buffer, 0);
+                if (len < 0) len = 128;
+                string label = Encoding.ASCII.GetString(buffer, 0, len);
+                double val = type == 1 ? SharedCelsius(acc, baseOff) : acc.ReadDouble(baseOff + 284);
+                if (type == 1 && !hasTemp &&
+                    (label.IndexOf("GPU Temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     label.IndexOf("GPU Core", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    val > 5.0 && val < 130.0)
+                {
+                    hasTemp = true; tempC = (float)val;
+                }
+                else if (type == 6 && !hasClk &&
+                    (label.IndexOf("GPU Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     label.IndexOf("GPU Core Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    val > 50.0 && val < 6000.0)
+                {
+                    hasClk = true; clkMhz = (int)Math.Round(val);
+                }
+                else if (type == 6 && !hasMemClk &&
+                    (label.IndexOf("GPU Memory Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     label.IndexOf("VRAM Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    val > 50.0 && val < 25000.0)
+                {
+                    hasMemClk = true; memClkMhz = (int)Math.Round(val);
+                }
+                else if (type == 5 && !hasPower &&
+                    (label.IndexOf("GPU Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     label.IndexOf("GPU ASIC Power", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    val > 0.5 && val < 1000.0)
+                {
+                    hasPower = true; powerW = (float)val;
+                }
+            }
+        }
+
+        private void TryReadHwInfoGpu(
             out bool hasTemp, out float tempC,
             out bool hasClk, out int clkMhz,
             out bool hasMemClk, out int memClkMhz,
@@ -3022,54 +3101,8 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.ReadUInt32(0) == 0x53695748)
-                    {
-                        uint offReadings = acc.ReadUInt32(32);
-                        uint szReading = acc.ReadUInt32(36);
-                        uint numReadings = acc.ReadUInt32(40);
-                        if (szReading >= 292 && numReadings > 0 && numReadings <= 4096)
-                        {
-                            for (uint i = 0; i < numReadings; i++)
-                            {
-                                long baseOff = offReadings + (long)i * szReading;
-                                int type = acc.ReadInt32(baseOff);
-                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
-                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
-                                if (len < 0) len = 128;
-                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
-                                double val = type == 1 ? SharedCelsius(acc, baseOff) : acc.ReadDouble(baseOff + 284);
-
-                                if (type == 1 && !hasTemp &&
-                                    (label.IndexOf("GPU Temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     label.IndexOf("GPU Core", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                    val > 5.0 && val < 130.0)
-                                {
-                                    hasTemp = true; tempC = (float)val;
-                                }
-                                else if (type == 6 && !hasClk &&
-                                    (label.IndexOf("GPU Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     label.IndexOf("GPU Core Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                    val > 50.0 && val < 6000.0)
-                                {
-                                    hasClk = true; clkMhz = (int)Math.Round(val);
-                                }
-                                else if (type == 6 && !hasMemClk &&
-                                    (label.IndexOf("GPU Memory Clock", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     label.IndexOf("VRAM Clock", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                    val > 50.0 && val < 25000.0)
-                                {
-                                    hasMemClk = true; memClkMhz = (int)Math.Round(val);
-                                }
-                                else if (type == 5 && !hasPower &&
-                                    (label.IndexOf("GPU Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     label.IndexOf("GPU ASIC Power", StringComparison.OrdinalIgnoreCase) >= 0) &&
-                                    val > 0.5 && val < 1000.0)
-                                {
-                                    hasPower = true; powerW = (float)val;
-                                }
-                            }
-                        }
-                    }
+                    ReadGpuGroup(acc, _hwInfoNameBuf, _gpuName, _videoAdapterCount,
+                        out hasTemp, out tempC, out hasClk, out clkMhz, out hasMemClk, out memClkMhz, out hasPower, out powerW);
                 }
             }
             catch { }

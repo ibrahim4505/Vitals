@@ -868,9 +868,9 @@ namespace TempPulse
                             if (_settings.ShowVram)
                             {
                                 string vr = snap.VramAvailable
-                                    ? string.Format("{0:0.0}/{1:0.0}G", snap.VramUsedGb, snap.VramTotalGb)
+                                    ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb, true)
                                     : "--";
-                                Color vrColor = snap.VramAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
+                                Color vrColor = snap.VramRatioAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
                                 x = InlineFixedLeftToken(g, vr, _fVal, vrColor, x, ty, S(72), _settings.ShowVramClock ? S(5) : S(4), draw);
                             }
                             if (_settings.ShowVramClock)
@@ -1262,9 +1262,9 @@ namespace TempPulse
                             if (_settings.ShowVram)
                             {
                                 string vramText = snap.VramAvailable
-                                    ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb)
+                                    ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb)
                                     : "--";
-                                Color vramCol = snap.VramAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
+                                Color vramCol = snap.VramRatioAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
                                 if (_settings.ShowVramClock)
                                     DrawRightShadowText(g, vramText, _fSubBold, vramCol, rx - S(102), y + S0(1), S(102), S(24));
                                 else

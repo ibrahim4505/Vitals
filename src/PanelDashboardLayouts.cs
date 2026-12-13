@@ -1031,7 +1031,7 @@ namespace TempPulse
             int gPillW = (int)((gpuCard.Width - 36 - pillGap) * 0.48f);
             string gpuUseClk = (snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--") +
                                (snap.GpuClockAvailable ? (" · " + snap.GpuClockMhz + " MHz") : "");
-            string vramTxt = snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--";
+            string vramTxt = snap.VramAvailable ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb) : "--";
             DrawStudioSubPill(g, t, new Rectangle(gpuCard.X + 18, gpuCard.Bottom - pillH - 12, gPillW, pillH),
                 UiText.Get("Yük"), gpuUseClk, t.TextPrimary);
             DrawStudioSubPill(g, t, new Rectangle(gpuCard.X + 18 + gPillW + pillGap, gpuCard.Bottom - pillH - 12, gpuCard.Width - 36 - gPillW - pillGap, pillH),
@@ -1440,8 +1440,8 @@ namespace TempPulse
             Color fillColor = GetMemCol(t, percent);
             if (available)
             {
-                string valText = string.Format("{0:0.0} / {1:0.0} GB", usedGb, totalGb);
-                string pctText = string.Format(UiText.Get("%{0:0}"), percent);
+                string valText = SystemSnapshot.MemoryText(usedGb, totalGb);
+                string pctText = totalGb > 0 ? string.Format(UiText.Get("%{0:0}"), percent) : "--";
                 using (SolidBrush pb = new SolidBrush(fillColor))
                 using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                     g.DrawString(pctText, _fMicro, pb, new Rectangle(x + width - 42, y, 42, 15), sf);
@@ -1568,10 +1568,10 @@ namespace TempPulse
             Color barCol = pct >= 90f ? t.StatusCritical : (pct >= 75f ? t.StatusWarm : accent);
             using (SolidBrush pb = new SolidBrush(ok ? barCol : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString(ok ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(x, y, colW, 16), sf);
+                g.DrawString(ok && total > 0 ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(x, y, colW, 16), sf);
 
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
-                g.DrawString(ok ? string.Format("{0:0.0} / {1:0.0} GB", used, total) : "--", _fVal, vb, x, y + 22);
+                g.DrawString(ok ? SystemSnapshot.MemoryText(used, total) : "--", _fVal, vb, x, y + 22);
 
             DrawSolidProgressBar(g, new Rectangle(x, y + 44, colW, 5), ok ? pct : 0f, barCol, t.SegEmpty);
         }
@@ -1662,7 +1662,7 @@ namespace TempPulse
                 g.DrawString(label, _fMicro, lb, pad, top + 2);
 
             Color col = pct >= 90f ? t.StatusCritical : (pct >= 75f ? t.StatusWarm : barColor);
-            string txt = ok ? string.Format(UiText.Get("{0:0.0} / {1:0.0} GB  (%{2:0})"), used, total, pct) : "--";
+            string txt = !ok ? "--" : total > 0 ? string.Format(UiText.Get("{0:0.0} / {1:0.0} GB  (%{2:0})"), used, total, pct) : SystemSnapshot.MemoryText(used, total);
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                 g.DrawString(txt, _fVal, vb, new Rectangle(pad + 64, top, width - pad * 2 - 64, 20), sf);
@@ -1724,8 +1724,8 @@ namespace TempPulse
 
             Color vrCol = snap.VramPercent >= 90f ? t.StatusCritical : (snap.VramPercent >= 75f ? t.StatusWarm : t.Accent);
             DrawRadialDial(g, t, new Rectangle(12, y + 10, midX - 24, row2H - 18),
-                "VRAM", snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--",
-                snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
+                "VRAM", snap.VramRatioAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--",
+                snap.VramAvailable ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb) : "--",
                 null, snap.VramAvailable ? snap.VramPercent / 100f : 0f, vrCol, t.TextPrimary);
 
             Color rmCol = snap.RamPercent >= 90f ? t.StatusCritical : (snap.RamPercent >= 75f ? t.StatusWarm : t.FanText);
@@ -1951,9 +1951,9 @@ namespace TempPulse
                 g.DrawString(title, _fMicro, lb, r.X + 14, r.Y + 12);
             using (SolidBrush pb = new SolidBrush(ok ? eff : t.TextMicro))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString(ok ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(r.Right - 64, r.Y + 10, 50, 18), sf);
+                g.DrawString(ok && total > 0 ? string.Format(UiText.Get("%{0:0}"), pct) : "--", _fVal, pb, new Rectangle(r.Right - 64, r.Y + 10, 50, 18), sf);
             using (SolidBrush vb = new SolidBrush(ok ? t.TextPrimary : t.TextMicro))
-                g.DrawString(ok ? string.Format("{0:0.0} / {1:0.0} GB", used, total) : "--", _fMed, vb, r.X + 14, r.Y + Math.Max(34, (r.Height - 24) / 2 - 4));
+                g.DrawString(ok ? SystemSnapshot.MemoryText(used, total) : "--", _fMed, vb, r.X + 14, r.Y + Math.Max(34, (r.Height - 24) / 2 - 4));
             DrawSolidProgressBar(g, new Rectangle(r.X + 14, r.Bottom - 18, r.Width - 28, 7), ok ? pct : 0f, eff, t.SegEmpty);
         }
 
@@ -2032,8 +2032,8 @@ namespace TempPulse
 
             // Row 4: VRAM
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                "VRAM", snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", snap.VramAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
-                snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
+                "VRAM", snap.VramRatioAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", snap.VramAvailable ? GetMemCol(t, snap.VramPercent) : t.TextMicro,
+                snap.VramAvailable ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb) : "--",
                 snap.VramClockAvailable ? (snap.VramClockMhz + " MHz") : "--", t.TextMuted);
 
             // Row 5: RAM
@@ -2193,9 +2193,9 @@ namespace TempPulse
             // 4. VRAM VU Strip
             Color vc = snap.VramPercent >= 90f ? t.StatusCritical : (snap.VramPercent >= 75f ? t.StatusWarm : t.Accent);
             y = DrawVuStrip(g, t, width, pad, y, stripH, "VRAM",
-                snap.VramAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", vc,
-                snap.VramAvailable ? string.Format("{0:0.0} / {1:0.0} GB", snap.VramUsedGb, snap.VramTotalGb) : "--",
-                snap.VramPercent, snap.VramAvailable);
+                snap.VramRatioAvailable ? string.Format(UiText.Get("%{0:0}"), snap.VramPercent) : "--", vc,
+                snap.VramAvailable ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb) : "--",
+                snap.VramPercent, snap.VramRatioAvailable);
 
             // 5. RAM VU Strip
             Color rc = snap.RamPercent >= 90f ? t.StatusCritical : (snap.RamPercent >= 75f ? t.StatusWarm : t.FanText);
