@@ -1345,6 +1345,15 @@ namespace TempPulse
 
         #region LibreHardwareMonitor / OpenHardwareMonitor / Win32_Fan WMI
 
+        internal static int WmiFanRpm(object raw)
+        {
+            // Convert.ToDouble(null) would otherwise invent a stopped fan.
+            if (!(raw is double || raw is float || raw is int || raw is uint || raw is ushort ||
+                raw is short || raw is byte || raw is long || raw is ulong || raw is decimal)) return -1;
+            double rpm = Convert.ToDouble(raw);
+            return NativeSensorEngine.ValidFanRpm(rpm) ? (int)Math.Round(rpm) : -1;
+        }
+
         private static bool TryReadSensorNamespace(string ns, out int cpuRpm, out int gpuRpm)
         {
             cpuRpm = -1;
@@ -1361,10 +1370,10 @@ namespace TempPulse
                         {
                             string name = (obj["Name"] ?? "").ToString();
                             string parent = (obj["Parent"] ?? "").ToString();
-                            double valD = -1.0;
-                            try { valD = Convert.ToDouble(obj["Value"]); } catch { }
-                            if (valD < 0.0 || valD > 12000.0) continue;
-                            int rpm = (int)Math.Round(valD);
+                            int rpm;
+                            try { rpm = WmiFanRpm(obj["Value"]); }
+                            catch (ManagementException) { continue; }
+                            if (rpm < 0) continue;
 
                             bool isGpu = parent.IndexOf("gpu", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                          name.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
