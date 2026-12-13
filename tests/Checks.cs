@@ -608,8 +608,37 @@ class Checks
         }
     }
 
+    static void UpdateChecks()
+    {
+        Check(UpdateChecker.IsNewerVersion("1.0.0", "git-aaa111111111", "v1.0.1"), "patch bump newer");
+        Check(UpdateChecker.IsNewerVersion("1.0.0", "git-aaa111111111", "v1.1.0"), "minor bump newer");
+        Check(!UpdateChecker.IsNewerVersion("1.0.0", "git-aaa111111111", "v1.0.0"), "same version not newer");
+        Check(!UpdateChecker.IsNewerVersion("1.0.1", "git-aaa111111111", "v1.0.0"), "older version rejected");
+        Check(UpdateChecker.IsNewerVersion("1.0.0", "git-aaa111111111", "v1.0.0-git-bbb222222222"), "different git build tag newer");
+        Check(!UpdateChecker.IsNewerVersion("1.0.0", "git-aaa111111111", "v1.0.0-git-aaa111111111"), "same git build tag up to date");
+        Check(UpdateChecker.IsTrustedDownloadUrl("https://github.com/ibrahim4505/Vitals/releases/download/v1.0.1/Vitals.zip"), "trusted GitHub download");
+        Check(!UpdateChecker.IsTrustedDownloadUrl("https://evil.example.com/Vitals.exe"), "reject untrusted host");
+
+        string sampleJson = "{\"tag_name\":\"v1.0.1\",\"html_url\":\"https://github.com/ibrahim4505/Vitals/releases/tag/v1.0.1\",\"assets\":[{\"browser_download_url\":\"https://github.com/ibrahim4505/Vitals/releases/download/v1.0.1/Vitals-PC-v1.0.1.zip\"}]}";
+        UpdateInfo parsed = UpdateChecker.ParseReleaseJson(sampleJson);
+        Check(parsed != null && parsed.Tag == "v1.0.1" && parsed.IsZip && parsed.DownloadUrl.EndsWith(".zip"), "parse zip release");
+
+        string badHostJson = "{\"tag_name\":\"v1.0.2\",\"assets\":[{\"browser_download_url\":\"https://other.invalid/Vitals.exe\"}]}";
+        UpdateInfo badParsed = UpdateChecker.ParseReleaseJson(badHostJson);
+        Check(badParsed != null && badParsed.DownloadUrl == null, "ignore untrusted asset url");
+
+        byte[] fakePe = new byte[220 * 1024];
+        fakePe[0] = (byte)'M'; fakePe[1] = (byte)'Z';
+        BitConverter.GetBytes(0x80).CopyTo(fakePe, 0x3C);
+        fakePe[0x80] = (byte)'P'; fakePe[0x81] = (byte)'E';
+        Check(UpdateChecker.IsValidPe64(fakePe), "valid PE header");
+        fakePe[0] = 0;
+        Check(!UpdateChecker.IsValidPe64(fakePe), "reject corrupt binary");
+    }
+
     static void Main()
     {
+        UpdateChecks();
         StudioChecks();
         DiskHealthChecks();
         SensorGuardChecks();

@@ -49,6 +49,7 @@ namespace TempPulse
         private const float CornerRadius = 12f;
 
         private readonly PanelDashboardRenderer _dashRenderer = new PanelDashboardRenderer();
+        private readonly UpdateChecker _updater = new UpdateChecker();
         private readonly Timer _fanAnimTimer;
         private readonly Stopwatch _animClock = Stopwatch.StartNew();
         private double _lastAnimSec;
@@ -199,6 +200,20 @@ namespace TempPulse
             _fanAnimTimer = new Timer();
             _fanAnimTimer.Interval = 33; // ~30 FPS smooth fan rotation, runs ONLY while Dashboard is visible
             _fanAnimTimer.Tick += OnFanAnimTick;
+
+            // Silent background update check on startup (delayed 3s, zero UI/startup impact)
+            _updater.CheckAsync(true, SafeRefreshUpdateUi);
+        }
+
+        private void SafeRefreshUpdateUi()
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (IsHandleCreated)
+                    BeginInvoke((Action)(() => { if (!IsDisposed) Invalidate(); }));
+            }
+            catch { }
         }
 
         private static float ComputeFanAngularVelocity(bool available, int rpm, int percent)
@@ -1049,6 +1064,15 @@ namespace TempPulse
                     using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                         g.DrawString(labels[i], _fNav, tb, new Rectangle(nr.X + 36, nr.Y, nr.Width - 40, nr.Height), sf);
                 }
+                if (v == PanelView.About && _updater.HasUpdate)
+                {
+                    SmoothingMode smPrev = g.SmoothingMode;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    int dotX = _sidebarCollapsed ? (nr.Right - 10) : (nr.Right - 16);
+                    using (SolidBrush ub = new SolidBrush(Accent))
+                        g.FillEllipse(ub, dotX, nr.Y + 14, 7, 7);
+                    g.SmoothingMode = smPrev;
+                }
 
                 _buttons.Add(new HitButton { Id = id, Bounds = nr, IsContent = false, OnClick = () => SwitchView(v) });
             }
@@ -1786,9 +1810,20 @@ namespace TempPulse
             int gap = 14;
 
             // CARD 1: VITALS BRAND HERO + QUICK ACTIONS (collision-free flow-wrap at any width)
+            UpdateState updState = _updater.State;
+            UpdateInfo updInfo = _updater.Available;
+            string updLabel = updState == UpdateState.Available && updInfo != null
+                ? (UiText.English ? ("Update (" + updInfo.Tag + ")") : ("Güncelle (" + updInfo.Tag + ")"))
+                : updState == UpdateState.Checking ? (UiText.English ? "Checking..." : "Kontrol ediliyor...")
+                : updState == UpdateState.Downloading ? (UiText.English ? ("Downloading " + _updater.DownloadPercent + "%") : ("İndiriliyor %" + _updater.DownloadPercent))
+                : updState == UpdateState.Applying ? (UiText.English ? "Restarting..." : "Uygulanıyor...")
+                : (UiText.English ? "Check updates" : "Güncelleme kontrol et");
+            int updBtnW = Math.Max(148, (int)Math.Ceiling(g.MeasureString(updLabel, _fMicro).Width) + 22);
+            if (updBtnW > 220) updBtnW = 220;
+
             int availBtnW = Math.Max(160, fullW - 40);
             int simX = 0, actionRows = 1;
-            int[] leftWidths = { 126, !snap.PawnIoInstalled ? 176 : 0, !snap.IsAdmin ? 152 : 0 };
+            int[] leftWidths = { 126, updBtnW, !snap.PawnIoInstalled ? 176 : 0, !snap.IsAdmin ? 152 : 0 };
             for (int i = 0; i < leftWidths.Length; i++)
             {
                 if (leftWidths[i] == 0) continue;
@@ -1799,7 +1834,9 @@ namespace TempPulse
             bool exitOwnRow = simX + exitW > availBtnW;
             if (exitOwnRow) actionRows++;
 
-            int c1H = 112 + actionRows * 36;
+            string updStatusMsg = _updater.StatusMessage;
+            bool hasUpdStatus = !string.IsNullOrEmpty(updStatusMsg);
+            int c1H = (hasUpdStatus ? 128 : 112) + actionRows * 36;
             Rectangle c1 = new Rectangle(x, y, fullW, c1H);
             PanelDashboardRenderer.FillRoundRect(g, c1, 12f, BgCard, BorderCol, 1f);
 
@@ -1821,15 +1858,37 @@ namespace TempPulse
                     g.DrawString(UiText.Get("Windows 10/11 için donanım ve oyun içi FPS takibi."), _fUi, sb, new Rectangle(c1.X + 82, c1.Y + 46, descMaxW, 20), sfEll);
                 using (SolidBrush mb = new SolidBrush(TextMicro))
                     g.DrawString(UiText.Get("Veri kaynakları · NVML / ADL2 / IGCL / ETW / PawnIO"), _fMicro, mb, new Rectangle(c1.X + 82, c1.Y + 68, descMaxW, 18), sfEll);
+                if (hasUpdStatus)
+                {
+                    Color stCol = updState == UpdateState.Available ? Accent : (updState == UpdateState.UpToDate ? T.StatusCool : TextMuted);
+                    using (SolidBrush ub = new SolidBrush(stCol))
+                        g.DrawString(updStatusMsg, _fTiny, ub, new Rectangle(c1.X + 82, c1.Y + 88, descMaxW, 18), sfEll);
+                }
             }
 
             // Action button row(s) inside card — guaranteed non-overlapping hitboxes
             int curBx = c1.X + 20;
-            int curBy = c1.Y + 104;
+            int curBy = c1.Y + (hasUpdStatus ? 118 : 104);
             int maxRight = c1.Right - 20;
 
             DrawActionPill(g, "about_reset", new Rectangle(curBx, curBy, 126, 28), UiText.Get("Min/Maks sıfırla"), TextPrimary, BorderCol, () => _engine.ResetMinMax());
             curBx += 136;
+
+            if (curBx + updBtnW > maxRight) { curBx = c1.X + 20; curBy += 36; }
+            bool highlightUpd = updState == UpdateState.Available || updState == UpdateState.Downloading || updState == UpdateState.Applying;
+            DrawActionPill(g, "about_update", new Rectangle(curBx, curBy, updBtnW, 28), updLabel,
+                highlightUpd ? Accent : TextPrimary, highlightUpd ? Accent : BorderCol, () =>
+                {
+                    if (_updater.HasUpdate)
+                        _updater.DownloadAndApplyAsync(SafeRefreshUpdateUi, () =>
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                                BeginInvoke((Action)(() => { if (_onExitRequested != null) _onExitRequested(); }));
+                        });
+                    else
+                        _updater.CheckAsync(false, SafeRefreshUpdateUi);
+                });
+            curBx += updBtnW + 10;
 
             if (!snap.PawnIoInstalled)
             {

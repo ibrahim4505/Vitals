@@ -29,6 +29,7 @@ $sources = @(
     (Join-Path $root "src\OverlayForm.cs"),
     (Join-Path $root "src\PanelDashboardLayouts.cs"),
     (Join-Path $root "src\HardwareReport.cs"),
+    (Join-Path $root "src\UpdateChecker.cs"),
     (Join-Path $root "src\MiniPanelForm.cs"),
     (Join-Path $root "src\Program.cs")
 )
@@ -112,6 +113,7 @@ try {
         /reference:System.Drawing.dll `
         /reference:System.Windows.Forms.dll `
         /reference:System.Management.dll `
+        /reference:System.IO.Compression.dll `
         $sources
 
     if ($LASTEXITCODE -ne 0) {

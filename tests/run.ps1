@@ -7,7 +7,7 @@ $replays = @(
 )
 $out = Join-Path $env:TEMP ("VitalsChecks-" + [Guid]::NewGuid() + ".exe")
 try {
-    & $csc /nologo /codepage:65001 /platform:x64 /main:Checks /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll "/out:$out" $sources "$PSScriptRoot\Checks.cs" $replays
+    & $csc /nologo /codepage:65001 /platform:x64 /main:Checks /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll "/out:$out" $sources "$PSScriptRoot\Checks.cs" $replays
     if ($LASTEXITCODE) { throw "Test build failed" }
     & $out
     if ($LASTEXITCODE) { throw "Tests failed" }
