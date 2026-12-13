@@ -42,15 +42,33 @@ $resourceArgs = foreach ($path in $resourcePaths) {
     "/resource:$path,TempPulse." + [IO.Path]::GetFileName($path)
 }
 
+function Find-VitalsGit {
+    $command = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return $command.Source }
+    if (-not $env:LOCALAPPDATA) { return }
+    $desktop = Join-Path $env:LOCALAPPDATA "GitHubDesktop"
+    if (-not (Test-Path -LiteralPath $desktop -PathType Container)) { return }
+    $versions = Get-ChildItem -LiteralPath $desktop -Directory -Filter "app-*" |
+        Where-Object { $_.Name -match '^app-\d+\.\d+\.\d+(\.\d+)?$' } |
+        Sort-Object { [version]$_.Name.Substring(4) } -Descending
+    foreach ($version in $versions) {
+        $candidate = Join-Path $version.FullName "resources\app\git\cmd\git.exe"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
+
 # Stamp the compiled code once. Never query Git or the filesystem from the report.
 function Get-VitalsBuildId {
-    if ((Test-Path -LiteralPath (Join-Path $root ".git")) -and (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath (Join-Path $root ".git")) {
         try {
-            $revision = & git -C $root rev-parse --verify HEAD 2>$null
-            if ($LASTEXITCODE -eq 0 -and $revision -cmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') {
-                $changes = & git -C $root status --porcelain --untracked-files=normal -- src build.ps1 2>$null
-                if ($LASTEXITCODE -eq 0 -and -not $changes) {
-                    return "git-" + $revision.Substring(0, 12)
+            $gitExe = Find-VitalsGit
+            if ($gitExe) {
+                $revision = & $gitExe -C $root rev-parse --verify HEAD 2>$null
+                if ($LASTEXITCODE -eq 0 -and $revision -cmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') {
+                    $changes = & $gitExe -C $root status --porcelain --untracked-files=normal -- src build.ps1 2>$null
+                    if ($LASTEXITCODE -eq 0 -and -not $changes) {
+                        return "git-" + $revision.Substring(0, 12)
+                    }
                 }
             }
         } catch {
