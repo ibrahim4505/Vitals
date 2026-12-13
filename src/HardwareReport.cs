@@ -234,15 +234,17 @@ namespace TempPulse
             else sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
                 (s.PchTempAvailable && !s.IsBoardTemperature ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
             if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
-            sensor("CPU fan", State(s.CpuFanAvailable, s.CpuFanAvailable ? s.CpuFanRpm + " RPM" : null));
-            bool gpuFanOk = s.GpuFanAvailable &&
-                (s.GpuFanRpm >= 0 || (s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100));
+            bool cpuFanOk = s.CpuFanAvailable && NativeSensorEngine.ValidFanRpm(s.CpuFanRpm);
+            sensor("CPU fan", State(cpuFanOk, cpuFanOk ? s.CpuFanRpm + " RPM" : null));
+            bool gpuRpmOk = NativeSensorEngine.ValidFanRpm(s.GpuFanRpm);
+            bool gpuPctOk = s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100;
+            bool gpuFanOk = s.GpuFanAvailable && (gpuRpmOk || gpuPctOk);
             sensor("GPU fan", State(gpuFanOk, !gpuFanOk ? null :
-                s.GpuFanRpm >= 0 && s.GpuFanPercent >= 0 && s.GpuFanPercent <= 100
+                gpuRpmOk && gpuPctOk
                     ? s.GpuFanRpm + " RPM (" + s.GpuFanPercent + "%)"
-                    : s.GpuFanRpm >= 0 ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
+                    : gpuRpmOk ? s.GpuFanRpm + " RPM" : s.GpuFanPercent + "%"));
             // Only reader-controlled labels. No exception messages or WMI payloads.
-            row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (s.CpuFanAvailable ? info.CpuFanSource ?? "--" : "--") +
+            row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (cpuFanOk ? info.CpuFanSource ?? "--" : "--") +
                 "  GPU=" + (gpuFanOk ? info.GpuFanSource ?? "--" : "--"));
             if (info.LenovoStatus != null) row("Lenovo WMI", info.LenovoStatus);
             if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);

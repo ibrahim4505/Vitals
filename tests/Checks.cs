@@ -858,6 +858,16 @@ class Checks
         pctOnlyFan.GpuFanPercent = -1;
         string defenseRep = HardwareReport.Format(pctOnlyFan, new ReportState { Sources = ReportGpu.NVML, GpuFanSource = "NVML" }, "--");
         Check(!defenseRep.Contains("-1%") && defenseRep.Contains("GPU fan                UNAVAILABLE"), "report rejects invalid GPU fan values");
+        foreach (int badRpm in new[] { 1, 65535 })
+        {
+            var badFan = new SystemSnapshot {
+                Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "RTX"),
+                CpuFanAvailable = true, CpuFanRpm = badRpm, GpuFanAvailable = true, GpuFanRpm = badRpm
+            };
+            string badRep = HardwareReport.Format(badFan, new ReportState { CpuFanSource = "Test", GpuFanSource = "Test" }, "--");
+            Check(badRep.Contains("CPU fan                UNAVAILABLE") && badRep.Contains("GPU fan                UNAVAILABLE"),
+                "report rejects out-of-range fan RPM " + badRpm);
+        }
         // Valid EC/ACPI RPM is preserved when NVML fan percent is cleared
         var rpmAndPctFan = new SystemSnapshot {
             Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "RTX"),
