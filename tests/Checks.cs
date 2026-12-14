@@ -943,6 +943,10 @@ class Checks
         Check(!OverlayForm.RectsOverlap(0, 0, 0, 28, 0, 0, 1920, 1080), "empty HUD rect never overlaps");
         Version curVer;
         Check(UpdateChecker.TryParseLooseVersion(UpdateChecker.CurrentVersion, out curVer) && curVer >= new Version(0, 7, 0), "centralized CurrentVersion valid");
+        Check(PawnIoSuperIoFan.ValidateLockedChannelRpm(0) == 0 &&
+            PawnIoSuperIoFan.ValidateLockedChannelRpm(1450) == 1450 &&
+            PawnIoSuperIoFan.ValidateLockedChannelRpm(1) < 0 &&
+            PawnIoSuperIoFan.ValidateLockedChannelRpm(15000) < 0, "Super I/O locked fan keeps 0 RPM and rejects out-of-range");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

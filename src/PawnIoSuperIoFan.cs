@@ -61,7 +61,6 @@ namespace TempPulse
         private byte[] _iteHiRegs;
         private int[] _preferredOrder;
         private int _activeChannel = -1;
-        private int _zeroStreak;
         private int _fanFailStreak;
         private int _tempFailStreak;
 
@@ -550,6 +549,15 @@ namespace TempPulse
             _tempFailStreak = 0;
         }
 
+        // Once locked to a valid CPU fan header, 0 RPM (fan-stop mode) is reported truthfully;
+        // never silently switch to another spinning chassis fan channel.
+        internal static int ValidateLockedChannelRpm(int rawRpm)
+        {
+            if (rawRpm == 0) return 0;
+            if (rawRpm >= 150 && rawRpm <= 10000) return rawRpm;
+            return -1;
+        }
+
         public bool TryReadCpuFanRpm(out int rpm)
         {
             rpm = _cachedRpm;
@@ -582,34 +590,7 @@ namespace TempPulse
                     int r;
                     if (ReadChannelRpm(_activeChannel, out r))
                     {
-                        if (r >= 150 && r <= 10000)
-                        {
-                            _zeroStreak = 0;
-                            found = r;
-                        }
-                        else if (r == 0)
-                        {
-                            _zeroStreak++;
-                            if (_zeroStreak < 5)
-                            {
-                                found = 0;
-                            }
-                            else
-                            {
-                                // Check if another header is actively spinning
-                                int altChan = FindFirstSpinningChannel(out r);
-                                if (altChan >= 0)
-                                {
-                                    _activeChannel = altChan;
-                                    _zeroStreak = 0;
-                                    found = r;
-                                }
-                                else
-                                {
-                                    found = 0;
-                                }
-                            }
-                        }
+                        found = ValidateLockedChannelRpm(r);
                     }
                 }
                 else
@@ -619,12 +600,12 @@ namespace TempPulse
                     if (chan >= 0)
                     {
                         _activeChannel = chan;
-                        _zeroStreak = 0;
                         found = r;
                     }
                     else if (_preferredOrder.Length > 0 && ReadChannelRpm(_preferredOrder[0], out r) && r == 0)
                     {
-                        // Fan stop / 0 RPM on primary header
+                        // Fan stop / 0 RPM on primary header: lock to primary header rather than hopping later
+                        _activeChannel = _preferredOrder[0];
                         found = 0;
                     }
                 }
