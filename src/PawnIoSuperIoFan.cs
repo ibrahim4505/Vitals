@@ -558,6 +558,20 @@ namespace TempPulse
             return -1;
         }
 
+        // Only lock to the primary CPU fan header on startup; never hijack a spinning chassis fan
+        // when the CPU fan is at 0 RPM (fan-stop mode).
+        internal static bool TrySelectPrimaryChannel(int primaryChannel, int primaryRawRpm, out int selectedChannel, out int validRpm)
+        {
+            validRpm = ValidateLockedChannelRpm(primaryRawRpm);
+            if (primaryChannel >= 0 && validRpm >= 0)
+            {
+                selectedChannel = primaryChannel;
+                return true;
+            }
+            selectedChannel = -1;
+            return false;
+        }
+
         public bool TryReadCpuFanRpm(out int rpm)
         {
             rpm = _cachedRpm;
@@ -593,20 +607,16 @@ namespace TempPulse
                         found = ValidateLockedChannelRpm(r);
                     }
                 }
-                else
+                else if (_preferredOrder != null && _preferredOrder.Length > 0)
                 {
                     int r;
-                    int chan = FindFirstSpinningChannel(out r);
-                    if (chan >= 0)
+                    int selected;
+                    int valid;
+                    if (ReadChannelRpm(_preferredOrder[0], out r) &&
+                        TrySelectPrimaryChannel(_preferredOrder[0], r, out selected, out valid))
                     {
-                        _activeChannel = chan;
-                        found = r;
-                    }
-                    else if (_preferredOrder.Length > 0 && ReadChannelRpm(_preferredOrder[0], out r) && r == 0)
-                    {
-                        // Fan stop / 0 RPM on primary header: lock to primary header rather than hopping later
-                        _activeChannel = _preferredOrder[0];
-                        found = 0;
+                        _activeChannel = selected;
+                        found = valid;
                     }
                 }
 

@@ -227,13 +227,24 @@ namespace TempPulse
             int ramValid = s.RamTempAvailable ? (s.RamValidCount > 0 ? s.RamValidCount : ramDetected) : 0;
             int ramExpected = Math.Max(info.Modules, ramDetected);
             bool ramPartial = s.RamTempAvailable && ramExpected > 0 && ramValid < ramExpected;
-            string smbusLabel = ramPartial && string.Equals(info.Smbus, "ok", StringComparison.OrdinalIgnoreCase)
-                ? "partial" : (info.Smbus ?? "--");
-            string slotsLabel = ramPartial
-                ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
-                : info.Slots.ToString();
-            sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
-                (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel));
+            bool ramFallbackSource = s.RamTempAvailable && !string.IsNullOrEmpty(info.RamSource) &&
+                !string.Equals(info.RamSource, "PawnIO", StringComparison.OrdinalIgnoreCase);
+            string ramMeta;
+            if (ramFallbackSource)
+            {
+                string validRatio = ramExpected > 0 ? (ramValid + "/" + ramExpected) : ramValid.ToString();
+                ramMeta = info.RamSource + ", valid=" + validRatio + ", smbus=" + (info.Smbus ?? "--") + ", detected=" + info.Slots;
+            }
+            else
+            {
+                string smbusLabel = ramPartial && string.Equals(info.Smbus, "ok", StringComparison.OrdinalIgnoreCase)
+                    ? "partial" : (info.Smbus ?? "--");
+                string slotsLabel = ramPartial
+                    ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
+                    : info.Slots.ToString();
+                ramMeta = (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel;
+            }
+            sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable, ramMeta));
             if (s.RamTempAvailable) row(en ? "RAM readings" : "RAM ölçümleri", s.RamDetails ?? s.RamDegrees ?? "--");
             string cpu = s.Cpu == null ? "" : s.Cpu.Name ?? "";
             bool amd = cpu.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||

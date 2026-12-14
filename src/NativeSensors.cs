@@ -166,6 +166,17 @@ namespace TempPulse
             return new DiskHealth();
         }
 
+        // Direct NVMe/ATA SMART (including critical warnings) always takes precedence over WMI fallback.
+        internal static DiskHealth Merge(DiskHealth primary, DiskHealth fallback)
+        {
+            if (primary.Available &&
+                (primary.Source == DiskHealthSource.NvmeSmart || primary.Source == DiskHealthSource.SataSmart202))
+                return primary;
+            if (fallback.Available)
+                return fallback;
+            return primary;
+        }
+
         internal string LifeText(bool en)
         {
             return (en ? "Est. life left " : "Tahmini ömür ") +
@@ -3980,11 +3991,12 @@ namespace TempPulse
             }
 
             // Tier 4: Windows Storage WMI (MSFT_StorageReliabilityCounter) — handles Intel VMD / RST / RAID
-            if (TryReadStorageReliabilityTempWmi(physicalDriveIndex, out tempC, ref health))
-            {
-                drive.Metric.Health = health;
+            // Temperature and Wear are evaluated independently; valid direct SMART health is never overwritten.
+            DiskHealth wmiHealth = new DiskHealth();
+            bool wmiTempOk = TryReadStorageReliabilityTempWmi(physicalDriveIndex, out tempC, ref wmiHealth);
+            drive.Metric.Health = DiskHealth.Merge(health, wmiHealth);
+            if (wmiTempOk)
                 return true;
-            }
 
             return false;
         }
@@ -4264,6 +4276,14 @@ namespace TempPulse
                             {
                                 using (obj)
                                 {
+                                    bool gotTemp = false;
+                                    try
+                                    {
+                                        DiskHealth candidate = DiskHealth.FromWmiWear(obj["Wear"]);
+                                        health = DiskHealth.Merge(health, candidate);
+                                    }
+                                    catch { }
+
                                     object tObj = obj["Temperature"];
                                     if (tObj != null)
                                     {
@@ -4271,11 +4291,10 @@ namespace TempPulse
                                         if (t > 0 && t < 120)
                                         {
                                             tempC = t;
-                                            try { health = DiskHealth.FromWmiWear(obj["Wear"]); }
-                                            catch { health = new DiskHealth(); }
-                                            return true;
+                                            gotTemp = true;
                                         }
                                     }
+                                    if (gotTemp) return true;
                                 }
                             }
                         }

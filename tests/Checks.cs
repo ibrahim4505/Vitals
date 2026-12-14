@@ -374,7 +374,7 @@ class Checks
             Check(tr.StartsWith("VITALS PC  v" + UpdateChecker.CurrentVersion + " Beta  /  Donanım raporu\r\n" +
                 "Vitals derlemesi".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "same build in Turkish");
             Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
-            Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
+            Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, valid=2/2, smbus=bus-busy, detected=1"), "dual RAM with fallback");
             Check(!System.IO.File.Exists(path), "preview alone does not save");
             HardwareReport.Save(path, tr);
             Check(System.IO.File.ReadAllText(path, Encoding.UTF8) == tr, "UTF-8 matches preview");
@@ -986,6 +986,33 @@ class Checks
             string wmiRep = HardwareReport.Format(wmiSnap, new ReportState(), "--");
             Check(wmiRep.Contains("Windows WMI") && !wmiRep.Contains("SATA SMART 202") && !wmiRep.Contains("SMART warning"),
                 "WMI Wear report uses explicit Windows WMI source");
+
+            // Direct NVMe SMART + critical warning is NEVER overwritten by empty or WMI fallback health
+            var directWarn = new DiskHealth(15, 0x04, DiskHealthSource.NvmeSmart);
+            var mergedEmpty = DiskHealth.Merge(directWarn, new DiskHealth());
+            var mergedWmi = DiskHealth.Merge(directWarn, wmiOk);
+            Check(mergedEmpty.Source == DiskHealthSource.NvmeSmart && mergedEmpty.Warning == 0x04, "empty WMI preserves direct SMART warning");
+            Check(mergedWmi.Source == DiskHealthSource.NvmeSmart && mergedWmi.Warning == 0x04 && mergedWmi.Remaining == 85, "WMI Wear never overwrites direct SMART");
+            var fallbackUsed = DiskHealth.Merge(new DiskHealth(), wmiOk);
+            Check(fallbackUsed.Source == DiskHealthSource.WindowsWmi && fallbackUsed.Remaining == 88, "WMI Wear used when direct SMART absent");
+        }
+        // Super I/O startup primary header selection: 0 RPM on CPU header stays locked, never hijacks case fan
+        {
+            int sel, rpmVal;
+            Check(PawnIoSuperIoFan.TrySelectPrimaryChannel(1, 0, out sel, out rpmVal) && sel == 1 && rpmVal == 0, "Super I/O startup locks 0 RPM primary CPU header");
+            Check(!PawnIoSuperIoFan.TrySelectPrimaryChannel(1, 1, out sel, out rpmVal) && sel == -1, "Super I/O startup rejects 1 RPM noise");
+        }
+        // HWiNFO fallback RAM reporting separates valid readings from PawnIO SMBus detected=0
+        {
+            var fbSnap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+            var both = new RamSamples();
+            both.Add(0, 40);
+            both.Add(1, 45);
+            fbSnap.UpdateRamTemps(45, both);
+            var fbInfo = new ReportState { Modules = 2, Slots = 0, Smbus = "no-readable-dimm", RamSource = "HWiNFO" };
+            string fbRep = HardwareReport.Format(fbSnap, fbInfo, "--");
+            Check(fbRep.Contains("HWiNFO, valid=2/2, smbus=no-readable-dimm, detected=0") && !fbRep.Contains("slots=0"),
+                "HWiNFO fallback separates valid=2/2 from PawnIO detected=0");
         }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
