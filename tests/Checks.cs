@@ -1070,6 +1070,7 @@ class Checks
             // Verified-hardware allowlist: exact ASUS vendor + FA506NC match (rejects FA506NCR, FA506NCG, non-ASUS, empty)
             Check(PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NC") &&
                 PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSTeK COMPUTER INC.", "FA506NC") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSOther", "ASUS TUF Gaming A15 FA506NC") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCR") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCG") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("Other", "Other FA506NCXYZ") &&
@@ -1142,6 +1143,27 @@ class Checks
                 Modules = 2, Slots = 1, Smbus = "ok", RamSource = "PawnIO", SmbusDetail = "0x50:mr11-rollback-unverified"
             }, "--");
             Check(stickyRep.Contains("0x50:mr11-rollback-unverified"), "sticky MR11 rollback error preserved even when other DIMM succeeds");
+            // Sticky MR11 error stays visible even when HWiNFO fallback is the active RAM source
+            string stickyHwRep = HardwareReport.Format(stickySnap, new ReportState {
+                Modules = 2, Slots = 0, Smbus = "no-readable-dimm", RamSource = "HWiNFO", SmbusDetail = "0x50:mr11-rollback-unverified"
+            }, "--");
+            Check(stickyHwRep.Contains("HWiNFO") && stickyHwRep.Contains("0x50:mr11-rollback-unverified"), "sticky MR11 error preserved under HWiNFO fallback");
+            // Initial write returns false even though register mutated -> halts all further writes & restores!
+            byte mutReg = 0x07;
+            byte maskInitFail = 0;
+            bool haltInitFail = false;
+            int initFailCalls = 0;
+            bool initFailRes = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskInitFail, ref haltInitFail, 0x00, 0x00, 0x07,
+                reg => reg == 0x0B ? (byte?)mutReg : (byte?)0x00,
+                (reg, val) => { initFailCalls++; if (initFailCalls == 1) { mutReg = 0x00; return false; } mutReg = val; return true; }, out rNote);
+            Check(!initFailRes && haltInitFail && mutReg == 0x07 && rNote == "mr11-write-failed-rollback", "initial write failure halts writes and restores mutated register");
+            // Initial write throws exception -> halts all further writes safely without crashing!
+            byte maskInitEx = 0;
+            bool haltInitEx = false;
+            bool initExRes = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskInitEx, ref haltInitEx, 0x00, 0x00, 0x07,
+                reg => (byte?)0x07,
+                (reg, val) => { throw new InvalidOperationException("bus-fault"); }, out rNote);
+            Check(!initExRes && haltInitEx && rNote == "mr11-write-err-unchanged", "initial write exception halts writes cleanly");
 
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {

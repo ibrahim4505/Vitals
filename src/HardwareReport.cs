@@ -232,10 +232,13 @@ namespace TempPulse
             bool ramFallbackSource = s.RamTempAvailable && !string.IsNullOrEmpty(info.RamSource) &&
                 !string.Equals(info.RamSource, "PawnIO", StringComparison.OrdinalIgnoreCase);
             string ramMeta;
+            bool isStickyMr11Err = !string.IsNullOrEmpty(info.SmbusDetail) &&
+                info.SmbusDetail.IndexOf("mr11-", StringComparison.OrdinalIgnoreCase) >= 0;
             if (ramFallbackSource)
             {
                 string validRatio = ramExpected > 0 ? (ramValid + "/" + ramExpected) : ramValid.ToString();
                 ramMeta = info.RamSource + ", valid=" + validRatio + ", smbus=" + (info.Smbus ?? "--") + ", detected=" + info.Slots;
+                if (isStickyMr11Err) ramMeta += ", " + info.SmbusDetail;
             }
             else
             {
@@ -245,8 +248,7 @@ namespace TempPulse
                     ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
                     : info.Slots.ToString();
                 ramMeta = (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel;
-                if (!string.IsNullOrEmpty(info.SmbusDetail) &&
-                    (!s.RamTempAvailable || info.SmbusDetail.IndexOf("rollback", StringComparison.OrdinalIgnoreCase) >= 0))
+                if (!string.IsNullOrEmpty(info.SmbusDetail) && (!s.RamTempAvailable || isStickyMr11Err))
                     ramMeta += ", " + info.SmbusDetail;
             }
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable, ramMeta));

@@ -103,9 +103,11 @@ namespace TempPulse
         internal static bool IsVerifiedMr11ResetHardware(string vendor, string model)
         {
             if (string.IsNullOrWhiteSpace(vendor) || string.IsNullOrWhiteSpace(model)) return false;
-            string v = vendor.Trim();
-            bool isAsus = v.StartsWith("ASUS", StringComparison.OrdinalIgnoreCase) ||
-                v.StartsWith("ASUSTeK", StringComparison.OrdinalIgnoreCase);
+            string v = CollapseSpaces(vendor);
+            bool isAsus =
+                string.Equals(v, "ASUS", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(v, "ASUSTeK", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(v, "ASUSTeK COMPUTER INC.", StringComparison.OrdinalIgnoreCase);
             if (!isAsus) return false;
             string m = CollapseSpaces(model);
             return string.Equals(m, "ASUS TUF Gaming A15 FA506NC", StringComparison.OrdinalIgnoreCase) ||
@@ -495,7 +497,7 @@ namespace TempPulse
         }
 
         // Attempts one-time MR11=0x00 page selection under SMBus mutex with read-back verified rollback.
-        // If rollback fails or read-back does not confirm original MR11, sets writeHalted=true so all further writes stop.
+        // Any initial write failure/exception or unverified rollback sets writeHalted=true so all further writes stop.
         internal static bool TryRecoverSpd5118Page0(
             bool allowWrite, bool isDdr5, byte addr, ref byte triedMask, ref bool writeHalted,
             byte mr0, byte mr1, byte mr11,
@@ -513,9 +515,43 @@ namespace TempPulse
             }
             triedMask |= bit;
 
-            if (!writeReg(0x0B, 0x00))
+            bool initialWriteOk = false;
+            bool initialWriteThrew = false;
+            try
             {
-                note = "mr11-write-failed";
+                initialWriteOk = writeReg(0x0B, 0x00);
+            }
+            catch
+            {
+                initialWriteOk = false;
+                initialWriteThrew = true;
+            }
+
+            if (!initialWriteOk)
+            {
+                // Hardware state is uncertain after a failed/throwing write: halt all further writes and attempt verified restore.
+                writeHalted = true;
+                bool unchanged = false;
+                bool restoredOk = false;
+                try
+                {
+                    byte? cur = readReg(0x0B);
+                    if (cur.HasValue && cur.Value == mr11)
+                    {
+                        unchanged = true;
+                    }
+                    else if (writeReg(0x0B, mr11))
+                    {
+                        byte? verify = readReg(0x0B);
+                        restoredOk = verify.HasValue && verify.Value == mr11;
+                    }
+                }
+                catch { }
+
+                string prefix = initialWriteThrew ? "mr11-write-err" : "mr11-write-failed";
+                note = unchanged ? (prefix + "-unchanged")
+                    : restoredOk ? (prefix + "-rollback")
+                    : (prefix + "-rollback-unverified");
                 return false;
             }
 
