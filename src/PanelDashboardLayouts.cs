@@ -1021,15 +1021,30 @@ namespace TempPulse
             string gpuTempStats = snap.Gpu.HasStats
                 ? string.Format(tempFormat, snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
                 : tightStats ? "--°/--°/--°" : UiText.Get("MİN -- · ORT -- · MAKS --");
-            string gpuExtraTemp = FormatGpuExtraTemps(snap, tightStats);
-            if (gpuExtraTemp.Length > 0)
-                gpuTempStats = gpuExtraTemp + " · " + gpuTempStats;
             string gpuWattStats = (snap.GpuPowerStats != null && snap.GpuPowerStats.HasStats)
                 ? string.Format("{0:0}/{1:0}/{2:0} W", snap.GpuPowerStats.Min, snap.GpuPowerStats.Avg, snap.GpuPowerStats.Max)
                 : "";
+            int gpuStatsMaxW = Math.Max(90, gpuCard.Width - 36 - (gpuWattStats.Length > 0 ? 100 : 0));
+            string gpuExtraTemp = FormatGpuExtraTemps(snap, tightStats);
+            if (gpuExtraTemp.Length > 0)
+            {
+                string wideCandidate = gpuExtraTemp + " · " + gpuTempStats;
+                if (!tightStats && g.MeasureString(wideCandidate, statsFont, 2000, _typographic).Width > gpuStatsMaxW)
+                {
+                    string compactExtra = FormatGpuExtraTemps(snap, true);
+                    string compactBase = snap.Gpu.HasStats
+                        ? string.Format("{0:0}°/{1:0}°/{2:0}°", snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
+                        : "--°/--°/--°";
+                    gpuTempStats = compactExtra + " · " + compactBase;
+                }
+                else
+                {
+                    gpuTempStats = wideCandidate;
+                }
+            }
             using (SolidBrush sb = new SolidBrush(t.TextMuted))
             using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                g.DrawString(gpuTempStats, statsFont, sb, new Rectangle(gpuCard.X + 18, statsY, Math.Max(90, gpuCard.Width - 36 - (gpuWattStats.Length > 0 ? 100 : 0)), 18), sf);
+                g.DrawString(gpuTempStats, statsFont, sb, new Rectangle(gpuCard.X + 18, statsY, gpuStatsMaxW, 18), sf);
             if (gpuWattStats.Length > 0)
             {
                 using (SolidBrush wb = new SolidBrush(t.TextMuted))

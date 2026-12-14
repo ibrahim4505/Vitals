@@ -1288,6 +1288,31 @@ class Checks
             uiSnap.Gpu.SetUnavailable("Uyku modunda");
             Check(PanelDashboardRenderer.FormatGpuExtraTemps(uiSnap, false) == "", "dashboard hides Hot Spot and VRAM temp while GPU sleeping");
             Check(UiText.Get("HOT SPOT (°C)") == "HOT SPOT (°C)" && UiText.Get("VRAM SICAKLIĞI").Length > 0, "bilingual UI labels present");
+
+            // Real file disk roundtrip for HudProfileStore (HotSpot only, VRAM only, both)
+            string tmpProfPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_prof_test_" + Guid.NewGuid().ToString("N") + ".ini");
+            try
+            {
+                var pHs = new AppSettings { ShowGpuHotSpot = true, ShowGpuVramTemp = false };
+                var pVt = new AppSettings { ShowGpuHotSpot = false, ShowGpuVramTemp = true };
+                var pBoth = new AppSettings { ShowGpuHotSpot = true, ShowGpuVramTemp = true };
+                var toSave = new System.Collections.Generic.List<HudProfile>
+                {
+                    HudProfile.CaptureFrom("OnlyHS", pHs),
+                    HudProfile.CaptureFrom("OnlyVT", pVt),
+                    HudProfile.CaptureFrom("Both", pBoth)
+                };
+                Check(HudProfileStore.SaveAllTo(tmpProfPath, toSave), "HudProfileStore.SaveAllTo writes profiles to disk");
+                System.Collections.Generic.List<HudProfile> loaded;
+                Check(HudProfileStore.TryLoadFrom(tmpProfPath, out loaded) && loaded.Count == 3, "HudProfileStore.TryLoadFrom reloads all 3 profiles");
+                Check(loaded[0].ShowGpuHotSpot && !loaded[0].ShowGpuVramTemp, "disk profile preserves HotSpot-only");
+                Check(!loaded[1].ShowGpuHotSpot && loaded[1].ShowGpuVramTemp, "disk profile preserves VRAM-temp-only");
+                Check(loaded[2].ShowGpuHotSpot && loaded[2].ShowGpuVramTemp, "disk profile preserves both HotSpot and VRAM temp");
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(tmpProfPath)) System.IO.File.Delete(tmpProfPath); } catch { }
+            }
         }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);

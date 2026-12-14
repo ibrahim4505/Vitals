@@ -913,10 +913,15 @@ namespace TempPulse
 
         private static bool TryLoad(out List<HudProfile> list)
         {
+            return TryLoadFrom(ProfilesPath, out list);
+        }
+
+        internal static bool TryLoadFrom(string path, out List<HudProfile> list)
+        {
             list = new List<HudProfile>();
             try
             {
-                string[] lines = File.ReadAllLines(ProfilesPath, new UTF8Encoding(false, true));
+                string[] lines = File.ReadAllLines(path, new UTF8Encoding(false, true));
                 HudProfile cur = null;
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -964,6 +969,8 @@ namespace TempPulse
                     else if (key == "ShowFrametimeGraph" && bool.TryParse(val, out boolVal)) cur.ShowFrametimeGraph = boolVal;
                     else if (key == "ShowFrametimeMs" && bool.TryParse(val, out boolVal)) cur.ShowFrametimeMs = boolVal;
                     else if (key == "ShowGpuTemp" && bool.TryParse(val, out boolVal)) cur.ShowGpuTemp = boolVal;
+                    else if (key == "ShowGpuHotSpot" && bool.TryParse(val, out boolVal)) cur.ShowGpuHotSpot = boolVal;
+                    else if (key == "ShowGpuVramTemp" && bool.TryParse(val, out boolVal)) cur.ShowGpuVramTemp = boolVal;
                     else if (key == "ShowGpuLoad" && bool.TryParse(val, out boolVal)) cur.ShowGpuLoad = boolVal;
                     else if (key == "ShowGpuClock" && bool.TryParse(val, out boolVal)) cur.ShowGpuClock = boolVal;
                     else if (key == "ShowGpuWatt" && bool.TryParse(val, out boolVal)) cur.ShowGpuWatt = boolVal;
@@ -995,10 +1002,16 @@ namespace TempPulse
 
         private static bool SaveAll(List<HudProfile> profiles)
         {
+            return SaveAllTo(ProfilesPath, profiles);
+        }
+
+        internal static bool SaveAllTo(string path, List<HudProfile> profiles)
+        {
             try
             {
-                if (!Directory.Exists(ProfilesDir))
-                    Directory.CreateDirectory(ProfilesDir);
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
 
                 var sb = new StringBuilder();
                 if (profiles != null)
@@ -1021,6 +1034,8 @@ namespace TempPulse
                         sb.Append("ShowFrametimeGraph=").AppendLine(p.ShowFrametimeGraph.ToString());
                         sb.Append("ShowFrametimeMs=").AppendLine(p.ShowFrametimeMs.ToString());
                         sb.Append("ShowGpuTemp=").AppendLine(p.ShowGpuTemp.ToString());
+                        sb.Append("ShowGpuHotSpot=").AppendLine(p.ShowGpuHotSpot.ToString());
+                        sb.Append("ShowGpuVramTemp=").AppendLine(p.ShowGpuVramTemp.ToString());
                         sb.Append("ShowGpuLoad=").AppendLine(p.ShowGpuLoad.ToString());
                         sb.Append("ShowGpuClock=").AppendLine(p.ShowGpuClock.ToString());
                         sb.Append("ShowGpuWatt=").AppendLine(p.ShowGpuWatt.ToString());
@@ -1041,12 +1056,12 @@ namespace TempPulse
                         sb.AppendLine();
                     }
                 }
-                string tmpPath = ProfilesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                string tmpPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
                     File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
-                    if (File.Exists(ProfilesPath)) File.Replace(tmpPath, ProfilesPath, null);
-                    else File.Move(tmpPath, ProfilesPath);
+                    if (File.Exists(path)) File.Replace(tmpPath, path, null);
+                    else File.Move(tmpPath, path);
                     return true;
                 }
                 finally
