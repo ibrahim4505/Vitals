@@ -28,6 +28,9 @@ namespace TempPulse
         private readonly Action _onExitRequested;
         private readonly Func<bool> _getHudMoveMode;
         private readonly Action _toggleHudMoveMode;
+        private readonly Func<uint, uint, bool> _tryChangeHudHotkey;
+        private bool _capturingHotkey;
+        private string _hotkeyError = "";
         private List<HudProfile> _hudProfiles = new List<HudProfile>();
 
         private enum PanelView
@@ -177,7 +180,8 @@ namespace TempPulse
             Action onInstallPawnIo,
             Action onExitRequested,
             Func<bool> getHudMoveMode = null,
-            Action toggleHudMoveMode = null)
+            Action toggleHudMoveMode = null,
+            Func<uint, uint, bool> tryChangeHudHotkey = null)
         {
             _engine = engine;
             _settings = settings;
@@ -188,6 +192,7 @@ namespace TempPulse
             _onExitRequested = onExitRequested;
             _getHudMoveMode = getHudMoveMode;
             _toggleHudMoveMode = toggleHudMoveMode;
+            _tryChangeHudHotkey = tryChangeHudHotkey;
             _hudProfiles = HudProfileStore.LoadAll();
 
             Text = "Vitals PC";
@@ -367,7 +372,59 @@ namespace TempPulse
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
+            if (_capturingHotkey)
+            {
+                _capturingHotkey = false;
+                Invalidate();
+            }
             SyncFanAnimTimer();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_capturingHotkey)
+            {
+                Keys keyCode = keyData & Keys.KeyCode;
+                if (keyCode == Keys.Escape)
+                {
+                    _capturingHotkey = false;
+                    _hotkeyError = "";
+                    Invalidate();
+                    return true;
+                }
+                if (keyCode == Keys.ControlKey || keyCode == Keys.ShiftKey || keyCode == Keys.Menu ||
+                    keyCode == Keys.LWin || keyCode == Keys.RWin)
+                {
+                    return true;
+                }
+
+                uint mods = 0;
+                if ((keyData & Keys.Alt) != 0) mods |= AppSettings.HotkeyModAlt;
+                if ((keyData & Keys.Control) != 0) mods |= AppSettings.HotkeyModControl;
+                if ((keyData & Keys.Shift) != 0) mods |= AppSettings.HotkeyModShift;
+                uint vk = (uint)keyCode;
+
+                if (!AppSettings.IsValidHudHotkey(mods, vk))
+                {
+                    _hotkeyError = UiText.Get("Geçersiz tuş (Alt/Ctrl + tuş veya F1–F12)");
+                    Invalidate();
+                    return true;
+                }
+
+                _capturingHotkey = false;
+                bool applied = _tryChangeHudHotkey == null || _tryChangeHudHotkey(mods, vk);
+                if (!applied)
+                {
+                    _hotkeyError = UiText.Get("Kısayol çakışıyor — önceki korundu");
+                }
+                else
+                {
+                    _hotkeyError = "";
+                }
+                Invalidate();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
         protected override CreateParams CreateParams
@@ -543,6 +600,8 @@ namespace TempPulse
             _scrollY = 0;
             _draggingScale = false;
             _draggingOpacity = false;
+            _capturingHotkey = false;
+            _hotkeyError = "";
             SyncFanAnimTimer();
             Invalidate();
         }
@@ -1843,7 +1902,7 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            int c5H = 390;
+            int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18);
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
             iy = c5.Y + 14;
@@ -1920,11 +1979,13 @@ namespace TempPulse
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
             iy += 32;
-            DrawToggleRow(g, "set_hud_a", ix, iw, UiText.Get("Oyun içi HUD aktif (Alt+O)"), _settings.OverlayEnabled, iy, () =>
+            DrawToggleRow(g, "set_hud_a", ix, iw, UiText.Get("Oyun içi HUD aktif") + " (" + _settings.HudHotkeyText + ")", _settings.OverlayEnabled, iy, () =>
             {
                 if (_onToggleOverlay != null) _onToggleOverlay();
             });
             iy += 32;
+            DrawHudHotkeyRow(g, ix, iw, iy);
+            iy += string.IsNullOrEmpty(_hotkeyError) ? 36 : 54;
             DrawToggleRow(g, "set_admin_prompt", ix, iw, UiText.Get("Yönetici değilse açılışta uyarı göster"), !_settings.SkipAdminPrompt, iy, () =>
             {
                 _settings.SkipAdminPrompt = !_settings.SkipAdminPrompt;
@@ -2663,6 +2724,75 @@ namespace TempPulse
                     g.DrawString(labels[i], _fMicro, tb, r, sf);
 
                 _buttons.Add(new HitButton { Id = id, Bounds = r, IsContent = true, OnClick = () => onSelect(idx) });
+            }
+        }
+
+        private void DrawHudHotkeyRow(Graphics g, int x, int fullW, int y)
+        {
+            using (SolidBrush tb = new SolidBrush(TextPrimary))
+                g.DrawString(UiText.Get("HUD kısayolu"), _fUi, tb, x, y + 4);
+
+            bool isDefault = _settings.HudHotkeyModifiers == AppSettings.DefaultHudHotkeyModifiers &&
+                             _settings.HudHotkeyKey == AppSettings.DefaultHudHotkeyKey;
+            int rx = x + fullW;
+
+            if (!isDefault)
+            {
+                int resetW = 64;
+                Rectangle resetR = new Rectangle(rx - resetW, y + 1, resetW, 24);
+                bool resetHov = _hoveredButtonId == "set_hotkey_reset";
+                PanelDashboardRenderer.FillRoundRect(g, resetR, 6f, resetHov ? BgHover : BgSub, resetHov ? Accent : BorderCol, 1f);
+                using (SolidBrush rb = new SolidBrush(resetHov ? Accent : TextMuted))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(UiText.Get("SIFIRLA"), _fTiny, rb, resetR, sf);
+                _buttons.Add(new HitButton
+                {
+                    Id = "set_hotkey_reset",
+                    Bounds = resetR,
+                    IsContent = true,
+                    OnClick = () =>
+                    {
+                        _capturingHotkey = false;
+                        bool ok = _tryChangeHudHotkey == null || _tryChangeHudHotkey(AppSettings.DefaultHudHotkeyModifiers, AppSettings.DefaultHudHotkeyKey);
+                        _hotkeyError = ok ? "" : UiText.Get("Kısayol çakışıyor — önceki korundu");
+                    }
+                });
+                rx -= resetW + 6;
+            }
+
+            string capText = _capturingHotkey ? UiText.Get("TUŞA BASIN (ESC)") : UiText.Get("DEĞİŞTİR");
+            int capW = _capturingHotkey ? 132 : 80;
+            Rectangle capR = new Rectangle(rx - capW, y + 1, capW, 24);
+            bool capHov = _hoveredButtonId == "set_hotkey_cap";
+            PanelDashboardRenderer.FillRoundRect(g, capR, 6f, _capturingHotkey ? Color.FromArgb(46, Accent) : (capHov ? BgHover : BgSub), (_capturingHotkey || capHov) ? Accent : BorderCol, 1f);
+            using (SolidBrush cb = new SolidBrush(_capturingHotkey ? Accent : TextPrimary))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(capText, _fTiny, cb, capR, sf);
+            _buttons.Add(new HitButton
+            {
+                Id = "set_hotkey_cap",
+                Bounds = capR,
+                IsContent = true,
+                OnClick = () =>
+                {
+                    _capturingHotkey = !_capturingHotkey;
+                    _hotkeyError = "";
+                }
+            });
+            rx -= capW + 8;
+
+            string curKey = _settings.HudHotkeyText;
+            int badgeW = Math.Max(54, (int)Math.Ceiling(g.MeasureString(curKey, _fMicro, 160, _typographic).Width) + 18);
+            Rectangle badgeR = new Rectangle(rx - badgeW, y + 1, badgeW, 24);
+            PanelDashboardRenderer.FillRoundRect(g, badgeR, 6f, BgSub, BorderCol, 1f);
+            using (SolidBrush kb = new SolidBrush(Accent))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(curKey, _fMicro, kb, badgeR, sf);
+
+            if (!string.IsNullOrEmpty(_hotkeyError))
+            {
+                using (SolidBrush eb = new SolidBrush(Color.FromArgb(255, 255, 95, 95)))
+                    g.DrawString(_hotkeyError, _fTiny, eb, x, y + 29);
             }
         }
 

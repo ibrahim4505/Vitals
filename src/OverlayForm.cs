@@ -566,8 +566,11 @@ namespace TempPulse
                 if (fit.Width != targetW || fit.Height != targetH)
                     g.ScaleTransform((float)fit.Width / targetW, (float)fit.Height / targetH);
 
-                // Translucent dark glass background + subtle 1px border (omitted cleanly at 0% opacity)
+                // Translucent dark glass background + subtle 1px border (omitted cleanly at 0% opacity;
+                // keep a faint 24-alpha hit-test fill during Move Mode so 0% opacity HUD remains draggable)
                 Color bgGlass = BgGlass;
+                if (moving && bgGlass.A < 24)
+                    bgGlass = Color.FromArgb(24, bgGlass.R, bgGlass.G, bgGlass.B);
                 if (bgGlass.A > 0)
                 {
                     using (SolidBrush bg = new SolidBrush(bgGlass))

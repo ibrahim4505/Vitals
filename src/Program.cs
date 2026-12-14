@@ -135,14 +135,16 @@ namespace TempPulse
     internal sealed class HotkeyWindow : NativeWindow, IDisposable
     {
         private const int WM_HOTKEY = 0x0312;
-        private const int HOTKEY_ID = 0x5450; // "TP"
-        private const uint MOD_ALT = 0x0001;
+        private const int HOTKEY_ID_A = 0x5450; // "TP"
+        private const int HOTKEY_ID_B = 0x5451;
         private const uint MOD_NOREPEAT = 0x4000;
-        private const uint VK_O = 0x4F;
 
         private readonly Action _onHotkey;
         private readonly Action _onWakeApp;
         private bool _registered;
+        private int _activeId = HOTKEY_ID_A;
+        private uint _activeModifiers;
+        private uint _activeVk;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -153,7 +155,7 @@ namespace TempPulse
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr changeInfo);
 
-        public HotkeyWindow(Action onHotkey, Action onWakeApp)
+        public HotkeyWindow(Action onHotkey, Action onWakeApp, uint modifiers, uint vk)
         {
             _onHotkey = onHotkey;
             _onWakeApp = onWakeApp;
@@ -165,19 +167,44 @@ namespace TempPulse
                     ChangeWindowMessageFilterEx(Handle, (uint)Program.WakeMessageId, 1 /* MSGFLT_ALLOW */, IntPtr.Zero);
             }
             catch { }
+            TryUpdateHotkey(modifiers, vk);
+        }
+
+        public bool TryUpdateHotkey(uint modifiers, uint vk)
+        {
+            if (Handle == IntPtr.Zero || !AppSettings.IsValidHudHotkey(modifiers, vk))
+                return false;
+
+            if (_registered && _activeModifiers == modifiers && _activeVk == vk)
+                return true;
+
+            // Atomic swap: register new ID BEFORE unregistering the current ID so a conflict never drops the previous hotkey.
+            int nextId = (_activeId == HOTKEY_ID_A) ? HOTKEY_ID_B : HOTKEY_ID_A;
+            bool ok = false;
             try
             {
-                _registered = RegisterHotKey(Handle, HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_O);
+                ok = RegisterHotKey(Handle, nextId, modifiers | MOD_NOREPEAT, vk);
             }
             catch
             {
-                _registered = false;
+                ok = false;
             }
+            if (!ok) return false;
+
+            if (_registered)
+            {
+                try { UnregisterHotKey(Handle, _activeId); } catch { }
+            }
+            _activeId = nextId;
+            _activeModifiers = modifiers;
+            _activeVk = vk;
+            _registered = true;
+            return true;
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_HOTKEY && m.WParam == (IntPtr)HOTKEY_ID)
+            if (m.Msg == WM_HOTKEY && _registered && m.WParam == (IntPtr)_activeId)
             {
                 if (_onHotkey != null) _onHotkey();
             }
@@ -192,7 +219,7 @@ namespace TempPulse
         {
             if (_registered && Handle != IntPtr.Zero)
             {
-                try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { }
+                try { UnregisterHotKey(Handle, _activeId); } catch { }
                 _registered = false;
             }
             if (Handle != IntPtr.Zero)
@@ -283,7 +310,8 @@ namespace TempPulse
                 InstallPawnIo,
                 ExitApp,
                 () => _overlay.IsMoveMode,
-                () => { if (!_exiting) _overlay.SetMoveMode(!_overlay.IsMoveMode); });
+                () => { if (!_exiting) _overlay.SetMoveMode(!_overlay.IsMoveMode); },
+                TryChangeHudHotkey);
 
             _contextMenu = BuildContextMenu();
             _taskbarWidget = new TaskbarWidgetForm(
@@ -293,7 +321,11 @@ namespace TempPulse
                 pt => { if (!_exiting) _contextMenu.Show(pt); },
                 () => { if (!_exiting) _settings.Save(); });
 
-            _hotkeyWindow = new HotkeyWindow(ToggleOverlay, () => { if (!_exiting) _panel.ShowAndActivate(); });
+            _hotkeyWindow = new HotkeyWindow(
+                ToggleOverlay,
+                () => { if (!_exiting) _panel.ShowAndActivate(); },
+                _settings.HudHotkeyModifiers,
+                _settings.HudHotkeyKey);
 
             _trayHighest = new TraySlot(_contextMenu, () => { if (!_exiting) _panel.TogglePopup(); });
             _trayCpu = new TraySlot(_contextMenu, () => { if (!_exiting) _panel.TogglePopup(); });
@@ -369,7 +401,7 @@ namespace TempPulse
             };
             ApplySharpMenuCorners(menu);
 
-            var hudItem = new ToolStripMenuItem(UiText.Get("OYUN İÇİ HUD  [ALT+O]")) { Padding = new Padding(0, 3, 0, 3) };
+            var hudItem = new ToolStripMenuItem(UiText.Get("OYUN İÇİ HUD") + "  [" + _settings.HudHotkeyText.ToUpperInvariant() + "]") { Padding = new Padding(0, 3, 0, 3) };
             hudItem.Click += (s, e) => ToggleOverlay();
             menu.Items.Add(hudItem);
 
@@ -780,6 +812,28 @@ namespace TempPulse
                 OnSettingsChanged();
             };
             return item;
+        }
+
+        private void RebuildContextMenu()
+        {
+            ContextMenuStrip previous = _contextMenu;
+            _contextMenu = BuildContextMenu();
+            foreach (TraySlot slot in new[] { _trayHighest, _trayCpu, _trayGpu, _trayRam, _trayFps })
+                slot.Icon.ContextMenuStrip = _contextMenu;
+            if (previous != null) previous.Dispose();
+        }
+
+        private bool TryChangeHudHotkey(uint modifiers, uint vk)
+        {
+            if (_exiting || _hotkeyWindow == null) return false;
+            if (!_hotkeyWindow.TryUpdateHotkey(modifiers, vk))
+                return false;
+
+            _settings.HudHotkeyModifiers = modifiers;
+            _settings.HudHotkeyKey = vk;
+            _settings.Save();
+            RebuildContextMenu();
+            return true;
         }
 
         private void ToggleOverlay()

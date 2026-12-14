@@ -1339,6 +1339,17 @@ class Checks
                 var opApply = new AppSettings();
                 opLoaded[0].ApplyTo(opApply);
                 Check(opApply.HudBgOpacityPercent == 0, "HudProfile.ApplyTo restores 0% HUD bg opacity");
+
+                // Step 4: Customizable HUD hotkey validation & formatting regression tests
+                var hkDef = new AppSettings();
+                Check(hkDef.HudHotkeyModifiers == AppSettings.DefaultHudHotkeyModifiers && hkDef.HudHotkeyKey == AppSettings.DefaultHudHotkeyKey && hkDef.HudHotkeyText == "Alt+O", "default HUD hotkey is Alt+O");
+                Check(AppSettings.IsValidHudHotkey(AppSettings.HotkeyModControl | AppSettings.HotkeyModShift, 0x48u), "Ctrl+Shift+H is valid");
+                Check(AppSettings.FormatHudHotkey(AppSettings.HotkeyModControl | AppSettings.HotkeyModShift, 0x48u) == "Ctrl+Shift+H", "formats Ctrl+Shift+H cleanly");
+                Check(AppSettings.IsValidHudHotkey(0u, 0x78u) && AppSettings.FormatHudHotkey(0u, 0x78u) == "F9", "F9 without modifier is valid");
+                Check(!AppSettings.IsValidHudHotkey(0u, 0x4Fu), "bare letter O rejected so typing is never hijacked");
+                Check(!AppSettings.IsValidHudHotkey(AppSettings.HotkeyModShift, 0x4Fu), "Shift+O rejected so uppercase typing is never hijacked");
+                Check(!AppSettings.IsValidHudHotkey(0x0008u, 0x4Fu), "MOD_WIN rejected");
+                Check(!AppSettings.IsValidHudHotkey(AppSettings.HotkeyModAlt, 0x1Bu), "Alt+Esc rejected");
             }
             finally
             {

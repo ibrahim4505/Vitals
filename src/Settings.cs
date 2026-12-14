@@ -78,8 +78,15 @@ namespace TempPulse
         public int HudCustomY { get; set; }
         public OverlayLayout HudLayout { get; set; }
         internal const int DefaultHudBgOpacity = 75;
+        internal const uint HotkeyModAlt = 0x0001u;
+        internal const uint HotkeyModControl = 0x0002u;
+        internal const uint HotkeyModShift = 0x0004u;
+        internal const uint DefaultHudHotkeyModifiers = HotkeyModAlt;
+        internal const uint DefaultHudHotkeyKey = 0x4Fu; // VK_O
         public int HudScalePercent { get; set; }
         public int HudBgOpacityPercent { get; set; }
+        public uint HudHotkeyModifiers { get; set; }
+        public uint HudHotkeyKey { get; set; }
         public string ActiveHudProfile { get; set; }
         public int PollIntervalMs { get; set; }
         public int WarnThresholdC { get; set; }
@@ -153,6 +160,8 @@ namespace TempPulse
             HudLayout = OverlayLayout.Strip;
             HudScalePercent = 100;
             HudBgOpacityPercent = DefaultHudBgOpacity;
+            HudHotkeyModifiers = DefaultHudHotkeyModifiers;
+            HudHotkeyKey = DefaultHudHotkeyKey;
             ActiveHudProfile = "";
             PollIntervalMs = 100;
             WarnThresholdC = 85;
@@ -167,6 +176,56 @@ namespace TempPulse
             HudOrder = new List<HudSection>(9);
             ResetHudOrder();
             ApplyHudPreset(0);
+        }
+
+        public static bool IsValidHudHotkey(uint modifiers, uint vk)
+        {
+            if ((modifiers & ~(HotkeyModAlt | HotkeyModControl | HotkeyModShift)) != 0)
+                return false;
+
+            bool isFuncKey = (vk >= 0x70u && vk <= 0x7Bu); // F1..F12
+            bool isAlphaNum = (vk >= 0x30u && vk <= 0x39u) || (vk >= 0x41u && vk <= 0x5Au); // 0..9, A..Z
+            bool isNumpad = (vk >= 0x60u && vk <= 0x69u);
+            bool isNavSpecial = vk == 0x2Du || vk == 0x24u || vk == 0x23u || vk == 0x21u || vk == 0x22u ||
+                                vk == 0x13u || vk == 0x91u || vk == 0xC0u; // Ins, Home, End, PgUp, PgDn, Pause, Scroll, `~
+
+            if (!isFuncKey && !isAlphaNum && !isNumpad && !isNavSpecial)
+                return false;
+
+            // Non-function keys require Alt or Ctrl so normal typing / Shift+letter is never hijacked
+            if (!isFuncKey && (modifiers & (HotkeyModAlt | HotkeyModControl)) == 0)
+                return false;
+
+            return true;
+        }
+
+        public static string FormatHudHotkey(uint modifiers, uint vk)
+        {
+            if (!IsValidHudHotkey(modifiers, vk))
+                return "Alt+O";
+            var sb = new StringBuilder(24);
+            if ((modifiers & HotkeyModControl) != 0) sb.Append("Ctrl+");
+            if ((modifiers & HotkeyModAlt) != 0) sb.Append("Alt+");
+            if ((modifiers & HotkeyModShift) != 0) sb.Append("Shift+");
+            if (vk >= 0x70u && vk <= 0x7Bu) sb.Append('F').Append((vk - 0x70u + 1u).ToString());
+            else if (vk >= 0x30u && vk <= 0x39u) sb.Append((char)vk);
+            else if (vk >= 0x41u && vk <= 0x5Au) sb.Append((char)vk);
+            else if (vk >= 0x60u && vk <= 0x69u) sb.Append("Num").Append((vk - 0x60u).ToString());
+            else if (vk == 0x2Du) sb.Append("Ins");
+            else if (vk == 0x24u) sb.Append("Home");
+            else if (vk == 0x23u) sb.Append("End");
+            else if (vk == 0x21u) sb.Append("PgUp");
+            else if (vk == 0x22u) sb.Append("PgDn");
+            else if (vk == 0x13u) sb.Append("Pause");
+            else if (vk == 0x91u) sb.Append("ScrLk");
+            else if (vk == 0xC0u) sb.Append('~');
+            else sb.Append("0x").Append(vk.ToString("X2"));
+            return sb.ToString();
+        }
+
+        public string HudHotkeyText
+        {
+            get { return FormatHudHotkey(HudHotkeyModifiers, HudHotkeyKey); }
         }
 
         public void ResetHudOrder()
@@ -413,6 +472,7 @@ namespace TempPulse
                     string val = line.Substring(eq + 1).Trim();
 
                     int intVal;
+                    uint uintVal;
                     bool boolVal;
                     if (key == "Version" && int.TryParse(val, out intVal))
                         version = intVal;
@@ -473,6 +533,10 @@ namespace TempPulse
                         s.HudScalePercent = intVal;
                     else if (key == "HudBgOpacityPercent" && int.TryParse(val, out intVal))
                         s.HudBgOpacityPercent = Math.Max(0, Math.Min(100, intVal));
+                    else if (key == "HudHotkeyModifiers" && uint.TryParse(val, out uintVal))
+                        s.HudHotkeyModifiers = uintVal;
+                    else if (key == "HudHotkeyKey" && uint.TryParse(val, out uintVal))
+                        s.HudHotkeyKey = uintVal;
                     else if (key == "ActiveHudProfile")
                         s.ActiveHudProfile = val ?? "";
                     else if (key == "PollIntervalMs" && int.TryParse(val, out intVal) && intVal >= 100 && intVal <= 2000)
@@ -551,8 +615,18 @@ namespace TempPulse
                             if (int.TryParse(parts[p].Trim(), out secInt) && secInt >= 0 && secInt <= 8)
                                 s.HudOrder.Add((HudSection)secInt);
                         }
-                        s.NormalizeHudOrder();
+                        if (!IsValidHudHotkey(s.HudHotkeyModifiers, s.HudHotkeyKey))
+                {
+                    s.HudHotkeyModifiers = DefaultHudHotkeyModifiers;
+                    s.HudHotkeyKey = DefaultHudHotkeyKey;
+                }
+                s.NormalizeHudOrder();
                     }
+                }
+                if (!IsValidHudHotkey(s.HudHotkeyModifiers, s.HudHotkeyKey))
+                {
+                    s.HudHotkeyModifiers = DefaultHudHotkeyModifiers;
+                    s.HudHotkeyKey = DefaultHudHotkeyKey;
                 }
                 s.NormalizeHudOrder();
 
@@ -623,6 +697,8 @@ namespace TempPulse
                     "HudLayout=" + (int)HudLayout + Environment.NewLine +
                     "HudScalePercent=" + HudScalePercent + Environment.NewLine +
                     "HudBgOpacityPercent=" + Math.Max(0, Math.Min(100, HudBgOpacityPercent)) + Environment.NewLine +
+                    "HudHotkeyModifiers=" + HudHotkeyModifiers + Environment.NewLine +
+                    "HudHotkeyKey=" + HudHotkeyKey + Environment.NewLine +
                     "ActiveHudProfile=" + (ActiveHudProfile ?? "") + Environment.NewLine +
                     "PollIntervalMs=" + PollIntervalMs + Environment.NewLine +
                     "WarnThresholdC=" + WarnThresholdC + Environment.NewLine +
