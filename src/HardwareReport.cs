@@ -222,6 +222,20 @@ namespace TempPulse
                 row(en ? "GPU init" : "GPU başlatma", info.GpuDiag);
             if (blocked) row(en ? "GPU status" : "GPU durumu", "ERROR (Windows " + s.GpuProblemLabel + ")");
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
+            if (!blocked && !asleep && s.GpuHotSpotAvailable)
+            {
+                string hsDetail = string.IsNullOrEmpty(s.GpuHotSpotSource)
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C", s.GpuHotSpotC)
+                    : string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C, {1}", s.GpuHotSpotC, s.GpuHotSpotSource);
+                row("GPU Hot Spot", "OK (" + hsDetail + ")");
+            }
+            if (!blocked && !asleep && s.GpuVramTempAvailable)
+            {
+                string vtDetail = string.IsNullOrEmpty(s.GpuVramTempSource)
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C", s.GpuVramTempC)
+                    : string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C, {1}", s.GpuVramTempC, s.GpuVramTempSource);
+                row(en ? "GPU VRAM temperature" : "GPU VRAM sıcaklığı", "OK (" + vtDetail + ")");
+            }
             sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(!blocked && s.GpuPowerAvailable));
             sensor("VRAM", asleep ? "SLEEPING" : State(!blocked && s.VramAvailable, !blocked && s.VramAvailable ?
                 SystemSnapshot.MemoryText(s.VramUsedGb, s.VramTotalGb) : null));

@@ -18,10 +18,12 @@ namespace TempPulse
         private const int ADL_PMLOG_CLK_GFXCLK = 1;
         private const int ADL_PMLOG_CLK_MEMCLK = 2;
         private const int ADL_PMLOG_TEMPERATURE_EDGE = 8;
+        private const int ADL_PMLOG_TEMPERATURE_MEM = 9;
         private const int ADL_PMLOG_FAN_RPM = 14;
         private const int ADL_PMLOG_FAN_PERCENTAGE = 15;
         private const int ADL_PMLOG_INFO_ACTIVITY_GFX = 19;
         private const int ADL_PMLOG_ASIC_POWER = 23;
+        private const int ADL_PMLOG_TEMPERATURE_HOTSPOT = 27;
         private const int ADL_PMLOG_TEMPERATURE_GFX = 28;
         private const int ADL_PMLOG_GFX_POWER = 30;
         private const int ADL_PMLOG_BOARD_POWER = 73;
@@ -91,6 +93,15 @@ namespace TempPulse
         public bool IsDiscrete { get; private set; }
         public string Status { get; private set; }
         public bool IsDiscreteOrActive { get { return IsActive; } }
+        public bool LastHasHotSpot { get; private set; }
+        public float LastHotSpotC { get; private set; }
+        public bool LastHasVramTemp { get; private set; }
+        public float LastVramTempC { get; private set; }
+
+        internal static bool IsValidGpuTempC(int value)
+        {
+            return value >= 5 && value <= 130;
+        }
 
         public AmdAdlReader()
         {
@@ -233,6 +244,8 @@ namespace TempPulse
             hasPower = false; powerW = 0f;
             hasFanRpm = false; fanRpm = 0;
             hasFanPct = false; fanPct = 0;
+            LastHasHotSpot = false; LastHotSpotC = 0f;
+            LastHasVramTemp = false; LastVramTempC = 0f;
 
             if (_disposed || !IsActive) return false;
 
@@ -251,6 +264,17 @@ namespace TempPulse
                     {
                         hasTemp = true;
                         tempC = s[ADL_PMLOG_TEMPERATURE_GFX].Value;
+                    }
+
+                    if (s[ADL_PMLOG_TEMPERATURE_HOTSPOT].Supported != 0 && IsValidGpuTempC(s[ADL_PMLOG_TEMPERATURE_HOTSPOT].Value))
+                    {
+                        LastHasHotSpot = true;
+                        LastHotSpotC = s[ADL_PMLOG_TEMPERATURE_HOTSPOT].Value;
+                    }
+                    if (s[ADL_PMLOG_TEMPERATURE_MEM].Supported != 0 && IsValidGpuTempC(s[ADL_PMLOG_TEMPERATURE_MEM].Value))
+                    {
+                        LastHasVramTemp = true;
+                        LastVramTempC = s[ADL_PMLOG_TEMPERATURE_MEM].Value;
                     }
 
                     if (s[ADL_PMLOG_INFO_ACTIVITY_GFX].Supported != 0 && s[ADL_PMLOG_INFO_ACTIVITY_GFX].Value >= 0 && s[ADL_PMLOG_INFO_ACTIVITY_GFX].Value <= 100)

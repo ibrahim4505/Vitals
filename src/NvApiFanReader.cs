@@ -15,8 +15,10 @@ namespace TempPulse
         private const uint NVAPI_ID_ENUM_PHYSICAL_GPUS = 0xE5AC921Fu;
         private const uint NVAPI_ID_GET_TACH_READING = 0x5F608315u;
         private const uint NVAPI_ID_CLIENT_FAN_COOLERS_GET_STATUS = 0x35AED5E8u;
+        private const uint NVAPI_ID_THERMAL_GET_SENSORS = 0x65FE3AADu;
 
         private const int MAX_FAN_COOLERS_STATUS_ITEMS = 32;
+        private const int MAX_THERMAL_SENSORS = 40;
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int NvAPI_InitializeDelegate();
@@ -29,6 +31,19 @@ namespace TempPulse
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int NvAPI_GPU_ClientFanCoolersGetStatusDelegate(IntPtr gpuHandle, ref NvFanCoolersStatus status);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int NvAPI_GPU_ThermalGetSensorsDelegate(IntPtr gpuHandle, ref NvThermalSensors sensors);
+
+        // NVAPI 0x65FE3AAD v2 (0x200a8 = 168 bytes): Version(4) + Mask(4) + 8 reserved ints + 32 sensor ints (1/256 C)
+        [StructLayout(LayoutKind.Sequential, Pack = 8)]
+        private struct NvThermalSensors
+        {
+            public uint Version;
+            public uint Mask;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = MAX_THERMAL_SENSORS)]
+            public int[] Temperatures;
+        }
 
         [StructLayout(LayoutKind.Sequential, Pack = 8)]
         private struct NvFanCoolersStatusItem
@@ -62,8 +77,19 @@ namespace TempPulse
 
         private NvAPI_GPU_GetTachReadingDelegate _getTach;
         private NvAPI_GPU_ClientFanCoolersGetStatusDelegate _getCoolersStatus;
+        private NvAPI_GPU_ThermalGetSensorsDelegate _getThermalSensors;
         private IntPtr _gpuHandle = IntPtr.Zero;
         private NvFanCoolersStatus _coolerStatus;
+        private NvThermalSensors _thermalSensors;
+        private uint _thermalMask;
+        private int _hotSpotBit = -1;
+        private int _vramBit = -1;
+        private bool _thermalProbed;
+        private long _lastThermalTicks;
+        private bool _cachedHasHotSpot;
+        private float _cachedHotSpotC;
+        private bool _cachedHasVramTemp;
+        private float _cachedVramTempC;
         private bool _supported = true;
         private int _notSupportedStreak;
         private bool _disposed;
@@ -84,6 +110,12 @@ namespace TempPulse
             };
             for (int i = 0; i < MAX_FAN_COOLERS_STATUS_ITEMS; i++)
                 _coolerStatus.Items[i].Reserved = new uint[8];
+
+            _thermalSensors = new NvThermalSensors
+            {
+                Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16)),
+                Temperatures = new int[MAX_THERMAL_SENSORS]
+            };
 
             TryInitialize();
         }
@@ -120,7 +152,12 @@ namespace TempPulse
                     _getTach = (NvAPI_GPU_GetTachReadingDelegate)Marshal.GetDelegateForFunctionPointer(
                         pTach, typeof(NvAPI_GPU_GetTachReadingDelegate));
 
-                if (_getCoolersStatus == null && _getTach == null)
+                IntPtr pTherm = NvAPI_QueryInterface(NVAPI_ID_THERMAL_GET_SENSORS);
+                if (pTherm != IntPtr.Zero)
+                    _getThermalSensors = (NvAPI_GPU_ThermalGetSensorsDelegate)Marshal.GetDelegateForFunctionPointer(
+                        pTherm, typeof(NvAPI_GPU_ThermalGetSensorsDelegate));
+
+                if (_getCoolersStatus == null && _getTach == null && _getThermalSensors == null)
                     _gpuHandle = IntPtr.Zero;
             }
             catch
@@ -217,12 +254,147 @@ namespace TempPulse
             return false;
         }
 
+        /// <summary>
+        /// Maps NVIDIA GPU generation to verified NVAPI 0x65FE3AAD thermal channel indices
+        /// (matching LibreHardwareMonitor NvidiaGpu.cs):
+        /// RTX 50 (Blackwell): Core=1 (no NVAPI HotSpot), VRAM=2;
+        /// RTX 40 (Ada): HotSpot=1, VRAM=7;
+        /// RTX 30 (Ampere): HotSpot=1, VRAM=9;
+        /// RTX 20 / GTX 16 (Turing): HotSpot=1, VRAM=none.
+        /// Unknown or older generations return (-1, -1) to avoid mislabeling sensors.
+        /// </summary>
+        internal static void ResolveNvidiaThermalChannels(string gpuName, out int hotSpotBit, out int vramBit)
+        {
+            hotSpotBit = -1;
+            vramBit = -1;
+            if (string.IsNullOrEmpty(gpuName)) return;
+
+            string u = gpuName.ToUpperInvariant();
+            if (u.Contains("RTX 50") || u.Contains("RTX50"))
+            {
+                hotSpotBit = -1; // Blackwell uses channel 1 for Core; HotSpot is not exposed via 0x65FE3AAD
+                vramBit = 2;
+                return;
+            }
+            if (u.Contains("RTX 40") || u.Contains("RTX40"))
+            {
+                hotSpotBit = 1;
+                vramBit = 7;
+                return;
+            }
+            if (u.Contains("RTX 30") || u.Contains("RTX30"))
+            {
+                hotSpotBit = 1;
+                vramBit = 9;
+                return;
+            }
+            if (u.Contains("RTX 20") || u.Contains("RTX20") || u.Contains("GTX 16") || u.Contains("GTX16"))
+            {
+                hotSpotBit = 1;
+                vramBit = -1;
+            }
+        }
+
+        internal static bool IsValidNvApiThermalC(float tempC)
+        {
+            return !float.IsNaN(tempC) && !float.IsInfinity(tempC) && tempC >= 10f && tempC <= 120f;
+        }
+
+        public bool TryReadExtraTemps(string gpuName, out bool hasHotSpot, out float hotSpotC, out bool hasVramTemp, out float vramTempC)
+        {
+            hasHotSpot = _cachedHasHotSpot;
+            hotSpotC = _cachedHotSpotC;
+            hasVramTemp = _cachedHasVramTemp;
+            vramTempC = _cachedVramTempC;
+
+            if (_disposed || _gpuHandle == IntPtr.Zero || _getThermalSensors == null)
+                return false;
+
+            long now = Stopwatch.GetTimestamp();
+            if (_lastThermalTicks != 0 && (now - _lastThermalTicks) < (Stopwatch.Frequency * 85L / 100L))
+                return hasHotSpot || hasVramTemp;
+            _lastThermalTicks = now;
+
+            try
+            {
+                if (!_thermalProbed)
+                {
+                    _thermalProbed = true;
+                    ResolveNvidiaThermalChannels(gpuName, out _hotSpotBit, out _vramBit);
+                    uint mask = 0;
+                    if (_hotSpotBit >= 0 && ProbeSingleThermalBit(_hotSpotBit))
+                        mask |= (1u << _hotSpotBit);
+                    if (_vramBit >= 0 && ProbeSingleThermalBit(_vramBit))
+                        mask |= (1u << _vramBit);
+                    _thermalMask = mask;
+                }
+
+                if (_thermalMask == 0)
+                {
+                    _cachedHasHotSpot = false;
+                    _cachedHasVramTemp = false;
+                    hasHotSpot = false;
+                    hasVramTemp = false;
+                    return false;
+                }
+
+                _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
+                _thermalSensors.Mask = _thermalMask;
+                if (_getThermalSensors(_gpuHandle, ref _thermalSensors) == 0)
+                {
+                    bool hsOk = false;
+                    float hsVal = 0f;
+                    if (_hotSpotBit >= 0 && (_thermalMask & (1u << _hotSpotBit)) != 0)
+                    {
+                        float c = _thermalSensors.Temperatures[_hotSpotBit + 8] / 256.0f;
+                        if (IsValidNvApiThermalC(c)) { hsOk = true; hsVal = c; }
+                    }
+
+                    bool vramOk = false;
+                    float vramVal = 0f;
+                    if (_vramBit >= 0 && (_thermalMask & (1u << _vramBit)) != 0)
+                    {
+                        float c = _thermalSensors.Temperatures[_vramBit + 8] / 256.0f;
+                        if (IsValidNvApiThermalC(c)) { vramOk = true; vramVal = c; }
+                    }
+
+                    _cachedHasHotSpot = hsOk;
+                    _cachedHotSpotC = hsVal;
+                    _cachedHasVramTemp = vramOk;
+                    _cachedVramTempC = vramVal;
+                    hasHotSpot = hsOk;
+                    hotSpotC = hsVal;
+                    hasVramTemp = vramOk;
+                    vramTempC = vramVal;
+                    return hsOk || vramOk;
+                }
+            }
+            catch { }
+
+            return hasHotSpot || hasVramTemp;
+        }
+
+        private bool ProbeSingleThermalBit(int bit)
+        {
+            if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
+            _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
+            _thermalSensors.Mask = (1u << bit);
+            if (_getThermalSensors(_gpuHandle, ref _thermalSensors) != 0) return false;
+            float c = _thermalSensors.Temperatures[bit + 8] / 256.0f;
+            return IsValidNvApiThermalC(c);
+        }
+
         public void ResetOnResume()
         {
             if (_disposed || _gpuHandle == IntPtr.Zero) return;
             _supported = true;
             _notSupportedStreak = 0;
             _lastReadTicks = 0;
+            _lastThermalTicks = 0;
+            _thermalProbed = false;
+            _thermalMask = 0;
+            _cachedHasHotSpot = false;
+            _cachedHasVramTemp = false;
         }
 
         public void Dispose()

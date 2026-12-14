@@ -642,6 +642,14 @@ namespace TempPulse
         public int GpuFanPercent { get; set; }
         public bool GpuFanAvailable { get; set; }
 
+        // Extended GPU thermal metrics (Hot Spot & VRAM Junction; hidden when unsupported)
+        public bool GpuHotSpotAvailable { get; set; }
+        public float GpuHotSpotC { get; set; }
+        public string GpuHotSpotSource { get; set; }
+        public bool GpuVramTempAvailable { get; set; }
+        public float GpuVramTempC { get; set; }
+        public string GpuVramTempSource { get; set; }
+
         // FPS & Frametime metrics (updated by FpsTracker)
         public int Fps { get; set; }
         public int FpsOnePercentLow { get; set; }
@@ -694,6 +702,15 @@ namespace TempPulse
         private float _lastAcpiTempC = -1f;
         private bool _nvmlFanV2Unsupported;
         private bool _nvmlFanUnsupported;
+        private bool _nvmlMemTempUnsupported;
+        private readonly NvmlFieldValue[] _nvmlMemTempField = new NvmlFieldValue[1];
+        private long _lastHwInfoGpuExtraProbeTicks;
+        private bool _cachedFbHasHs;
+        private float _cachedFbHsC;
+        private string _cachedFbHsSource;
+        private bool _cachedFbHasVramT;
+        private float _cachedFbVramTC;
+        private string _cachedFbVramTSource;
         private int _nvmlFanFailStreak;
         private int _nvmlFanPercent = -1;
         private bool _nvmlGpuSleeping;
@@ -2455,6 +2472,9 @@ namespace TempPulse
             if (Snapshot.Gpu.Available) Snapshot.Gpu.History.Clear();
             Snapshot.GpuLoadAvailable = Snapshot.GpuPowerAvailable = false;
             Snapshot.GpuClockAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
+            Snapshot.GpuHotSpotAvailable = Snapshot.GpuVramTempAvailable = false;
+            Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
+            Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
             _gpuPowerHistCount = _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
             _nvmlFanPercent = -1;
@@ -2850,6 +2870,8 @@ namespace TempPulse
                     sub += (sub.Length > 0 ? "  •  " : "") +
                            "VRAM: " + SystemSnapshot.MemoryText(Snapshot.VramUsedGb, Snapshot.VramTotalGb);
 
+                PollNvidiaExtraTemps();
+
                 Snapshot.Gpu.UpdateTemp((float)temp, sub);
                 if (!_isDesktop)
                     _gpuPoll.Observe(nowTicks, Snapshot.GpuLoadAvailable && Snapshot.GpuLoadPercent == 0);
@@ -2926,8 +2948,212 @@ namespace TempPulse
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetFanSpeed(IntPtr device, out uint speedPercent);
 
+        private const uint NVML_FI_DEV_MEMORY_TEMP = 82u;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NvmlFieldValue
+        {
+            public uint fieldId;
+            public uint scopeId;
+            public long timestamp;
+            public long latencyUsec;
+            public int valueType;
+            public int nvmlReturn;
+            public ulong value;
+        }
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetFieldValues(IntPtr device, int valuesCount, [In, Out] NvmlFieldValue[] values);
+
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetFanSpeed_v2(IntPtr device, uint fan, out uint speedPercent);
+
+        private void PollNvidiaExtraTemps()
+        {
+            bool hasHs = false, hasVram = false;
+            float hsC = 0f, vramC = 0f;
+            string hsSrc = "", vramSrc = "";
+
+            // 1. Official NVML Field 82 (NVML_FI_DEV_MEMORY_TEMP) for GDDR6X / GDDR7 VRAM temperature
+            if (!_nvmlMemTempUnsupported && _nvmlDevice != IntPtr.Zero)
+            {
+                try
+                {
+                    _nvmlMemTempField[0].fieldId = NVML_FI_DEV_MEMORY_TEMP;
+                    _nvmlMemTempField[0].scopeId = 0;
+                    _nvmlMemTempField[0].nvmlReturn = 0;
+                    _nvmlMemTempField[0].value = 0;
+                    int rc = nvmlDeviceGetFieldValues(_nvmlDevice, 1, _nvmlMemTempField);
+                    if (rc == 0)
+                    {
+                        int frc = _nvmlMemTempField[0].nvmlReturn;
+                        if (frc == 0)
+                        {
+                            uint raw = (uint)_nvmlMemTempField[0].value;
+                            if (raw >= 5u && raw <= 130u)
+                            {
+                                hasVram = true;
+                                vramC = raw;
+                                vramSrc = "NVML";
+                            }
+                        }
+                        else if (frc == 2 || frc == 3)
+                        {
+                            // 2=INVALID_ARGUMENT, 3=NOT_SUPPORTED
+                            _nvmlMemTempUnsupported = true;
+                        }
+                    }
+                    else if (rc == 2 || rc == 3)
+                    {
+                        _nvmlMemTempUnsupported = true;
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    _nvmlMemTempUnsupported = true;
+                }
+                catch { }
+            }
+
+            // 2. Generation-aware NVAPI 0x65FE3AAD (guarded: never called while Optimus dGPU is sleeping)
+            if (!_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsActive)
+            {
+                bool nvHs, nvVram;
+                float nvHsC, nvVramC;
+                if (_nvApiFan.TryReadExtraTemps(_gpuName, out nvHs, out nvHsC, out nvVram, out nvVramC))
+                {
+                    if (!hasHs && nvHs) { hasHs = true; hsC = nvHsC; hsSrc = "NVAPI"; }
+                    if (!hasVram && nvVram) { hasVram = true; vramC = nvVramC; vramSrc = "NVAPI"; }
+                }
+            }
+
+            // 3. HWiNFO64 SM2 / Afterburner MAHM fallback (only when GPU is awake and a metric is still missing)
+            if ((!hasHs || !hasVram) && !_nvmlGpuSleeping && !_gpuPoll.Quiet && Snapshot.GpuProblemCode == 0)
+            {
+                TryReadFallbackGpuExtraTemps(ref hasHs, ref hsC, ref hsSrc, ref hasVram, ref vramC, ref vramSrc);
+            }
+
+            Snapshot.GpuHotSpotAvailable = hasHs;
+            Snapshot.GpuHotSpotC = hsC;
+            Snapshot.GpuHotSpotSource = hsSrc;
+            Snapshot.GpuVramTempAvailable = hasVram;
+            Snapshot.GpuVramTempC = vramC;
+            Snapshot.GpuVramTempSource = vramSrc;
+        }
+
+        private void TryReadFallbackGpuExtraTemps(
+            ref bool hasHs, ref float hsC, ref string hsSrc,
+            ref bool hasVram, ref float vramC, ref string vramSrc)
+        {
+            long now = Stopwatch.GetTimestamp();
+            long minWait = (_cachedFbHasHs || _cachedFbHasVramT) ? Stopwatch.Frequency : (Stopwatch.Frequency * 3);
+            if (_lastHwInfoGpuExtraProbeTicks != 0 && (now - _lastHwInfoGpuExtraProbeTicks) < minWait)
+            {
+                if (!hasHs && _cachedFbHasHs) { hasHs = true; hsC = _cachedFbHsC; hsSrc = _cachedFbHsSource; }
+                if (!hasVram && _cachedFbHasVramT) { hasVram = true; vramC = _cachedFbVramTC; vramSrc = _cachedFbVramTSource; }
+                return;
+            }
+            _lastHwInfoGpuExtraProbeTicks = now;
+
+            bool foundHs = false, foundVram = false;
+            float fHs = 0f, fVram = 0f;
+            string fHsSrc = "", fVramSrc = "";
+
+            try
+            {
+                using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
+                using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                {
+                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
+                    {
+                        uint offReadings = acc.ReadUInt32(32);
+                        uint szReading = acc.ReadUInt32(36);
+                        uint numReadings = acc.ReadUInt32(40);
+                        if (FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
+                        {
+                            for (uint i = 0; i < numReadings; i++)
+                            {
+                                long baseOff = offReadings + (long)i * szReading;
+                                if (acc.ReadInt32(baseOff) != 1) continue; // SENSOR_TYPE_TEMP
+                                acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                                int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                if (len < 0) len = 128;
+                                string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
+
+                                if (!foundHs && (label.IndexOf("GPU Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                 label.IndexOf("GPU Hotspot", StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    double val = SharedCelsius(acc, baseOff);
+                                    if (val >= 5.0 && val <= 130.0) { foundHs = true; fHs = (float)val; fHsSrc = "HWiNFO"; }
+                                }
+                                else if (!foundVram && (label.IndexOf("GPU Memory Junction", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                        label.IndexOf("GPU Memory Temp", StringComparison.OrdinalIgnoreCase) >= 0))
+                                {
+                                    double val = SharedCelsius(acc, baseOff);
+                                    if (val >= 5.0 && val <= 130.0) { foundVram = true; fVram = (float)val; fVramSrc = "HWiNFO"; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (!foundHs || !foundVram)
+            {
+                try
+                {
+                    using (var mmf = MemoryMappedFile.OpenExisting("MAHMSharedMemory", MemoryMappedFileRights.Read))
+                    using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
+                    {
+                        if (acc.Capacity >= 24 && acc.ReadUInt32(0) == 0x4D41484D)
+                        {
+                            uint headerSize = acc.ReadUInt32(8);
+                            uint entryCount = acc.ReadUInt32(12);
+                            uint entrySize = acc.ReadUInt32(16);
+                            if (FitsAfterburner(acc.Capacity, headerSize, entrySize, entryCount))
+                            {
+                                for (uint i = 0; i < entryCount; i++)
+                                {
+                                    long baseOff = headerSize + (long)i * entrySize;
+                                    acc.ReadArray(baseOff, _mahmNameBuf, 0, 260);
+                                    int len = Array.IndexOf<byte>(_mahmNameBuf, 0);
+                                    if (len < 0) len = 260;
+                                    string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
+
+                                    if (!foundHs && (name.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                     name.IndexOf("Hotspot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                     name.Equals("GPU temperature 2", StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        float val = acc.ReadSingle(baseOff + 1300);
+                                        if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 5f && val <= 130f)
+                                        { foundHs = true; fHs = val; fHsSrc = "Afterburner"; }
+                                    }
+                                    else if (!foundVram && (name.IndexOf("Memory temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                            name.IndexOf("VRAM temperature", StringComparison.OrdinalIgnoreCase) >= 0))
+                                    {
+                                        float val = acc.ReadSingle(baseOff + 1300);
+                                        if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 5f && val <= 130f)
+                                        { foundVram = true; fVram = val; fVramSrc = "Afterburner"; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            _cachedFbHasHs = foundHs;
+            _cachedFbHsC = fHs;
+            _cachedFbHsSource = fHsSrc;
+            _cachedFbHasVramT = foundVram;
+            _cachedFbVramTC = fVram;
+            _cachedFbVramTSource = fVramSrc;
+
+            if (!hasHs && foundHs) { hasHs = true; hsC = fHs; hsSrc = fHsSrc; }
+            if (!hasVram && foundVram) { hasVram = true; vramC = fVram; vramSrc = fVramSrc; }
+        }
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string lpFileName);
@@ -3302,6 +3528,30 @@ namespace TempPulse
                     if (igFan) _igclFanRpm = igFanRpm;
                 }
             }
+
+            // Extended GPU temps for AMD (ADL2 PMLog 27 / 9), Intel (IGCL vramCurrentTemperature), and HWiNFO/Afterburner fallback
+            bool nonNvHs = false, nonNvVram = false;
+            float nonNvHsC = 0f, nonNvVramC = 0f;
+            string nonNvHsSrc = "", nonNvVramSrc = "";
+            if (_amdAdl != null && _amdAdl.IsActive && AcceptsVendor(_gpuName, false))
+            {
+                if (_amdAdl.LastHasHotSpot) { nonNvHs = true; nonNvHsC = _amdAdl.LastHotSpotC; nonNvHsSrc = "ADL2"; }
+                if (_amdAdl.LastHasVramTemp) { nonNvVram = true; nonNvVramC = _amdAdl.LastVramTempC; nonNvVramSrc = "ADL2"; }
+            }
+            if (!nonNvVram && _intelIgcl != null && _intelIgcl.IsActive && AcceptsVendor(_gpuName, true) && _intelIgcl.LastHasVramTemp)
+            {
+                nonNvVram = true; nonNvVramC = _intelIgcl.LastVramTempC; nonNvVramSrc = "IGCL";
+            }
+            if ((!nonNvHs || !nonNvVram) && Snapshot.GpuProblemCode == 0)
+            {
+                TryReadFallbackGpuExtraTemps(ref nonNvHs, ref nonNvHsC, ref nonNvHsSrc, ref nonNvVram, ref nonNvVramC, ref nonNvVramSrc);
+            }
+            Snapshot.GpuHotSpotAvailable = nonNvHs;
+            Snapshot.GpuHotSpotC = nonNvHsC;
+            Snapshot.GpuHotSpotSource = nonNvHsSrc;
+            Snapshot.GpuVramTempAvailable = nonNvVram;
+            Snapshot.GpuVramTempC = nonNvVramC;
+            Snapshot.GpuVramTempSource = nonNvVramSrc;
 
             if (adlLoad)
             {

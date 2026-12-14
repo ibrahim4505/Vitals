@@ -61,6 +61,8 @@ namespace TempPulse
         public bool IsDiscrete { get; private set; }
         public string DeviceName { get; private set; }
         public string Status { get; private set; }
+        public bool LastHasVramTemp { get; private set; }
+        public float LastVramTempC { get; private set; }
 
         public IntelIgclReader()
         {
@@ -79,6 +81,8 @@ namespace TempPulse
             _lastActivity = double.NaN;
             _lastPowerW = -1f;
             _lastLoadPct = -1f;
+            LastHasVramTemp = false;
+            LastVramTempC = 0f;
         }
 
         private void TryInitialize()
@@ -347,6 +351,18 @@ namespace TempPulse
                             {
                                 hasTemp = true;
                                 tempC = (float)t;
+                            }
+                        }
+
+                        LastHasVramTemp = false;
+                        LastVramTempC = 0f;
+                        if (tel.vramCurrentTemperature.bSupported != 0)
+                        {
+                            double vt = ReadItemValue(tel.vramCurrentTemperature);
+                            if (!double.IsNaN(vt) && vt >= 5.0 && vt <= 130.0)
+                            {
+                                LastHasVramTemp = true;
+                                LastVramTempC = (float)vt;
                             }
                         }
 

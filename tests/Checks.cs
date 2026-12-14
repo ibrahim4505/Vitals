@@ -1195,6 +1195,46 @@ class Checks
             Check(!MiniPanelForm.IsRectFullyCoveredBy(-1500, 100, -700, 700, 0, 0, 1920, 1080), "panel on second monitor (negative X) not covered");
             Check(!MiniPanelForm.IsRectFullyCoveredBy(100, 100, 900, 700, 0, 0, 800, 700), "partially visible panel not treated as fully covered");
             Check(!MiniPanelForm.IsRectFullyCoveredBy(100, 100, 100, 700, 0, 0, 1920, 1080), "empty panel rect not covered");
+
+            // GPU Hot Spot & VRAM temperature generation mapping & report regression tests
+            int hsBit, vtBit;
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce RTX 5070", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == 2, "RTX 50 Blackwell disables NVAPI HotSpot and maps VRAM to channel 2");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce RTX 4070 Laptop GPU", out hsBit, out vtBit);
+            Check(hsBit == 1 && vtBit == 7, "RTX 40 Ada maps HotSpot=1 and VRAM=7");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce RTX 3060 Laptop GPU", out hsBit, out vtBit);
+            Check(hsBit == 1 && vtBit == 9, "RTX 30 Ampere maps HotSpot=1 and VRAM=9");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce RTX 2060", out hsBit, out vtBit);
+            Check(hsBit == 1 && vtBit == -1, "RTX 20 Turing maps HotSpot=1 and no NVAPI VRAM");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce GTX 1660 Ti", out hsBit, out vtBit);
+            Check(hsBit == 1 && vtBit == -1, "GTX 16 Turing maps HotSpot=1 and no NVAPI VRAM");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce GTX 1080 Ti", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "Older Pascal GPU returns unmapped (-1, -1)");
+            NvApiFanReader.ResolveNvidiaThermalChannels("", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "Empty GPU name returns unmapped (-1, -1)");
+
+            Check(NvApiFanReader.IsValidNvApiThermalC(37.3f) && NvApiFanReader.IsValidNvApiThermalC(105f), "valid NVAPI thermal readings accepted");
+            Check(!NvApiFanReader.IsValidNvApiThermalC(255f) && !NvApiFanReader.IsValidNvApiThermalC(0f) && !NvApiFanReader.IsValidNvApiThermalC(float.NaN), "Blackwell 255C sentinel and invalid temps rejected");
+            Check(AmdAdlReader.IsValidGpuTempC(82) && !AmdAdlReader.IsValidGpuTempC(0) && !AmdAdlReader.IsValidGpuTempC(150), "AMD ADL2 temp bounds enforced");
+
+            var gpuExtraSnap = new SystemSnapshot
+            {
+                Cpu = new SensorMetric("cpu", "CPU", "Intel Core i5-11400H"),
+                Gpu = new SensorMetric("gpu", "GPU", "NVIDIA GeForce RTX 3060 Laptop GPU"),
+                GpuHotSpotAvailable = true,
+                GpuHotSpotC = 78.5f,
+                GpuHotSpotSource = "NVAPI",
+                GpuVramTempAvailable = true,
+                GpuVramTempC = 74.0f,
+                GpuVramTempSource = "NVML"
+            };
+            gpuExtraSnap.Gpu.UpdateTemp(67f, "");
+            string gpuExtraRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML }, "--");
+            Check(gpuExtraRep.Contains("GPU Hot Spot") && gpuExtraRep.Contains("78.5 °C, NVAPI"), "HardwareReport shows GPU Hot Spot with source");
+            Check(gpuExtraRep.Contains("GPU VRAM") && gpuExtraRep.Contains("74.0 °C, NVML"), "HardwareReport shows GPU VRAM temp with source");
+            gpuExtraSnap.Gpu.SetUnavailable("Uyku modunda");
+            string gpuSleepRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML, PowerState = 4 }, "--");
+            Check(!gpuSleepRep.Contains("GPU Hot Spot") && !gpuSleepRep.Contains("74.0 °C, NVML"), "HardwareReport omits Hot Spot and VRAM temp while GPU is sleeping");
         }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
