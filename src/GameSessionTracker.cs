@@ -59,14 +59,23 @@ namespace TempPulse
 
     /// <summary>
     /// Zero-disk, O(1)-memory in-RAM game session summary tracker.
-    /// Uses a fixed 1001-bucket 0.1ms frametime histogram (4 KB) to compute exact whole-session
-    /// Average FPS, 1% Low (P99), and 0.1% Low (P99.9) without unbounded lists or disk writes.
+    /// Uses a fixed 1551-bucket multi-resolution frametime histogram (~6.2 KB) to compute exact whole-session
+    /// Average FPS, 1% Low (P99), and 0.1% Low (P99.9) without unbounded lists or disk writes:
+    /// - 0.15..100.0 ms at 0.1 ms resolution (buckets 1..1000)
+    /// - 101..500 ms at 1 ms resolution (buckets 1001..1400)
+    /// - 510..2000 ms at 10 ms resolution (buckets 1401..1550)
+    /// Gaps &gt; 2000 ms are intentionally excluded as loading/Alt-Tab pauses (aligned with FpsTracker's 2.2s gap reset).
     /// </summary>
     public sealed class GameSessionTracker
     {
         internal const double MinSessionSeconds = 30.0;
         internal const double AltTabGraceSeconds = 30.0;
-        private const int HistBuckets = 1001; // 0.1ms .. 100.0ms (bucket 1000 = >100ms)
+        internal const float MinFrameTimeMs = 0.15f;
+        internal const float MaxFrameTimeMs = 2000.0f;
+
+        private const int FineBucketsEnd = 1000;   // 0.1..100.0 ms (0.1 ms step)
+        private const int MidBucketsEnd = 1400;    // 101..500 ms (1 ms step)
+        private const int HistBuckets = 1551;      // 510..2000 ms (10 ms step), index 1550 = 2000 ms
 
         private readonly object _sync = new object();
         private readonly int[] _ftHist = new int[HistBuckets];
@@ -178,10 +187,11 @@ namespace TempPulse
         /// <summary>
         /// Records a single raw per-frame ETW frametime (in ms) for the active game PID.
         /// O(1), zero-allocation, independent of sensor poll interval and EMA smoothing.
+        /// Frames &gt; 2000 ms are intentionally excluded as loading/Alt-Tab pauses.
         /// </summary>
         public void RecordRawFrame(uint pid, float rawFrameMs)
         {
-            if (pid == 0 || float.IsNaN(rawFrameMs) || float.IsInfinity(rawFrameMs) || rawFrameMs < 0.15f || rawFrameMs > 500f)
+            if (pid == 0 || float.IsNaN(rawFrameMs) || float.IsInfinity(rawFrameMs) || rawFrameMs < MinFrameTimeMs || rawFrameMs > MaxFrameTimeMs)
                 return;
             lock (_sync)
             {
@@ -288,12 +298,41 @@ namespace TempPulse
             }
         }
 
+        internal static int MsToBucket(float ms)
+        {
+            if (ms <= 100.0f)
+            {
+                int b = (int)Math.Round(ms * 10.0);
+                if (b < 1) b = 1;
+                if (b > FineBucketsEnd) b = FineBucketsEnd;
+                return b;
+            }
+            if (ms <= 500.0f)
+            {
+                int b = FineBucketsEnd + (int)Math.Round(ms - 100.0);
+                if (b <= FineBucketsEnd) b = FineBucketsEnd + 1;
+                if (b > MidBucketsEnd) b = MidBucketsEnd;
+                return b;
+            }
+            int coarse = MidBucketsEnd + (int)Math.Round((ms - 500.0) / 10.0);
+            if (coarse <= MidBucketsEnd) coarse = MidBucketsEnd + 1;
+            if (coarse >= HistBuckets) coarse = HistBuckets - 1;
+            return coarse;
+        }
+
+        internal static float BucketToMs(int bucket)
+        {
+            if (bucket <= FineBucketsEnd)
+                return bucket / 10.0f;
+            if (bucket <= MidBucketsEnd)
+                return 100.0f + (bucket - FineBucketsEnd);
+            return 500.0f + (bucket - MidBucketsEnd) * 10.0f;
+        }
+
         private void RecordFrameTimeLocked(float ms)
         {
-            if (float.IsNaN(ms) || float.IsInfinity(ms) || ms < 0.1f || ms > 500f) return;
-            int bucket = (int)Math.Round(ms * 10.0);
-            if (bucket < 1) bucket = 1;
-            if (bucket >= HistBuckets) bucket = HistBuckets - 1;
+            if (float.IsNaN(ms) || float.IsInfinity(ms) || ms < MinFrameTimeMs || ms > MaxFrameTimeMs) return;
+            int bucket = MsToBucket(ms);
             _ftHist[bucket]++;
             _ftTotalSamples++;
             _ftSumMs += ms;
@@ -309,9 +348,9 @@ namespace TempPulse
             {
                 seen += _ftHist[b];
                 if (seen >= targetRank)
-                    return b / 10.0f;
+                    return BucketToMs(b);
             }
-            return (HistBuckets - 1) / 10.0f;
+            return BucketToMs(HistBuckets - 1);
         }
 
         private void FinalizeActiveLocked()

@@ -8,6 +8,14 @@ using Microsoft.Win32;
 
 namespace TempPulse
 {
+    public enum HotkeyChangeResult
+    {
+        Success,
+        Conflict,
+        SaveFailedReverted,
+        SaveFailedRevertFailed
+    }
+
     internal static class Program
     {
         private const string MutexName = @"Local\Vitals_SingleInstance_Mutex_v1";
@@ -827,26 +835,46 @@ namespace TempPulse
             if (previous != null) previous.Dispose();
         }
 
-        private bool TryChangeHudHotkey(uint modifiers, uint vk)
+        internal static HotkeyChangeResult ApplyHudHotkeyChange(
+            AppSettings settings,
+            uint modifiers,
+            uint vk,
+            Func<uint, uint, bool> registerHotkey,
+            Func<bool> saveSettings)
         {
-            if (_exiting || _hotkeyWindow == null) return false;
-            uint prevMods = _settings.HudHotkeyModifiers;
-            uint prevVk = _settings.HudHotkeyKey;
-            if (!_hotkeyWindow.TryUpdateHotkey(modifiers, vk))
-                return false;
+            if (settings == null || registerHotkey == null || saveSettings == null)
+                return HotkeyChangeResult.Conflict;
 
-            _settings.HudHotkeyModifiers = modifiers;
-            _settings.HudHotkeyKey = vk;
-            if (!_settings.Save())
+            uint prevMods = settings.HudHotkeyModifiers;
+            uint prevVk = settings.HudHotkeyKey;
+            if (!registerHotkey(modifiers, vk))
+                return HotkeyChangeResult.Conflict;
+
+            settings.HudHotkeyModifiers = modifiers;
+            settings.HudHotkeyKey = vk;
+            if (!saveSettings())
             {
-                // Roll back hotkey if settings.ini could not be persisted
-                _settings.HudHotkeyModifiers = prevMods;
-                _settings.HudHotkeyKey = prevVk;
-                _hotkeyWindow.TryUpdateHotkey(prevMods, prevVk);
-                return false;
+                if (registerHotkey(prevMods, prevVk))
+                {
+                    settings.HudHotkeyModifiers = prevMods;
+                    settings.HudHotkeyKey = prevVk;
+                    return HotkeyChangeResult.SaveFailedReverted;
+                }
+                // Rollback failed (another app grabbed the old hotkey); keep settings synced with the live active hotkey
+                settings.HudHotkeyModifiers = modifiers;
+                settings.HudHotkeyKey = vk;
+                return HotkeyChangeResult.SaveFailedRevertFailed;
             }
-            RebuildContextMenu();
-            return true;
+            return HotkeyChangeResult.Success;
+        }
+
+        private HotkeyChangeResult TryChangeHudHotkey(uint modifiers, uint vk)
+        {
+            if (_exiting || _hotkeyWindow == null) return HotkeyChangeResult.Conflict;
+            HotkeyChangeResult res = ApplyHudHotkeyChange(_settings, modifiers, vk, _hotkeyWindow.TryUpdateHotkey, _settings.Save);
+            if (res == HotkeyChangeResult.Success || res == HotkeyChangeResult.SaveFailedRevertFailed)
+                RebuildContextMenu();
+            return res;
         }
 
         private void ToggleOverlay()

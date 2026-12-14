@@ -28,7 +28,7 @@ namespace TempPulse
         private readonly Action _onExitRequested;
         private readonly Func<bool> _getHudMoveMode;
         private readonly Action _toggleHudMoveMode;
-        private readonly Func<uint, uint, bool> _tryChangeHudHotkey;
+        private readonly Func<uint, uint, HotkeyChangeResult> _tryChangeHudHotkey;
         private readonly GameSessionTracker _sessionTracker;
         private bool _capturingHotkey;
         private string _hotkeyError = "";
@@ -183,7 +183,7 @@ namespace TempPulse
             Action onExitRequested,
             Func<bool> getHudMoveMode = null,
             Action toggleHudMoveMode = null,
-            Func<uint, uint, bool> tryChangeHudHotkey = null,
+            Func<uint, uint, HotkeyChangeResult> tryChangeHudHotkey = null,
             GameSessionTracker sessionTracker = null)
         {
             _engine = engine;
@@ -416,19 +416,29 @@ namespace TempPulse
                 }
 
                 _capturingHotkey = false;
-                bool applied = _tryChangeHudHotkey == null || _tryChangeHudHotkey(mods, vk);
-                if (!applied)
-                {
-                    _hotkeyError = UiText.Get("Kısayol çakışıyor — önceki korundu");
-                }
-                else
-                {
-                    _hotkeyError = "";
-                }
+                HotkeyChangeResult res = _tryChangeHudHotkey == null
+                    ? HotkeyChangeResult.Success
+                    : _tryChangeHudHotkey(mods, vk);
+                _hotkeyError = FormatHotkeyChangeError(res);
                 Invalidate();
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private static string FormatHotkeyChangeError(HotkeyChangeResult res)
+        {
+            switch (res)
+            {
+                case HotkeyChangeResult.Success:
+                    return "";
+                case HotkeyChangeResult.SaveFailedReverted:
+                    return UiText.Get("Ayar kaydedilemedi — önceki korundu");
+                case HotkeyChangeResult.SaveFailedRevertFailed:
+                    return UiText.Get("Ayar kaydedilemedi — yeni kısayol geçici etkin");
+                default:
+                    return UiText.Get("Kısayol çakışıyor — önceki korundu");
+            }
         }
 
         protected override CreateParams CreateParams
@@ -2848,8 +2858,10 @@ namespace TempPulse
                     OnClick = () =>
                     {
                         _capturingHotkey = false;
-                        bool ok = _tryChangeHudHotkey == null || _tryChangeHudHotkey(AppSettings.DefaultHudHotkeyModifiers, AppSettings.DefaultHudHotkeyKey);
-                        _hotkeyError = ok ? "" : UiText.Get("Kısayol çakışıyor — önceki korundu");
+                        HotkeyChangeResult res = _tryChangeHudHotkey == null
+                            ? HotkeyChangeResult.Success
+                            : _tryChangeHudHotkey(AppSettings.DefaultHudHotkeyModifiers, AppSettings.DefaultHudHotkeyKey);
+                        _hotkeyError = FormatHotkeyChangeError(res);
                     }
                 });
                 rx -= resetW + 6;

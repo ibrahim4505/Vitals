@@ -1447,6 +1447,57 @@ class Checks
 
                 // Settings.SaveTo reports false on unwritable path (directory path instead of file)
                 Check(!new AppSettings().SaveTo(System.IO.Path.GetTempPath()), "Settings.SaveTo returns false on write failure");
+
+                // Long hitch boundary tests (100ms, 250ms, 500ms, 2000ms recorded accurately; >2000ms e.g. 2200ms excluded as pause)
+                Check(Math.Abs(GameSessionTracker.BucketToMs(GameSessionTracker.MsToBucket(100.0f)) - 100.0f) < 0.05f, "histogram preserves 100ms bucket");
+                Check(Math.Abs(GameSessionTracker.BucketToMs(GameSessionTracker.MsToBucket(250.0f)) - 250.0f) < 0.5f, "histogram preserves 250ms bucket without 100ms clamp");
+                Check(Math.Abs(GameSessionTracker.BucketToMs(GameSessionTracker.MsToBucket(500.0f)) - 500.0f) < 0.5f, "histogram preserves 500ms bucket");
+                Check(Math.Abs(GameSessionTracker.BucketToMs(GameSessionTracker.MsToBucket(2000.0f)) - 2000.0f) < 5.0f, "histogram preserves 2000ms upper boundary");
+
+                Func<float, GameSessionSummary> runHitchTest = hitchMs =>
+                {
+                    var tr = new GameSessionTracker();
+                    var sn = new SystemSnapshot { Fps = 100, FrameTimeMs = 10.0f };
+                    for (int s = 0; s <= 35; s++) tr.ObserveSample(s, 8888, "eldenring", sn);
+                    for (int i = 0; i < 998; i++) tr.RecordRawFrame(8888, 10.0f);
+                    tr.RecordRawFrame(8888, hitchMs);
+                    tr.RecordRawFrame(8888, hitchMs); // top 0.2% worst frames -> P99.9 (rank 999/1000) hits hitchMs
+                    sn.Fps = -1;
+                    tr.ObserveSample(70.0, 0, null, sn);
+                    return tr.LastCompleted;
+                };
+                var sum100 = runHitchTest(100.0f);
+                var sum500 = runHitchTest(500.0f);
+                var sum2000 = runHitchTest(2000.0f);
+                var sum2200 = runHitchTest(2200.0f);
+                Check(sum100 != null && sum100.PointOnePercentLowFps == 10, "100ms hitch yields 10 FPS 0.1% Low");
+                Check(sum500 != null && sum500.PointOnePercentLowFps == 2 && sum500.AvgFps < sum100.AvgFps, "500ms hitch yields 2 FPS 0.1% Low and lowers Avg FPS");
+                Check(sum2000 != null && sum2000.PointOnePercentLowFps == 1 && sum2000.AvgFps < sum500.AvgFps, "2000ms hitch recorded at 1 FPS floor and lowers Avg FPS");
+                Check(sum2200 != null && sum2200.PointOnePercentLowFps == 100 && sum2200.AvgFps == 100, "2200ms pause gap excluded from session frametime stats");
+
+                // Hotkey change rollback & conflict race tests
+                var hkSet = new AppSettings();
+                uint origMods = hkSet.HudHotkeyModifiers;
+                uint origKey = hkSet.HudHotkeyKey;
+                uint newMods = AppSettings.HotkeyModControl | AppSettings.HotkeyModShift;
+                uint newKey = (uint)System.Windows.Forms.Keys.F9;
+
+                // 1) Initial conflict keeps previous settings
+                var rConflict = TempPulseAppContext.ApplyHudHotkeyChange(hkSet, newMods, newKey, (m, k) => false, () => true);
+                Check(rConflict == HotkeyChangeResult.Conflict && hkSet.HudHotkeyModifiers == origMods && hkSet.HudHotkeyKey == origKey, "hotkey conflict preserves previous hotkey");
+
+                // 2) Save fails, rollback succeeds -> restores previous hotkey
+                var rRevertOk = TempPulseAppContext.ApplyHudHotkeyChange(hkSet, newMods, newKey, (m, k) => true, () => false);
+                Check(rRevertOk == HotkeyChangeResult.SaveFailedReverted && hkSet.HudHotkeyModifiers == origMods && hkSet.HudHotkeyKey == origKey, "hotkey save failure rolls back when previous hotkey re-registers");
+
+                // 3) Save fails AND rollback fails (race: another app grabbed old hotkey) -> settings stay synced with live active new hotkey
+                int regCalls = 0;
+                var rRevertFail = TempPulseAppContext.ApplyHudHotkeyChange(hkSet, newMods, newKey, (m, k) => { regCalls++; return regCalls == 1; }, () => false);
+                Check(rRevertFail == HotkeyChangeResult.SaveFailedRevertFailed && hkSet.HudHotkeyModifiers == newMods && hkSet.HudHotkeyKey == newKey, "hotkey rollback failure keeps settings synced with live active hotkey");
+
+                // 4) Normal success updates settings
+                var rOk = TempPulseAppContext.ApplyHudHotkeyChange(hkSet, origMods, origKey, (m, k) => true, () => true);
+                Check(rOk == HotkeyChangeResult.Success && hkSet.HudHotkeyModifiers == origMods && hkSet.HudHotkeyKey == origKey, "hotkey change succeeds when register and save succeed");
             }
             finally
             {

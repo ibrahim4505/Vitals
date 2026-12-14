@@ -83,6 +83,8 @@ namespace TempPulse
             { "TUŞA BASIN (ESC)", "PRESS KEYS (ESC)" },
             { "SIFIRLA", "RESET" },
             { "Kısayol çakışıyor — önceki korundu", "Hotkey in use — previous kept" },
+            { "Ayar kaydedilemedi — önceki korundu", "Could not save settings — previous kept" },
+            { "Ayar kaydedilemedi — yeni kısayol geçici etkin", "Could not save settings — new hotkey active" },
             { "Geçersiz tuş (Alt/Ctrl + tuş veya F1–F12)", "Invalid key (use Alt/Ctrl + key or F1–F12)" },
             { "Oyun içi HUD aktif", "In-game HUD active" },
             { "OYUN İÇİ HUD", "IN-GAME HUD" },
