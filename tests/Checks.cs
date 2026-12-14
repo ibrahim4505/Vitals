@@ -1071,6 +1071,8 @@ class Checks
             Check(PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NC") &&
                 PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSTeK COMPUTER INC.", "FA506NC") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSOther", "ASUS TUF Gaming A15 FA506NC") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSTeKOther", "ASUS TUF Gaming A15 FA506NC") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("Other ASUSTeK Demo", "ASUS TUF Gaming A15 FA506NC") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCR") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCG") &&
                 !PawnIoRamTemp.IsVerifiedMr11ResetHardware("Other", "Other FA506NCXYZ") &&

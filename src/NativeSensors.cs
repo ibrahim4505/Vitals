@@ -1162,9 +1162,11 @@ namespace TempPulse
         private void DetectDeviceName()
         {
             string csVendor = "";
+            string rawCsVendor = "";
             string csModel = "";
             int pcType = 0;
             string bbVendor = "";
+            string rawBbVendor = "";
             string bbProduct = "";
 
             try
@@ -1176,7 +1178,8 @@ namespace TempPulse
                     {
                         using (obj)
                         {
-                            csVendor = CleanVendorName((obj["Manufacturer"] ?? "").ToString());
+                            rawCsVendor = (obj["Manufacturer"] ?? "").ToString().Trim();
+                            csVendor = CleanVendorName(rawCsVendor);
                             csModel = (obj["Model"] ?? "").ToString().Trim();
                             try { pcType = Convert.ToInt32(obj["PCSystemType"]); } catch { }
                             break;
@@ -1195,7 +1198,8 @@ namespace TempPulse
                     {
                         using (obj)
                         {
-                            bbVendor = CleanVendorName((obj["Manufacturer"] ?? "").ToString());
+                            rawBbVendor = (obj["Manufacturer"] ?? "").ToString().Trim();
+                            bbVendor = CleanVendorName(rawBbVendor);
                             bbProduct = (obj["Product"] ?? "").ToString().Trim();
                             break;
                         }
@@ -1206,7 +1210,7 @@ namespace TempPulse
 
             _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
             _boardVendor = bbVendor ?? "";
-            _wmiVendor = !string.IsNullOrEmpty(csVendor) ? csVendor : (bbVendor ?? "");
+            _wmiVendor = !string.IsNullOrEmpty(rawCsVendor) ? rawCsVendor : rawBbVendor;
             _wmiModel = !IsPlaceholderHardwareString(csModel) ? CleanDuplicatedModelSuffix(csModel) : "";
 
             string chosen = "";
