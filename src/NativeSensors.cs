@@ -128,7 +128,19 @@ namespace TempPulse
         None = 0,
         NvmeSmart = 1,
         SataSmart202 = 2,
-        WindowsWmi = 3
+        WindowsWmi = 3,
+        SataSmart177 = 4,
+        SataSmart231 = 5,
+        SataSmart233 = 6
+    }
+
+    internal enum SataWearProfile
+    {
+        None = 0,
+        CrucialMx500_202 = 1,
+        Samsung_177 = 2,
+        Kingston_231 = 3,
+        IntelSata_233 = 4
     }
 
     // Remaining rated endurance and controller warnings are independent of capacity and temperature.
@@ -169,8 +181,7 @@ namespace TempPulse
         // Direct NVMe/ATA SMART (including critical warnings) always takes precedence over WMI fallback.
         internal static DiskHealth Merge(DiskHealth primary, DiskHealth fallback)
         {
-            if (primary.Available &&
-                (primary.Source == DiskHealthSource.NvmeSmart || primary.Source == DiskHealthSource.SataSmart202))
+            if (primary.Available && primary.Source != DiskHealthSource.WindowsWmi && primary.Source != DiskHealthSource.None)
                 return primary;
             if (fallback.Available)
                 return fallback;
@@ -192,30 +203,76 @@ namespace TempPulse
 
         internal static bool IsMx500(string model)
         {
-            // smartmontools drivedb.h, Crucial/Micron Client SSDs. Never apply 202 generically.
-            if (string.IsNullOrEmpty(model)) return false;
-            if (model.EndsWith(" ATA Device", StringComparison.OrdinalIgnoreCase))
-                model = model.Substring(0, model.Length - 11);
-            if (!model.StartsWith("CT", StringComparison.OrdinalIgnoreCase) ||
-                !(model.EndsWith("MX500SSD1", StringComparison.OrdinalIgnoreCase) ||
-                  model.EndsWith("MX500SSD4", StringComparison.OrdinalIgnoreCase))) return false;
-            string size = model.Substring(2, model.Length - 11);
-            return size == "250" || size == "500" || size == "1000" || size == "2000" || size == "4000";
+            return DetectSataProfile(model) == SataWearProfile.CrucialMx500_202;
+        }
+
+        // Strict smartmontools drivedb.h model matching. Never apply ATA wear attributes generically.
+        internal static SataWearProfile DetectSataProfile(string model)
+        {
+            if (string.IsNullOrWhiteSpace(model)) return SataWearProfile.None;
+            string m = model.Trim();
+            if (m.EndsWith(" ATA Device", StringComparison.OrdinalIgnoreCase))
+                m = m.Substring(0, m.Length - 11).Trim();
+            if (m.StartsWith("CT", StringComparison.OrdinalIgnoreCase) &&
+                (m.EndsWith("MX500SSD1", StringComparison.OrdinalIgnoreCase) ||
+                 m.EndsWith("MX500SSD4", StringComparison.OrdinalIgnoreCase)))
+            {
+                string size = m.Substring(2, m.Length - 11);
+                if (size == "250" || size == "500" || size == "1000" || size == "2000" || size == "4000")
+                    return SataWearProfile.CrucialMx500_202;
+            }
+            if (m.StartsWith("Samsung SSD 850 ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 860 ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 870 ", StringComparison.OrdinalIgnoreCase))
+                return SataWearProfile.Samsung_177;
+            if (m.StartsWith("KINGSTON SA400S37/", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("KINGSTON SKC600/", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("KINGSTON SUV500/", StringComparison.OrdinalIgnoreCase))
+                return SataWearProfile.Kingston_231;
+            if (m.StartsWith("INTEL SSDSC2", StringComparison.OrdinalIgnoreCase))
+                return SataWearProfile.IntelSata_233;
+            return SataWearProfile.None;
         }
 
         internal static DiskHealth Ata(byte[] data, int start, uint returned)
         {
-            if (data == null || start < 0 || returned > data.Length || (long)start + 512 > returned)
+            return Ata(data, start, returned, SataWearProfile.CrucialMx500_202);
+        }
+
+        internal static DiskHealth Ata(byte[] data, int start, uint returned, SataWearProfile profile)
+        {
+            if (profile == SataWearProfile.None || data == null || start < 0 || returned > data.Length || (long)start + 512 > returned)
                 return new DiskHealth();
             int sum = 0;
             for (int i = 0; i < 512; i++) sum += data[start + i];
             if ((sum & 255) != 0) return new DiskHealth();
+
+            byte targetId = profile == SataWearProfile.CrucialMx500_202 ? (byte)202
+                : profile == SataWearProfile.Samsung_177 ? (byte)177
+                : profile == SataWearProfile.Kingston_231 ? (byte)231
+                : (byte)233;
+            DiskHealthSource source = profile == SataWearProfile.CrucialMx500_202 ? DiskHealthSource.SataSmart202
+                : profile == SataWearProfile.Samsung_177 ? DiskHealthSource.SataSmart177
+                : profile == SataWearProfile.Kingston_231 ? DiskHealthSource.SataSmart231
+                : DiskHealthSource.SataSmart233;
+
             for (int i = start + 2; i < start + 362; i += 12)
             {
-                if (data[i] != 202) continue;
-                int used = data[i + 5];
-                for (int j = 6; j <= 10; j++) if (data[i + j] != 0) return new DiskHealth();
-                if (data[i + 3] == Math.Max(0, 100 - used)) return new DiskHealth(used, 0, false);
+                if (data[i] != targetId) continue;
+                int current = data[i + 3];
+                int worst = data[i + 4];
+                if (profile == SataWearProfile.CrucialMx500_202)
+                {
+                    int used = data[i + 5];
+                    for (int j = 6; j <= 10; j++) if (data[i + j] != 0) return new DiskHealth();
+                    if (current == Math.Max(0, 100 - used)) return new DiskHealth(used, 0, source);
+                }
+                else
+                {
+                    // Normalized remaining life (1..100, worst <= current) per smartmontools drivedb.h
+                    if (current >= 1 && current <= 100 && worst >= 1 && worst <= current)
+                        return new DiskHealth(100 - current, 0, source);
+                }
             }
             return new DiskHealth();
         }
@@ -651,7 +708,7 @@ namespace TempPulse
             public int Index;
             public string Name;
             public SensorMetric Metric;
-            public bool Mx500;
+            public SataWearProfile SataProfile;
             public long NextHealth;
             public List<string> LogicalRoots = new List<string>();
         }
@@ -3772,7 +3829,7 @@ namespace TempPulse
                             int idx = Convert.ToInt32(obj["Index"]);
                             string model = (obj["Model"] ?? ("Disk " + idx)).ToString().Trim();
                             var metric = new SensorMetric("ssd_" + idx, "SSD", model);
-                            var entry = new DriveInfoInternal { Index = idx, Name = model, Metric = metric, Mx500 = DiskHealth.IsMx500(model) };
+                            var entry = new DriveInfoInternal { Index = idx, Name = model, Metric = metric, SataProfile = DiskHealth.DetectSataProfile(model) };
 
                             List<string> roots;
                             if (diskToRoots.TryGetValue(idx, out roots) && roots.Count > 0)
@@ -3940,8 +3997,8 @@ namespace TempPulse
                                             float ignored;
                                             try
                                             {
-                                                if (drive.Mx500)
-                                                    TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out ignored, true, ref health);
+                                                if (drive.SataProfile != SataWearProfile.None)
+                                                    TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out ignored, drive.SataProfile, ref health);
                                                 else
                                                     TryReadNvmeHealthLogTemp(hDevice, out ignored, ref health, true);
                                             }
@@ -3970,7 +4027,7 @@ namespace TempPulse
                     // Tier 3a: Native ATA SMART (SMART_RCV_DRIVE_DATA) for SATA SSDs / HDDs
                     try
                     {
-                        if (TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out tempC, drive.Mx500, ref health))
+                        if (TryReadAtaSmartTemp(hDevice, physicalDriveIndex, out tempC, drive.SataProfile, ref health))
                             return true;
                     }
                     catch { }
@@ -3978,7 +4035,7 @@ namespace TempPulse
                     // Tier 3b: Modern Windows 10/11 AHCI IOCTL_ATA_PASS_THROUGH (0x0004D02C) for SATA SSDs
                     try
                     {
-                        if (TryReadAtaPassThroughTemp(hDevice, out tempC, drive.Mx500, ref health))
+                        if (TryReadAtaPassThroughTemp(hDevice, out tempC, drive.SataProfile, ref health))
                             return true;
                     }
                     catch { }
@@ -4080,7 +4137,7 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadAtaSmartTemp(IntPtr hDevice, int driveIndex, out float tempC, bool mx500, ref DiskHealth health)
+        private static bool TryReadAtaSmartTemp(IntPtr hDevice, int driveIndex, out float tempC, SataWearProfile sataProfile, ref DiskHealth health)
         {
             tempC = 0f;
             const uint SMART_RCV_DRIVE_DATA = 0x0007C088u;
@@ -4103,7 +4160,7 @@ namespace TempPulse
             if (returned < 380)
                 return false;
 
-            if (mx500 && !health.Available) health = DiskHealth.Ata(outBuf, 16, returned);
+            if (sataProfile != SataWearProfile.None && !health.Available) health = DiskHealth.Ata(outBuf, 16, returned, sataProfile);
             int fallbackTemp = -1;
             // 30 SMART attributes starting at offset 18 (16B header + 2B version), 12 bytes per attribute
             for (int i = 0; i < 30; i++)
@@ -4130,7 +4187,7 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC, bool mx500, ref DiskHealth health)
+        private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC, SataWearProfile sataProfile, ref DiskHealth health)
         {
             tempC = 0f;
             const uint IOCTL_ATA_PASS_THROUGH = 0x0004D02Cu;
@@ -4161,7 +4218,7 @@ namespace TempPulse
             if (returned < (uint)(headerLen + 362))
                 return false;
 
-            if (mx500 && !health.Available) health = DiskHealth.Ata(buf, headerLen, returned);
+            if (sataProfile != SataWearProfile.None && !health.Available) health = DiskHealth.Ata(buf, headerLen, returned, sataProfile);
             int fallbackTemp = -1;
             // 30 SMART attributes start at offset headerLen + 2, 12 bytes per attribute
             for (int i = 0; i < 30; i++)

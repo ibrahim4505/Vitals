@@ -1030,6 +1030,30 @@ class Checks
             Check(!okRep.Contains("module-error-433") && !okRep.Contains("ADL2=init-error--1"),
                 "diagnostic init codes suppressed when sensors are healthy");
         }
+        // Verified SATA SSD profiles (smartmontools drivedb.h): Samsung 177, Kingston 231, Intel 233, reject unknown
+        {
+            Check(DiskHealth.DetectSataProfile("Samsung SSD 870 EVO 1TB") == SataWearProfile.Samsung_177, "detect Samsung 870 EVO");
+            Check(DiskHealth.DetectSataProfile("KINGSTON SA400S37/480G") == SataWearProfile.Kingston_231, "detect Kingston A400");
+            Check(DiskHealth.DetectSataProfile("INTEL SSDSC2KB480G8") == SataWearProfile.IntelSata_233, "detect Intel SATA");
+            Check(DiskHealth.DetectSataProfile("Generic Unknown SATA SSD") == SataWearProfile.None, "reject unknown SATA model");
+
+            Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
+            {
+                var buf = new byte[512];
+                buf[2] = id; buf[5] = cur; buf[6] = worst;
+                int sum = 0; for (int i = 0; i < 511; i++) sum += buf[i];
+                buf[511] = (byte)((256 - (sum & 255)) & 255);
+                return buf;
+            };
+            var sam = DiskHealth.Ata(makeAta(177, 94, 94), 0, 512, SataWearProfile.Samsung_177);
+            Check(sam.Available && sam.Source == DiskHealthSource.SataSmart177 && sam.Remaining == 94, "Samsung 177 remaining 94%");
+            var king = DiskHealth.Ata(makeAta(231, 88, 88), 0, 512, SataWearProfile.Kingston_231);
+            Check(king.Available && king.Source == DiskHealthSource.SataSmart231 && king.Remaining == 88, "Kingston 231 remaining 88%");
+            var intelS = DiskHealth.Ata(makeAta(233, 99, 99), 0, 512, SataWearProfile.IntelSata_233);
+            Check(intelS.Available && intelS.Source == DiskHealthSource.SataSmart233 && intelS.Remaining == 99, "Intel 233 remaining 99%");
+            Check(!DiskHealth.Ata(makeAta(177, 90, 95), 0, 512, SataWearProfile.Samsung_177).Available, "reject invalid worst > current");
+            Check(!DiskHealth.Ata(makeAta(177, 94, 94), 0, 512, SataWearProfile.None).Available, "reject profile None");
+        }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }
