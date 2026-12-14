@@ -805,7 +805,8 @@ namespace TempPulse
             DetectCpuTdpProfile();
             DetectRamSpec();
             bool isDdr5 = string.Equals(Snapshot.RamType, "DDR5", StringComparison.OrdinalIgnoreCase);
-            _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms));
+            bool allowMr11 = PawnIoRamTemp.IsVerifiedMr11ResetModel(_deviceName);
+            _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms), allowMr11);
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
             InitThermalCounter();

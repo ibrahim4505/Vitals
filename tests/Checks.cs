@@ -1067,21 +1067,50 @@ class Checks
                 !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x08), "reject non-legacy/reserved MR11 bits");
             Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x51, 0x00, 0x07) &&
                 !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x18, 0x07), "require both MR0=0 and MR1=0");
-            // Recovery success path: writes 0x00 to 0x0B, re-reads 0x51/0x18 -> returns true without rollback
+            // Verified-model allowlist: automatic MR11 write disabled on unverified devices
+            Check(PawnIoRamTemp.IsVerifiedMr11ResetModel("ASUS TUF Gaming A15 FA506NC") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetModel("Generic Unknown DDR5 Laptop"), "MR11 write restricted to verified models");
+            // Recovery success path: writes 0x00 to 0x0B once, re-reads 0x51/0x18 -> returns true without rollback
             byte mockMr11 = 0x07;
+            byte triedMask = 0;
             int writeCount = 0;
             string rNote;
-            bool okRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, 0x00, 0x00, mockMr11,
+            bool okRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, 0x00, 0x00, mockMr11,
                 reg => reg == 0x00 ? (byte?)(mockMr11 == 0 ? 0x51 : 0x00) : reg == 0x01 ? (byte?)(mockMr11 == 0 ? 0x18 : 0x00) : null,
                 (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
             Check(okRec && mockMr11 == 0x00 && writeCount == 1 && rNote == "mr11-reset-ok", "SPD5118 MR11 page-0 recovery succeeds once");
+            // Repeat attempt on same address blocked by triedMask (0 extra writes)
+            bool repeatRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, 0x00, 0x00, 0x07,
+                reg => (byte?)0x00, (reg, val) => { writeCount++; return true; }, out rNote);
+            Check(!repeatRec && writeCount == 1 && rNote == "mr11-already-tried", "per-address mask prevents repeat MR11 writes");
+            // Disabled on unverified device (allowWrite=false -> 0 writes)
+            byte maskUnv = 0;
+            int unvWrites = 0;
+            Check(!PawnIoRamTemp.TryRecoverSpd5118Page0(false, true, 0x50, ref maskUnv, 0x00, 0x00, 0x07,
+                reg => (byte?)0x00, (reg, val) => { unvWrites++; return true; }, out rNote) && unvWrites == 0, "unverified device never writes MR11");
             // Rollback path: if device does NOT become 0x5118, restore original MR11=0x07 immediately
             mockMr11 = 0x07;
+            byte maskRb = 0;
             writeCount = 0;
-            bool badRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, 0x00, 0x00, mockMr11,
+            bool badRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRb, 0x00, 0x00, mockMr11,
                 reg => (byte?)0xFF,
                 (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
             Check(!badRec && mockMr11 == 0x07 && writeCount == 2 && rNote == "mr11-rollback", "non-SPD5118 rolls back original MR11");
+            // Rollback failure explicitly reported as mr11-rollback-failed
+            byte maskRbFail = 0;
+            int rbCalls = 0;
+            bool failRb = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRbFail, 0x00, 0x00, 0x07,
+                reg => (byte?)0xFF,
+                (reg, val) => { rbCalls++; return rbCalls == 1; }, out rNote);
+            Check(!failRb && rbCalls == 2 && rNote == "mr11-rollback-failed", "failed MR11 rollback reports distinct code");
+            // Exception during post-write read STILL executes rollback safely
+            mockMr11 = 0x07;
+            byte maskEx = 0;
+            int exWrites = 0;
+            bool exRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskEx, 0x00, 0x00, mockMr11,
+                reg => { throw new InvalidOperationException("sim-io-fault"); },
+                (reg, val) => { exWrites++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
+            Check(!exRec && mockMr11 == 0x07 && exWrites == 2 && rNote == "mr11-read-err-rollback", "exception during MR11 verify still rolls back");
 
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {

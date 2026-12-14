@@ -41,6 +41,7 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
 | **ASUS TUF Gaming F15 (FX506HM)** | Intel i5-11400H | RTX 3060 Laptop (Optimus D3) | N/A (DDR4 no TSOD) | ✅ PawnIO | ✅ ASUS ACPI | ✅ 2× NVMe + Health |
 | **ASUS TUF Gaming A15 (FA507NU)** | AMD Ryzen 7 7735HS | RTX 4050 Laptop | ✅ DDR5 (1/1) | N/A (AMD SoC) | ✅ ASUS ACPI | ✅ NVMe |
+| **ASUS TUF Gaming A15 (FA506NC)** | AMD Ryzen 5 7535HS | RTX 3050 Laptop (Optimus D3) | ✅ DDR5 (2/2, MR11) | N/A (AMD SoC) | ✅ ASUS ACPI | ✅ 2× NVMe + Health |
 | **ASUS TUF Gaming A16 (FA617NSR)** | AMD Ryzen 7 7435HS | AMD Radeon RX 7600S (ADL2) | ✅ DDR5 (1/1) | N/A (AMD SoC) | ✅ ASUS ACPI | ✅ NVMe |
 | **Game Garaj Slayer X5T-5050** | Intel i5-13500HX | RTX 5050 Laptop | ✅ DDR5 (2/2) | ✅ PawnIO | ✅ EC | ✅ 2× NVMe |
 | **Lenovo LOQ 15IAX9 (83GS)** | Intel i5-12600HX | RTX 4050 Laptop | ✅ DDR5 (2/2) | ➖ BIOS/433 | ✅ Lenovo WMI V3 | ✅ 2× NVMe |
@@ -48,7 +49,7 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 | **MSI Cyborg 15 A13VE** | Intel i5-13420H | RTX 4050 Laptop | ✅ DDR5 (2/2) | ✅ PawnIO | ⏳ Testing | ✅ NVMe |
 
 ### Hardware Support Status (Transparency)
-- **Physically Verified:** The 7 laptops listed above (Intel 11–13th Gen, AMD Ryzen 7000, NVIDIA RTX 30/40/50, AMD Radeon RX 7600S, DDR5 SMBus, ASUS/Lenovo/MSI fans, Intel/Lexar NVMe).
+- **Physically Verified:** The 8 laptops listed above (Intel 11–13th Gen, AMD Ryzen 7000, NVIDIA RTX 30/40/50, AMD Radeon RX 7600S, DDR5 SMBus, ASUS/Lenovo/MSI fans, Intel/Lexar/WD NVMe).
 - **Implemented & Regression-Tested — Awaiting Real-World Reports:** Desktop motherboards (Nuvoton/ITE/Fintek Super I/O), Intel Arc GPUs (IGCL), AMD Ryzen 9000 / Intel Core Ultra, HP/Acer/Dell/Clevo laptops, and SATA SSD endurance (Samsung 850/860/870, Kingston A400/KC600/UV500, Crucial MX500, Intel SATA). Have one of these? Share a [Hardware Report](https://github.com/ibrahim4505/Vitals/issues/new/choose)!
 
 ---
