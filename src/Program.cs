@@ -301,6 +301,7 @@ namespace TempPulse
             _engine = new NativeSensorEngine();
             _fpsTracker = new FpsTracker();
             _sessionTracker = new GameSessionTracker();
+            _fpsTracker.RawFrameRecorded = _sessionTracker.RecordRawFrame;
 
             _overlay = new OverlayForm(_engine, _settings, () => { if (!_exiting) _panel.RefreshData(); });
             _panel = new MiniPanelForm(
@@ -829,12 +830,21 @@ namespace TempPulse
         private bool TryChangeHudHotkey(uint modifiers, uint vk)
         {
             if (_exiting || _hotkeyWindow == null) return false;
+            uint prevMods = _settings.HudHotkeyModifiers;
+            uint prevVk = _settings.HudHotkeyKey;
             if (!_hotkeyWindow.TryUpdateHotkey(modifiers, vk))
                 return false;
 
             _settings.HudHotkeyModifiers = modifiers;
             _settings.HudHotkeyKey = vk;
-            _settings.Save();
+            if (!_settings.Save())
+            {
+                // Roll back hotkey if settings.ini could not be persisted
+                _settings.HudHotkeyModifiers = prevMods;
+                _settings.HudHotkeyKey = prevVk;
+                _hotkeyWindow.TryUpdateHotkey(prevMods, prevVk);
+                return false;
+            }
             RebuildContextMenu();
             return true;
         }

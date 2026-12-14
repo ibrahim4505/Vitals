@@ -665,14 +665,20 @@ namespace TempPulse
             return s;
         }
 
-        public void Save()
+        public bool Save()
+        {
+            return SaveTo(SettingsPath);
+        }
+
+        internal bool SaveTo(string settingsPath)
         {
             try
             {
                 EnsureAtLeastOneHudMetric();
                 EnsureAtLeastOneTrayIcon();
-                if (!Directory.Exists(SettingsDir))
-                    Directory.CreateDirectory(SettingsDir);
+                string dir = Path.GetDirectoryName(settingsPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
 
                 string content =
                     "Version=5" + Environment.NewLine +
@@ -733,21 +739,23 @@ namespace TempPulse
                     "ShowDeviceName=" + ShowDeviceName + Environment.NewLine +
                     "HudOrder=" + FormatHudOrder() + Environment.NewLine;
 
-                string tmpPath = SettingsPath + ".tmp";
+                string tmpPath = settingsPath + ".tmp";
                 File.WriteAllText(tmpPath, content);
-                if (File.Exists(SettingsPath))
+                if (File.Exists(settingsPath))
                 {
-                    try { File.Replace(tmpPath, SettingsPath, null); }
-                    catch { File.Copy(tmpPath, SettingsPath, true); try { File.Delete(tmpPath); } catch { } }
+                    try { File.Replace(tmpPath, settingsPath, null); }
+                    catch { File.Copy(tmpPath, settingsPath, true); try { File.Delete(tmpPath); } catch { } }
                 }
                 else
                 {
-                    File.Move(tmpPath, SettingsPath);
+                    File.Move(tmpPath, settingsPath);
                 }
+                return true;
             }
             catch (Exception ex)
             {
                 LogError("Settings.Save", ex);
+                return false;
             }
         }
 

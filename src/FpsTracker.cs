@@ -74,6 +74,7 @@ namespace TempPulse
         public bool IsRunning { get { return _running; } private set { _running = value; } }
         public bool RequiresAdmin { get; private set; }
         public uint ActiveTargetPid { get { return _foregroundPid; } }
+        internal Action<uint, float> RawFrameRecorded;
 
         private bool _lowDirty;
         private int _cachedLow;
@@ -357,6 +358,7 @@ namespace TempPulse
                 long freq = Stopwatch.Frequency;
                 long tierTimeout = freq * 2; // 2 seconds
 
+                float rawFrameMs = 0f;
                 lock (_lock)
                 {
                     // Re-verify foreground PID inside lock so a concurrent RefreshForegroundPid()
@@ -401,6 +403,7 @@ namespace TempPulse
                         float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
                         if (dtMs >= 0.15f)
                         {
+                            rawFrameMs = dtMs;
                             _frameTimesMs[_ftHead] = dtMs;
                             _ftHead = (_ftHead + 1) % _frameTimesMs.Length;
                             if (_ftCount < _frameTimesMs.Length) _ftCount++;
@@ -421,6 +424,12 @@ namespace TempPulse
                     _frameHead = (_frameHead + 1) % _frameTicks.Length;
                     if (_frameCount < _frameTicks.Length)
                         _frameCount++;
+                }
+
+                if (rawFrameMs >= 0.15f)
+                {
+                    var cb = RawFrameRecorded;
+                    if (cb != null) cb(header.ProcessId, rawFrameMs);
                 }
             }
             catch

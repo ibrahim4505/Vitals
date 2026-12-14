@@ -175,6 +175,21 @@ namespace TempPulse
             return s.Length > 0 ? s.ToUpperInvariant() : "GAME";
         }
 
+        /// <summary>
+        /// Records a single raw per-frame ETW frametime (in ms) for the active game PID.
+        /// O(1), zero-allocation, independent of sensor poll interval and EMA smoothing.
+        /// </summary>
+        public void RecordRawFrame(uint pid, float rawFrameMs)
+        {
+            if (pid == 0 || float.IsNaN(rawFrameMs) || float.IsInfinity(rawFrameMs) || rawFrameMs < 0.15f || rawFrameMs > 500f)
+                return;
+            lock (_sync)
+            {
+                if (_active && _activePid == pid)
+                    RecordFrameTimeLocked(rawFrameMs);
+            }
+        }
+
         public void Observe(uint targetPid, SystemSnapshot snap)
         {
             if (snap == null) return;
@@ -233,9 +248,6 @@ namespace TempPulse
                         _lastSampleTimeSec = nowSec;
                         _lastSeenTimeSec = nowSec;
                     }
-
-                    float ftMs = snap.FrameTimeMs > 0.1f ? snap.FrameTimeMs : (1000f / snap.Fps);
-                    RecordFrameTimeLocked(ftMs);
 
                     if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
                     {

@@ -1369,18 +1369,20 @@ class Checks
                 gst.ObserveSample(45.0, 0, null, gsSnap);
                 Check(gst.LastCompleted == null, "short <30s session ignored");
 
-                // Full 50s session with 10s Alt-Tab pause + thermal/VRAM/RAM peaks
+                // Full 50s session with 10s Alt-Tab pause + raw per-frame ETW stream + thermal/VRAM/RAM peaks
                 double t = 100.0;
                 for (int k = 0; k < 80; k++) // 40 seconds at 0.5s step
                 {
                     gsSnap.Fps = 250;
-                    gsSnap.FrameTimeMs = (k == 40) ? 10.0f : 4.0f;
+                    gsSnap.FrameTimeMs = 4.0f;
                     gsSnap.Cpu.UpdateTemp(k == 50 ? 86f : 72f, "");
                     gsSnap.Gpu.UpdateTemp(k == 60 ? 75f : 64f, "");
                     gsSnap.GpuHotSpotAvailable = true; gsSnap.GpuHotSpotC = 84f;
                     gsSnap.VramAvailable = true; gsSnap.VramUsedGb = 4.2f;
                     gsSnap.RamTotalGb = 32f; gsSnap.RamUsedGb = 13.8f;
                     gst.ObserveSample(t, 9001, "VALORANT-Win64-Shipping", gsSnap);
+                    for (int f = 0; f < 10; f++)
+                        gst.RecordRawFrame(9001, (k == 40 && f < 2) ? 25.0f : 4.0f);
                     t += 0.5;
                 }
                 // 10s Alt-Tab pause (<30s grace): must NOT finalize yet
@@ -1393,6 +1395,7 @@ class Checks
                 {
                     gsSnap.Fps = 250; gsSnap.FrameTimeMs = 4.0f;
                     gst.ObserveSample(t, 9001, "VALORANT-Win64-Shipping", gsSnap);
+                    for (int f = 0; f < 10; f++) gst.RecordRawFrame(9001, 4.0f);
                     t += 0.5;
                 }
                 // Exit game (>30s grace)
@@ -1401,11 +1404,49 @@ class Checks
                 var sum = gst.LastCompleted;
                 Check(sum != null && sum.GameName == "VALORANT", "completed session records cleaned game name");
                 Check(sum != null && sum.AvgFps >= 240 && sum.AvgFps <= 255 && sum.OnePercentLowFps > 0 && sum.PointOnePercentLowFps <= sum.OnePercentLowFps, "session computes Avg, 1% Low and 0.1% Low FPS");
+                Check(sum != null && sum.PointOnePercentLowFps <= 50, "single 25ms hitch frame reflected in 0.1% Low FPS");
                 Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 86f && sum.HasGpuTemp && sum.GpuMaxC == 75f && sum.HasGpuHotSpot && sum.GpuHotSpotMaxC == 84f, "session records CPU/GPU/HotSpot peaks");
                 Check(sum != null && sum.HasVram && Math.Abs(sum.MaxVramGb - 4.2f) < 0.01f && sum.HasRam && Math.Abs(sum.MaxRamGb - 13.8f) < 0.01f, "session records max VRAM and RAM");
                 Check(sum != null && sum.FormatText(false).Contains("VALORANT") && sum.FormatText(true).Contains("Avg FPS"), "session summary formats in TR and EN");
                 gst.DismissLastCompleted();
                 Check(gst.LastCompleted == null, "DismissLastCompleted clears summary");
+
+                // Poll-interval invariance: identical 1000-frame stream with 15ms/25ms hitches yields identical Avg/1%/0.1% at 250ms vs 1000ms poll!
+                Func<double, GameSessionSummary> runPollTest = pollStep =>
+                {
+                    var tr = new GameSessionTracker();
+                    var sn = new SystemSnapshot { Fps = 200, FrameTimeMs = 5.0f };
+                    tr.ObserveSample(0.0, 7777, "cs2", sn);
+                    int totalFrames = 1000;
+                    int polls = (int)(40.0 / pollStep);
+                    int fIdx = 0;
+                    for (int p = 1; p <= polls; p++)
+                    {
+                        double pt = p * pollStep;
+                        tr.ObserveSample(pt, 7777, "cs2", sn);
+                        int targetF = (int)((long)p * totalFrames / polls);
+                        while (fIdx < targetF)
+                        {
+                            float rawMs = (fIdx == 500 || fIdx == 501) ? 25.0f : ((fIdx % 80 == 0) ? 12.5f : 5.0f);
+                            tr.RecordRawFrame(7777, rawMs);
+                            fIdx++;
+                        }
+                    }
+                    sn.Fps = -1;
+                    tr.ObserveSample(80.0, 0, null, sn);
+                    return tr.LastCompleted;
+                };
+                var sumFast = runPollTest(0.25);
+                var sumSlow = runPollTest(1.0);
+                Check(sumFast != null && sumSlow != null &&
+                      sumFast.AvgFps == sumSlow.AvgFps &&
+                      sumFast.OnePercentLowFps == sumSlow.OnePercentLowFps &&
+                      sumFast.PointOnePercentLowFps == sumSlow.PointOnePercentLowFps &&
+                      sumFast.OnePercentLowFps <= 85 && sumFast.PointOnePercentLowFps <= 45,
+                      "raw per-frame session metrics are poll-interval invariant and capture hitches");
+
+                // Settings.SaveTo reports false on unwritable path (directory path instead of file)
+                Check(!new AppSettings().SaveTo(System.IO.Path.GetTempPath()), "Settings.SaveTo returns false on write failure");
             }
             finally
             {
