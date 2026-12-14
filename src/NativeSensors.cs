@@ -781,7 +781,6 @@ namespace TempPulse
         {
             _isAdmin = CheckIsAdmin();
             _pawnIo = new PawnIoRapl();
-            _ramTempReader = new PawnIoRamTemp();
             _pchTempReader = new PawnIoPchTemp();
             _asusFanReader = new AsusAcpiFanReader();
             _superIoFan = new PawnIoSuperIoFan();
@@ -805,7 +804,8 @@ namespace TempPulse
             DetectCpuName();
             DetectCpuTdpProfile();
             DetectRamSpec();
-            _ramTempReader.ExpectedModules = Math.Min(8, _installedDimms);
+            bool isDdr5 = string.Equals(Snapshot.RamType, "DDR5", StringComparison.OrdinalIgnoreCase);
+            _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms));
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
             InitThermalCounter();

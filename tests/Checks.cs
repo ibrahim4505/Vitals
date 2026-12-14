@@ -1059,6 +1059,30 @@ class Checks
             string smRep = HardwareReport.Format(smSnap, new ReportState { Smbus = "no-readable-dimm", SmbusDetail = "0x50:mr0=0x00,mr11=0x03" }, "--");
             Check(smRep.Contains("smbus=no-readable-dimm, slots=0, 0x50:mr0=0x00,mr11=0x03"), "HardwareReport surfaces read-only SMBus scan detail");
 
+            // Guarded DDR5 SPD5118 MR11 page-0 reset + rollback tests
+            Check(PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x07), "DDR5 MR0=0 MR1=0 MR11=7 eligible for page-0 reset");
+            Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(false, 0x00, 0x00, 0x07), "DDR4 never attempts MR11 page-0 reset");
+            Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x00), "page 0 already selected");
+            Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x87) &&
+                !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x08), "reject non-legacy/reserved MR11 bits");
+            Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x51, 0x00, 0x07) &&
+                !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x18, 0x07), "require both MR0=0 and MR1=0");
+            // Recovery success path: writes 0x00 to 0x0B, re-reads 0x51/0x18 -> returns true without rollback
+            byte mockMr11 = 0x07;
+            int writeCount = 0;
+            string rNote;
+            bool okRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, 0x00, 0x00, mockMr11,
+                reg => reg == 0x00 ? (byte?)(mockMr11 == 0 ? 0x51 : 0x00) : reg == 0x01 ? (byte?)(mockMr11 == 0 ? 0x18 : 0x00) : null,
+                (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
+            Check(okRec && mockMr11 == 0x00 && writeCount == 1 && rNote == "mr11-reset-ok", "SPD5118 MR11 page-0 recovery succeeds once");
+            // Rollback path: if device does NOT become 0x5118, restore original MR11=0x07 immediately
+            mockMr11 = 0x07;
+            writeCount = 0;
+            bool badRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, 0x00, 0x00, mockMr11,
+                reg => (byte?)0xFF,
+                (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
+            Check(!badRec && mockMr11 == 0x07 && writeCount == 2 && rNote == "mr11-rollback", "non-SPD5118 rolls back original MR11");
+
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {
                 var buf = new byte[512];

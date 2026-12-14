@@ -26,6 +26,7 @@ namespace TempPulse
         private const int FN_NAME_LENGTH = 32;
 
         // PawnIO SMBus xfer constants (matches SmbusI801.p & SmbusPIIX4.p)
+        private const ulong I2C_SMBUS_WRITE = 0;
         private const ulong I2C_SMBUS_READ = 1;
         private const ulong I2C_SMBUS_BYTE_DATA = 2;
         private const ulong I2C_SMBUS_WORD_DATA = 3;
@@ -77,9 +78,12 @@ namespace TempPulse
         public bool ScanCompleted { get { return _scanComplete; } }
         public int DetectedSensorCount { get { return _slots.Count; } }
         public string ScanDetail { get; private set; }
+        internal bool IsDdr5;
 
-        public PawnIoRamTemp()
+        public PawnIoRamTemp(bool isDdr5 = false, int expectedModules = 0)
         {
+            IsDdr5 = isDdr5;
+            ExpectedModules = expectedModules;
             byte[] fnBytes = Encoding.ASCII.GetBytes("ioctl_smbus_xfer");
             Buffer.BlockCopy(fnBytes, 0, _inBuf, 0, fnBytes.Length);
 
@@ -448,28 +452,85 @@ namespace TempPulse
             return "no-ack";
         }
 
+        // Matches Linux drivers/hwmon/spd5118.c non-zero MR11 page quirk:
+        // only consider page-0 reset on verified DDR5 hosts when MR0=0x00, MR1=0x00, and MR11 is page 1..7 (1-byte legacy mode).
+        internal static bool ShouldTrySpd5118Page0Reset(bool isDdr5, byte mr0, byte mr1, byte mr11)
+        {
+            return isDdr5 && mr0 == 0x00 && mr1 == 0x00 && (mr11 & 0xF8) == 0 && (mr11 & 0x07) != 0;
+        }
+
+        // Attempts one-time MR11=0x00 page selection under SMBus mutex and rolls back original MR11 if 0x5118 is not confirmed.
+        internal static bool TryRecoverSpd5118Page0(
+            bool isDdr5, byte mr0, byte mr1, byte mr11,
+            Func<byte, byte?> readReg, Func<byte, byte, bool> writeReg, out string note)
+        {
+            note = null;
+            if (!ShouldTrySpd5118Page0Reset(isDdr5, mr0, mr1, mr11)) return false;
+            if (!writeReg(0x0B, 0x00))
+            {
+                note = "mr11-write-failed";
+                return false;
+            }
+            byte? newMr0 = readReg(0x00);
+            byte? newMr1 = readReg(0x01);
+            if (newMr0.HasValue && newMr1.HasValue && newMr0.Value == 0x51 && newMr1.Value == 0x18)
+            {
+                note = "mr11-reset-ok";
+                return true;
+            }
+            // Roll back original MR11 value if this address is not an SPD5118 hub.
+            writeReg(0x0B, mr11);
+            note = "mr11-rollback";
+            return false;
+        }
+
         private bool ProbeSpd5118(byte addr, out float tempC, out bool responded, out string rejectNote, out int ioErr)
         {
             tempC = 0f;
             responded = false;
             rejectNote = null;
             ioErr = 0;
-            byte mr0, mr1, cap, cfg;
+            byte mr0, mr1 = 0, cap, cfg;
             bool readFirst = ReadByteData(addr, 0x00, out mr0);
             if (!readFirst) ioErr = _lastIoError;
+            bool readSecond = readFirst && ReadByteData(addr, 0x01, out mr1);
             if (readFirst)
             {
                 responded = true;
-                if (mr0 != 0x51)
+                if (mr0 != 0x51 || (readSecond && mr1 != 0x18))
                 {
                     byte mr11;
                     bool hasMr11 = ReadByteData(addr, 0x0B, out mr11);
-                    rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2}{2}", addr, mr0,
-                        hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
-                    return false;
+                    if (readSecond && hasMr11)
+                    {
+                        string resetNote;
+                        bool recovered = TryRecoverSpd5118Page0(
+                            IsDdr5, mr0, mr1, mr11,
+                            reg => { byte v; return ReadByteData(addr, reg, out v) ? (byte?)v : null; },
+                            (reg, val) => WriteByteData(addr, reg, val),
+                            out resetNote);
+                        if (recovered)
+                        {
+                            mr0 = 0x51;
+                            mr1 = 0x18;
+                        }
+                        else
+                        {
+                            rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2},mr1=0x{2:X2},mr11=0x{3:X2}{4}",
+                                addr, mr0, mr1, mr11, resetNote != null ? ("," + resetNote) : "");
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2}{2}{3}", addr, mr0,
+                            readSecond ? string.Format(",mr1=0x{0:X2}", mr1) : "",
+                            hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
+                        return false;
+                    }
                 }
             }
-            if (!readFirst || !ReadByteData(addr, 0x01, out mr1))
+            if (!readFirst || !readSecond)
             {
                 ushort id;
                 if (!ReadWordSwapped(addr, 0x00, out id))
@@ -486,14 +547,6 @@ namespace TempPulse
                         hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
                     return false;
                 }
-            }
-            else if (mr1 != 0x18)
-            {
-                byte mr11;
-                bool hasMr11 = ReadByteData(addr, 0x0B, out mr11);
-                rejectNote = string.Format("0x{0:X2}:mr1=0x{1:X2}{2}", addr, mr1,
-                    hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
-                return false;
             }
             if (!ReadByteData(addr, 0x05, out cap) || (cap & 0x02) == 0)
             {
@@ -597,6 +650,29 @@ namespace TempPulse
 
         private int _lastIoError;
 
+        private bool WriteByteData(byte addr7, byte cmd, byte value)
+        {
+            _lastIoError = 0;
+            if (_handle == INVALID_HANDLE_VALUE) return false;
+            WriteArg64(0, addr7);
+            WriteArg64(1, I2C_SMBUS_WRITE);
+            WriteArg64(2, cmd);
+            WriteArg64(3, I2C_SMBUS_BYTE_DATA);
+            WriteArg64(4, value);
+            uint returned;
+            bool ok = DeviceIoControl(
+                _handle,
+                IOCTL_PIO_EXECUTE_FN,
+                _inBuf,
+                (uint)_inBuf.Length,
+                _outBuf,
+                (uint)_outBuf.Length,
+                out returned,
+                IntPtr.Zero);
+            if (!ok) _lastIoError = Marshal.GetLastWin32Error();
+            return ok;
+        }
+
         private bool SmbusXferRead(byte addr7, byte cmd, ulong protocol, out uint value)
         {
             value = 0;
@@ -607,6 +683,7 @@ namespace TempPulse
             WriteArg64(1, I2C_SMBUS_READ);
             WriteArg64(2, cmd);
             WriteArg64(3, protocol);
+            WriteArg64(4, 0);
 
             uint returned;
             bool ok = DeviceIoControl(
