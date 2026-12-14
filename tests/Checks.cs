@@ -1183,6 +1183,18 @@ class Checks
             Check(intelS.Available && intelS.Source == DiskHealthSource.SataSmart233 && intelS.Remaining == 99, "Intel 233 remaining 99%");
             Check(!DiskHealth.Ata(makeAta(177, 90, 95), 0, 512, SataWearProfile.Samsung_177).Available, "reject invalid worst > current");
             Check(!DiskHealth.Ata(makeAta(177, 94, 94), 0, 512, SataWearProfile.None).Available, "reject profile None");
+
+            // Background 30 FPS fan animation & multi-monitor occlusion regression tests
+            Check(MiniPanelForm.ShouldRunFanAnimation(true, false, true, true), "fan anim runs when dashboard visible and focused");
+            Check(!MiniPanelForm.ShouldRunFanAnimation(true, false, true, false), "fan anim stops when panel unfocused behind game");
+            Check(!MiniPanelForm.ShouldRunFanAnimation(false, false, true, true), "fan anim stops when hidden");
+            Check(!MiniPanelForm.ShouldRunFanAnimation(true, true, true, true), "fan anim stops when minimized");
+            Check(!MiniPanelForm.ShouldRunFanAnimation(true, false, false, true), "fan anim stops outside dashboard view");
+            Check(MiniPanelForm.IsRectFullyCoveredBy(100, 100, 900, 700, 0, 0, 1920, 1080), "panel fully covered by same-monitor fullscreen game");
+            Check(!MiniPanelForm.IsRectFullyCoveredBy(2000, 100, 2800, 700, 0, 0, 1920, 1080), "panel on second monitor (right) not covered");
+            Check(!MiniPanelForm.IsRectFullyCoveredBy(-1500, 100, -700, 700, 0, 0, 1920, 1080), "panel on second monitor (negative X) not covered");
+            Check(!MiniPanelForm.IsRectFullyCoveredBy(100, 100, 900, 700, 0, 0, 800, 700), "partially visible panel not treated as fully covered");
+            Check(!MiniPanelForm.IsRectFullyCoveredBy(100, 100, 100, 700, 0, 0, 1920, 1080), "empty panel rect not covered");
         }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);

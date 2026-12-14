@@ -146,11 +146,25 @@ namespace TempPulse
             }
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WIN_RECT { public int Left, Top, Right, Bottom; }
+
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")]
         private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out WIN_RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        private long _lastBgRepaintTicks;
 
         public MiniPanelForm(
             NativeSensorEngine engine,
@@ -234,10 +248,45 @@ namespace TempPulse
             return 0f;
         }
 
+        internal static bool IsRectFullyCoveredBy(int pL, int pT, int pR, int pB, int fgL, int fgT, int fgR, int fgB)
+        {
+            if (pL >= pR || pT >= pB || fgL >= fgR || fgT >= fgB) return false;
+            return fgL <= pL && fgT <= pT && fgR >= pR && fgB >= pB;
+        }
+
+        internal static bool ShouldRunFanAnimation(bool visible, bool minimized, bool isDashboard, bool isFocused)
+        {
+            return visible && !minimized && isDashboard && isFocused;
+        }
+
+        private bool IsPanelFocused()
+        {
+            return IsHandleCreated && GetForegroundWindow() == Handle;
+        }
+
+        private bool IsOccludedByForegroundWindow()
+        {
+            if (!IsHandleCreated) return false;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == Handle || IsIconic(fg)) return false;
+
+            WIN_RECT pRect, fgRect;
+            if (!GetWindowRect(Handle, out pRect) || !GetWindowRect(fg, out fgRect))
+                return false;
+
+            return IsRectFullyCoveredBy(
+                pRect.Left, pRect.Top, pRect.Right, pRect.Bottom,
+                fgRect.Left, fgRect.Top, fgRect.Right, fgRect.Bottom);
+        }
+
         private void SyncFanAnimTimer()
         {
             if (_fanAnimTimer == null || IsDisposed) return;
-            bool shouldRun = Visible && WindowState != FormWindowState.Minimized && _view == PanelView.Dashboard;
+            bool shouldRun = ShouldRunFanAnimation(
+                Visible,
+                WindowState == FormWindowState.Minimized,
+                _view == PanelView.Dashboard,
+                IsPanelFocused());
             if (shouldRun)
             {
                 var snap = _engine.Snapshot;
@@ -260,7 +309,7 @@ namespace TempPulse
 
         private void OnFanAnimTick(object sender, EventArgs e)
         {
-            if (!Visible || WindowState == FormWindowState.Minimized || _view != PanelView.Dashboard || IsDisposed)
+            if (!ShouldRunFanAnimation(Visible, WindowState == FormWindowState.Minimized, _view == PanelView.Dashboard, IsPanelFocused()) || IsDisposed)
             {
                 _fanAnimTimer.Stop();
                 return;
@@ -302,6 +351,20 @@ namespace TempPulse
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
+            SyncFanAnimTimer();
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            _lastBgRepaintTicks = 0;
+            SyncFanAnimTimer();
+            Invalidate();
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
             SyncFanAnimTimer();
         }
 
@@ -445,6 +508,20 @@ namespace TempPulse
             {
                 RecalculateSizeAndPosition(true);
             }
+
+            if (!IsPanelFocused())
+            {
+                // Skip GDI repaints completely while fully covered by a fullscreen/maximized game on the same monitor.
+                if (IsOccludedByForegroundWindow())
+                    return;
+
+                // Preserve live visibility on a second monitor or side-by-side layout at a lightweight 1Hz cadence.
+                long nowTicks = Stopwatch.GetTimestamp();
+                if (_lastBgRepaintTicks != 0 && (nowTicks - _lastBgRepaintTicks) < Stopwatch.Frequency)
+                    return;
+                _lastBgRepaintTicks = nowTicks;
+            }
+
             Invalidate();
         }
 
