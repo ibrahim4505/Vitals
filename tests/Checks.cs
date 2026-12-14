@@ -1313,6 +1313,32 @@ class Checks
                 Check(loaded[0].ShowGpuHotSpot && !loaded[0].ShowGpuVramTemp, "disk profile preserves HotSpot-only");
                 Check(!loaded[1].ShowGpuHotSpot && loaded[1].ShowGpuVramTemp, "disk profile preserves VRAM-temp-only");
                 Check(loaded[2].ShowGpuHotSpot && loaded[2].ShowGpuVramTemp, "disk profile preserves both HotSpot and VRAM temp");
+
+                // Step 3: HUD background opacity (0..100%) + profile disk roundtrip
+                var opBase = Color.FromArgb(182, 8, 10, 16);
+                Check(OverlayForm.ApplyHudBgOpacity(opBase, 0).A == 0, "0% HUD bg opacity yields transparent alpha 0");
+                Check(OverlayForm.ApplyHudBgOpacity(opBase, AppSettings.DefaultHudBgOpacity).A == 182, "default HUD bg opacity preserves exact theme alpha");
+                Check(OverlayForm.ApplyHudBgOpacity(opBase, 100).A == 255, "100% HUD bg opacity yields solid alpha 255");
+                Check(OverlayForm.ApplyHudBgOpacity(opBase, -20).A == 0 && OverlayForm.ApplyHudBgOpacity(opBase, 180).A == 255, "out-of-range HUD bg opacity clamped safely");
+                int a25 = OverlayForm.ApplyHudBgOpacity(opBase, 25).A;
+                int a50 = OverlayForm.ApplyHudBgOpacity(opBase, 50).A;
+                int a90 = OverlayForm.ApplyHudBgOpacity(opBase, 90).A;
+                Check(0 < a25 && a25 < a50 && a50 < 182 && 182 < a90 && a90 < 255, "HUD bg opacity scales monotonically 0..100");
+
+                var opS0 = new AppSettings { HudBgOpacityPercent = 0 };
+                var opS100 = new AppSettings { HudBgOpacityPercent = 100 };
+                var opProfiles = new System.Collections.Generic.List<HudProfile>
+                {
+                    HudProfile.CaptureFrom("Transparent", opS0),
+                    HudProfile.CaptureFrom("Solid", opS100)
+                };
+                Check(HudProfileStore.SaveAllTo(tmpProfPath, opProfiles), "HudProfileStore saves HudBgOpacityPercent");
+                System.Collections.Generic.List<HudProfile> opLoaded;
+                Check(HudProfileStore.TryLoadFrom(tmpProfPath, out opLoaded) && opLoaded.Count == 2, "HudProfileStore reloads opacity profiles");
+                Check(opLoaded[0].HudBgOpacityPercent == 0 && opLoaded[1].HudBgOpacityPercent == 100, "disk profiles preserve 0% and 100% HUD bg opacity");
+                var opApply = new AppSettings();
+                opLoaded[0].ApplyTo(opApply);
+                Check(opApply.HudBgOpacityPercent == 0, "HudProfile.ApplyTo restores 0% HUD bg opacity");
             }
             finally
             {

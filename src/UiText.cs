@@ -77,6 +77,7 @@ namespace TempPulse
             { "ANAKART / PCH", "MOTHERBOARD / PCH" },
             { "ANAKART / PCH (°C)", "MOTHERBOARD / PCH (°C)" },
             { "ARKA PLANDA (TEPSİDE) BAŞLAT", "START IN SYSTEM TRAY" },
+            { "ARKA PLAN OPAKLIĞI", "BACKGROUND OPACITY" },
             { "Etkin (RAPL)", "Active (RAPL)" },
             { "Etkin", "Active" },
             { "İzin gerekli", "Permission required" },

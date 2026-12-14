@@ -52,12 +52,26 @@ namespace TempPulse
         private Font _fSubBold;
         private Font _fTinyBold;
 
-        // Dynamic active Vitals UI theme surface palette
+        // Dynamic active Vitals UI theme surface palette (scaled by HudBgOpacityPercent; text stays 100% crisp)
         private UiThemePalette ActiveTheme { get { return VitalsThemes.Get(_settings.UiTheme); } }
-        private Color BgGlass { get { return ActiveTheme.HudBgGlass; } }
-        private Color BgGraph { get { return ActiveTheme.HudBgGraph; } }
-        private Color BorderGlass { get { return ActiveTheme.HudBorder; } }
+        private Color BgGlass { get { return ApplyHudBgOpacity(ActiveTheme.HudBgGlass, _settings.HudBgOpacityPercent); } }
+        private Color BgGraph { get { return ApplyHudBgOpacity(ActiveTheme.HudBgGraph, _settings.HudBgOpacityPercent); } }
+        private Color BorderGlass { get { return ApplyHudBgOpacity(ActiveTheme.HudBorder, _settings.HudBgOpacityPercent); } }
         private Color DividerGlass { get { return ActiveTheme.HudDivider; } }
+
+        internal static Color ApplyHudBgOpacity(Color themeColor, int opacityPercent)
+        {
+            int p = Math.Max(0, Math.Min(100, opacityPercent));
+            if (p == 0) return Color.FromArgb(0, themeColor.R, themeColor.G, themeColor.B);
+            if (p == AppSettings.DefaultHudBgOpacity) return themeColor;
+            int alpha;
+            if (p < AppSettings.DefaultHudBgOpacity)
+                alpha = (int)Math.Round(themeColor.A * (p / (double)AppSettings.DefaultHudBgOpacity));
+            else
+                alpha = (int)Math.Round(themeColor.A + (255 - themeColor.A) * ((p - AppSettings.DefaultHudBgOpacity) / (double)(100 - AppSettings.DefaultHudBgOpacity)));
+            alpha = Math.Max(0, Math.Min(255, alpha));
+            return Color.FromArgb(alpha, themeColor.R, themeColor.G, themeColor.B);
+        }
 
         // 100% solid (255 alpha) maximum-vibrance foreground colors
         private Color LabelColor { get { return ActiveTheme.HudLabel; } }
@@ -552,11 +566,19 @@ namespace TempPulse
                 if (fit.Width != targetW || fit.Height != targetH)
                     g.ScaleTransform((float)fit.Width / targetW, (float)fit.Height / targetH);
 
-                // Translucent dark glass background + subtle 1px border
-                using (SolidBrush bg = new SolidBrush(BgGlass))
-                    g.FillRectangle(bg, 0, 0, targetW, targetH);
-                using (Pen border = new Pen(BorderGlass, 1f))
-                    g.DrawRectangle(border, 0, 0, targetW - 1, targetH - 1);
+                // Translucent dark glass background + subtle 1px border (omitted cleanly at 0% opacity)
+                Color bgGlass = BgGlass;
+                if (bgGlass.A > 0)
+                {
+                    using (SolidBrush bg = new SolidBrush(bgGlass))
+                        g.FillRectangle(bg, 0, 0, targetW, targetH);
+                }
+                Color borderGlass = BorderGlass;
+                if (borderGlass.A > 0)
+                {
+                    using (Pen border = new Pen(borderGlass, 1f))
+                        g.DrawRectangle(border, 0, 0, targetW - 1, targetH - 1);
+                }
 
                 if (isStrip)
                     PaintStripMode(g, targetW, targetH);

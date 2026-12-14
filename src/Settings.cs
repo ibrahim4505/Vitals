@@ -77,7 +77,9 @@ namespace TempPulse
         public int HudCustomX { get; set; }
         public int HudCustomY { get; set; }
         public OverlayLayout HudLayout { get; set; }
+        internal const int DefaultHudBgOpacity = 75;
         public int HudScalePercent { get; set; }
+        public int HudBgOpacityPercent { get; set; }
         public string ActiveHudProfile { get; set; }
         public int PollIntervalMs { get; set; }
         public int WarnThresholdC { get; set; }
@@ -150,6 +152,7 @@ namespace TempPulse
             HudCustomY = int.MinValue;
             HudLayout = OverlayLayout.Strip;
             HudScalePercent = 100;
+            HudBgOpacityPercent = DefaultHudBgOpacity;
             ActiveHudProfile = "";
             PollIntervalMs = 100;
             WarnThresholdC = 85;
@@ -468,6 +471,8 @@ namespace TempPulse
                         s.HudLayout = (OverlayLayout)intVal;
                     else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
                         s.HudScalePercent = intVal;
+                    else if (key == "HudBgOpacityPercent" && int.TryParse(val, out intVal))
+                        s.HudBgOpacityPercent = Math.Max(0, Math.Min(100, intVal));
                     else if (key == "ActiveHudProfile")
                         s.ActiveHudProfile = val ?? "";
                     else if (key == "PollIntervalMs" && int.TryParse(val, out intVal) && intVal >= 100 && intVal <= 2000)
@@ -617,6 +622,7 @@ namespace TempPulse
                     (HudCustomY != int.MinValue ? ("HudCustomY=" + HudCustomY + Environment.NewLine) : "") +
                     "HudLayout=" + (int)HudLayout + Environment.NewLine +
                     "HudScalePercent=" + HudScalePercent + Environment.NewLine +
+                    "HudBgOpacityPercent=" + Math.Max(0, Math.Min(100, HudBgOpacityPercent)) + Environment.NewLine +
                     "ActiveHudProfile=" + (ActiveHudProfile ?? "") + Environment.NewLine +
                     "PollIntervalMs=" + PollIntervalMs + Environment.NewLine +
                     "WarnThresholdC=" + WarnThresholdC + Environment.NewLine +
@@ -756,6 +762,7 @@ namespace TempPulse
         public int HudCustomX { get; set; }
         public int HudCustomY { get; set; }
         public int HudScalePercent { get; set; }
+        public int HudBgOpacityPercent { get; set; }
         public string HudOrderCsv { get; set; }
 
         public bool ShowFps { get; set; }
@@ -791,6 +798,7 @@ namespace TempPulse
             HudCustomX = int.MinValue;
             HudCustomY = int.MinValue;
             HudScalePercent = 100;
+            HudBgOpacityPercent = AppSettings.DefaultHudBgOpacity;
             HudOrderCsv = "0,1,6,2,7,3,4,5,8";
             ShowFps = true;
         }
@@ -813,6 +821,7 @@ namespace TempPulse
                 HudCustomX = s.HudCustomX,
                 HudCustomY = s.HudCustomY,
                 HudScalePercent = s.HudScalePercent,
+                HudBgOpacityPercent = Math.Max(0, Math.Min(100, s.HudBgOpacityPercent)),
                 HudOrderCsv = sb.ToString(),
                 ShowFps = s.ShowFps,
                 ShowFps1Percent = s.ShowFps1Percent,
@@ -849,6 +858,7 @@ namespace TempPulse
             s.HudCustomX = HudCustomX;
             s.HudCustomY = HudCustomY;
             s.HudScalePercent = Math.Max(70, Math.Min(160, HudScalePercent));
+            s.HudBgOpacityPercent = Math.Max(0, Math.Min(100, HudBgOpacityPercent));
             s.ShowFps = ShowFps;
             s.ShowFps1Percent = ShowFps1Percent;
             s.ShowFrametimeGraph = ShowFrametimeGraph;
@@ -962,6 +972,8 @@ namespace TempPulse
                         cur.HudCustomY = intVal;
                     else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
                         cur.HudScalePercent = intVal;
+                    else if (key == "HudBgOpacityPercent" && int.TryParse(val, out intVal))
+                        cur.HudBgOpacityPercent = Math.Max(0, Math.Min(100, intVal));
                     else if (key == "HudOrder")
                         cur.HudOrderCsv = val;
                     else if (key == "ShowFps" && bool.TryParse(val, out boolVal)) cur.ShowFps = boolVal;
@@ -1028,6 +1040,7 @@ namespace TempPulse
                         if (p.HudCustomX != int.MinValue) sb.Append("HudCustomX=").AppendLine(p.HudCustomX.ToString());
                         if (p.HudCustomY != int.MinValue) sb.Append("HudCustomY=").AppendLine(p.HudCustomY.ToString());
                         sb.Append("HudScalePercent=").AppendLine(p.HudScalePercent.ToString());
+                        sb.Append("HudBgOpacityPercent=").AppendLine(Math.Max(0, Math.Min(100, p.HudBgOpacityPercent)).ToString());
                         sb.Append("HudOrder=").AppendLine(p.HudOrderCsv ?? "0,1,6,2,7,3,4,5,8");
                         sb.Append("ShowFps=").AppendLine(p.ShowFps.ToString());
                         sb.Append("ShowFps1Percent=").AppendLine(p.ShowFps1Percent.ToString());

@@ -68,6 +68,8 @@ namespace TempPulse
         private int _contentHeight;
         private Rectangle _scaleTrackScreenRect;
         private bool _draggingScale;
+        private Rectangle _opacityTrackScreenRect;
+        private bool _draggingOpacity;
         private bool _draggingWindow;
         private Point _dragStartMouse;
         private Point _dragStartForm;
@@ -540,6 +542,7 @@ namespace TempPulse
             _view = next;
             _scrollY = 0;
             _draggingScale = false;
+            _draggingOpacity = false;
             SyncFanAnimTimer();
             Invalidate();
         }
@@ -655,6 +658,11 @@ namespace TempPulse
                 UpdateScaleFromMouseX(e.X);
                 return;
             }
+            if (_draggingOpacity)
+            {
+                UpdateOpacityFromMouseX(e.X);
+                return;
+            }
 
             if (IsInResizeCorner(e.Location))
             {
@@ -682,7 +690,7 @@ namespace TempPulse
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (!_draggingScale && !_draggingWindow && !_resizingWindow)
+            if (!_draggingScale && !_draggingOpacity && !_draggingWindow && !_resizingWindow)
             {
                 if (Cursor != Cursors.Default) Cursor = Cursors.Default;
                 if (_hoveredButtonId != null)
@@ -712,6 +720,13 @@ namespace TempPulse
                 _draggingScale = true;
                 Capture = true;
                 UpdateScaleFromMouseX(e.X);
+                return;
+            }
+            if (_view == PanelView.HudItems && IsInsideOpacityTrack(e.Location))
+            {
+                _draggingOpacity = true;
+                Capture = true;
+                UpdateOpacityFromMouseX(e.X);
                 return;
             }
 
@@ -761,22 +776,54 @@ namespace TempPulse
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             }
+            if (_draggingOpacity && e.Button == MouseButtons.Left)
+            {
+                _draggingOpacity = false;
+                Capture = false;
+                _settings.Save();
+                if (_onSettingsChanged != null) _onSettingsChanged();
+            }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture && (_draggingWindow || _resizingWindow || _draggingScale))
+            if (!Capture && (_draggingWindow || _resizingWindow || _draggingScale || _draggingOpacity))
             {
-                bool shouldSave = _resizingWindow || _draggingScale;
+                bool shouldSave = _resizingWindow || _draggingScale || _draggingOpacity;
                 _draggingWindow = false;
                 _resizingWindow = false;
                 _draggingScale = false;
+                _draggingOpacity = false;
                 if (shouldSave)
                 {
                     _settings.Save();
                     if (_onSettingsChanged != null) _onSettingsChanged();
                 }
+            }
+        }
+
+        private bool IsInsideOpacityTrack(Point pt)
+        {
+            if (_opacityTrackScreenRect.Width <= 0) return false;
+            if (pt.Y < HeaderH || pt.X < SidebarW) return false;
+            return _opacityTrackScreenRect.Contains(pt);
+        }
+
+        private void UpdateOpacityFromMouseX(int mouseX)
+        {
+            if (_opacityTrackScreenRect.Width <= 0) return;
+            double ratio = (double)(mouseX - _opacityTrackScreenRect.X) / _opacityTrackScreenRect.Width;
+            if (ratio < 0.0) ratio = 0.0;
+            if (ratio > 1.0) ratio = 1.0;
+
+            int newOp = (int)Math.Round(ratio * 100.0);
+            newOp = Math.Max(0, Math.Min(100, newOp));
+            if (newOp != _settings.HudBgOpacityPercent)
+            {
+                _settings.HudBgOpacityPercent = newOp;
+                if (_onSettingsChanged != null) _onSettingsChanged();
+                Invalidate();
             }
         }
 
@@ -918,6 +965,7 @@ namespace TempPulse
 
             _buttons.Clear();
             _scaleTrackScreenRect = Rectangle.Empty;
+            _opacityTrackScreenRect = Rectangle.Empty;
 
             g.Clear(BgCanvas);
 
@@ -1245,7 +1293,7 @@ namespace TempPulse
             }
             int profSectionH = 26 + profRows * 32 + 6;
             bool stackPosition = iw < 580;
-            int c1H = 266 + profSectionH + (stackPosition ? 52 : 0);
+            int c1H = 356 + profSectionH + (stackPosition ? 52 : 0);
             Rectangle c1 = new Rectangle(x, y, fullW, c1H);
             PanelDashboardRenderer.FillRoundRect(g, c1, 12f, BgCard, BorderCol, 1f);
 
@@ -1438,14 +1486,32 @@ namespace TempPulse
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
+            iy += 36;
+
+            // HUD Background Opacity (0..100%)
+            DrawSectionLabel(g, UiText.Get("ARKA PLAN OPAKLIĞI"), ix, iy);
+            using (SolidBrush sb = new SolidBrush(Accent))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
+                g.DrawString(UiText.Percent(_settings.HudBgOpacityPercent), _fVal, sb, new Rectangle(ix + iw - 60, iy - 2, 60, 16), sf);
+            iy += 19;
+            DrawHudOpacityStepperAndBar(g, ix, iw, iy);
+            iy += 32;
+            int[] quickOpacities = { 0, 25, 50, 75, 100 };
+            int oIdx = Array.IndexOf(quickOpacities, _settings.HudBgOpacityPercent);
+            DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Percent(0), UiText.Percent(25), UiText.Percent(50), UiText.Percent(75), UiText.Percent(100) }, oIdx, idx =>
+            {
+                _settings.HudBgOpacityPercent = quickOpacities[idx];
+                _settings.Save();
+                if (_onSettingsChanged != null) _onSettingsChanged();
+            });
 
             y += c1H + 14;
 
             // CARD 2: HUD ÖĞELERİ & BAĞIMSIZ SIRALAMA (9 Grouped Banded Sections — zero eye-drift!)
             int c2StartY = y;
             // Each section: top gray header band (30) + top pad (8) + rows*(32) + bottom pad (8) + gap between sections (10)
-            // Rows: Perf(2), Gpu(3), GpuFan(1), Cpu(3), CpuFan(1), Vram(1), Ram(1), Pch(1), Device(1) = 14 rows total
-            int c2H = 44 + 9 * (30 + 14 + 10) + 14 * 32 + 10;
+            // Rows: Perf(2), Gpu(4), GpuFan(1), Cpu(3), CpuFan(1), Vram(1), Ram(1), Pch(1), Device(1) = 15 rows total
+            int c2H = 44 + 9 * (30 + 14 + 10) + 15 * 32 + 10;
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
 
@@ -2322,6 +2388,43 @@ namespace TempPulse
             PanelDashboardRenderer.FillRoundRect(g, new Rectangle(innerX, trackR.Y + 9, fillW, 8), 4f, Accent, Color.Transparent, 0f);
 
             int handleX = innerX + fillW - 4;
+            PanelDashboardRenderer.FillRoundRect(g, new Rectangle(handleX, trackR.Y + 5, 8, 16), 3f, TextPrimary, Color.Transparent, 0f);
+        }
+
+        private void DrawHudOpacityStepperAndBar(Graphics g, int x, int fullW, int y)
+        {
+            int btnW = 36;
+            Rectangle minusR = new Rectangle(x, y, btnW, 26);
+            Rectangle plusR = new Rectangle(x + fullW - btnW, y, btnW, 26);
+            Rectangle trackR = new Rectangle(x + btnW + 8, y, fullW - btnW * 2 - 16, 26);
+            _opacityTrackScreenRect = trackR;
+
+            DrawStepButton(g, "opacity_minus", minusR, "-10", _settings.HudBgOpacityPercent > 0, () =>
+            {
+                _settings.HudBgOpacityPercent = Math.Max(0, _settings.HudBgOpacityPercent - 10);
+                _settings.Save();
+                if (_onSettingsChanged != null) _onSettingsChanged();
+            });
+            DrawStepButton(g, "opacity_plus", plusR, "+10", _settings.HudBgOpacityPercent < 100, () =>
+            {
+                _settings.HudBgOpacityPercent = Math.Min(100, _settings.HudBgOpacityPercent + 10);
+                _settings.Save();
+                if (_onSettingsChanged != null) _onSettingsChanged();
+            });
+
+            PanelDashboardRenderer.FillRoundRect(g, trackR, 7f, BgSub, _draggingOpacity ? Accent : BorderCol, 1f);
+            int innerX = trackR.X + 8;
+            int innerW = trackR.Width - 16;
+            double ratio = Math.Max(0.0, Math.Min(1.0, _settings.HudBgOpacityPercent / 100.0));
+            int fillW = Math.Max(0, (int)Math.Round(innerW * ratio));
+
+            PanelDashboardRenderer.FillRoundRect(g, new Rectangle(innerX, trackR.Y + 9, innerW, 8), 4f, SegEmpty, Color.Transparent, 0f);
+            if (fillW > 0)
+                PanelDashboardRenderer.FillRoundRect(g, new Rectangle(innerX, trackR.Y + 9, Math.Max(6, fillW), 8), 4f, Accent, Color.Transparent, 0f);
+
+            int handleX = innerX + fillW - 4;
+            if (handleX < innerX) handleX = innerX;
+            if (handleX > innerX + innerW - 8) handleX = innerX + innerW - 8;
             PanelDashboardRenderer.FillRoundRect(g, new Rectangle(handleX, trackR.Y + 5, 8, 16), 3f, TextPrimary, Color.Transparent, 0f);
         }
 
