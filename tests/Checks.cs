@@ -1051,6 +1051,13 @@ class Checks
             Check(NativeSensorEngine.SelectGpuDiag("Intel Arc A770", "init-error--1", "init-error-0x40000001") == "IGCL=init-error-0x40000001", "Intel GPU picks IGCL diag");
             Check(NativeSensorEngine.SelectGpuDiag("AMD Radeon RX 7600S", "init-error--1", "init-error-0x40000001") == "ADL2=init-error--1", "AMD GPU picks ADL2 diag");
             Check(NativeSensorEngine.SelectGpuDiag("GeForce RTX 3060", "init-error--1", "init-error-0x40000001") == null, "NVIDIA GPU ignores AMD/Intel init errors");
+            // Read-only SMBus/SPD5118 empty-scan diagnostics
+            Check(PawnIoRamTemp.FormatEmptyScanDetail("0x50:mr0=0x00,mr11=0x03", 1, 0) == "0x50:mr0=0x00,mr11=0x03", "SPD5118 MR0/MR11 page diagnostic preserved");
+            Check(PawnIoRamTemp.FormatEmptyScanDetail(null, 0, 31) == "io-err-31", "SMBus Win32 IO error diagnostic preserved");
+            Check(PawnIoRamTemp.FormatEmptyScanDetail(null, 0, 0) == "no-ack", "SMBus no-ack fallback diagnostic");
+            var smSnap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 5 7535HS"), Gpu = new SensorMetric("gpu", "GPU", "RTX 3050") };
+            string smRep = HardwareReport.Format(smSnap, new ReportState { Smbus = "no-readable-dimm", SmbusDetail = "0x50:mr0=0x00,mr11=0x03" }, "--");
+            Check(smRep.Contains("smbus=no-readable-dimm, slots=0, 0x50:mr0=0x00,mr11=0x03"), "HardwareReport surfaces read-only SMBus scan detail");
 
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {

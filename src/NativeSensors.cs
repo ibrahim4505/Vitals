@@ -1140,6 +1140,7 @@ namespace TempPulse
                 info.Modules = _installedDimms;
                 info.Slots = _ramTempReader.DetectedSensorCount;
                 info.Smbus = _ramTempReader.Status;
+                info.SmbusDetail = _ramTempReader.ScanDetail;
                 info.Pch = _pchTempReader.Status;
                 if (_pawnIo != null) info.RaplStatus = _pawnIo.Status;
                 info.GpuDiag = SelectGpuDiag(

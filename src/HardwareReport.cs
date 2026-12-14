@@ -17,7 +17,7 @@ namespace TempPulse
         public int Modules, Slots, PowerState;
         public bool Asus;
         public PawnService Service;
-        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag;
+        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag, SmbusDetail;
         public ReportGpu Sources;
     }
 
@@ -245,6 +245,8 @@ namespace TempPulse
                     ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
                     : info.Slots.ToString();
                 ramMeta = (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel;
+                if (!s.RamTempAvailable && !string.IsNullOrEmpty(info.SmbusDetail))
+                    ramMeta += ", " + info.SmbusDetail;
             }
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable, ramMeta));
             if (s.RamTempAvailable) row(en ? "RAM readings" : "RAM ölçümleri", s.RamDetails ?? s.RamDegrees ?? "--");

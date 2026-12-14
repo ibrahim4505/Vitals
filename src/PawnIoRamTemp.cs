@@ -76,6 +76,7 @@ namespace TempPulse
         public bool HasHardwareSensor { get { return _slots.Count > 0; } }
         public bool ScanCompleted { get { return _scanComplete; } }
         public int DetectedSensorCount { get { return _slots.Count; } }
+        public string ScanDetail { get; private set; }
 
         public PawnIoRamTemp()
         {
@@ -242,6 +243,10 @@ namespace TempPulse
                 return;
             }
 
+            bool scanException = false;
+            int addrAckCount = 0;
+            int lastIoError = 0;
+            string probeNote = null;
             try
             {
                 _lastScanTicks = Stopwatch.GetTimestamp();
@@ -250,17 +255,27 @@ namespace TempPulse
                 {
                     _slots.Clear();
                     _lastMaxTemp = -1f;
+                    ScanDetail = null;
                 }
 
-                // 1. Scan DDR5 SPD5118 hubs (7-bit addresses 0x50..0x57)
+                // 1. Scan DDR5 SPD5118 hubs (7-bit addresses 0x50..0x57) — strictly read-only
                 for (byte addr = 0x50; addr <= 0x57; addr++)
                 {
                     if (partial && HasAddress(addr)) continue;
                     float t;
-                    if (ProbeSpd5118(addr, out t))
+                    string note;
+                    bool ack;
+                    int ioErr;
+                    if (ProbeSpd5118(addr, out t, out ack, out note, out ioErr))
                     {
                         _slots.Add(new DimmSlot { Address = addr, Temperature = t, IsDdr5 = true });
                         if (t > _lastMaxTemp) _lastMaxTemp = t;
+                    }
+                    else
+                    {
+                        if (ack) addrAckCount++;
+                        if (probeNote == null && note != null) probeNote = note;
+                        if (ioErr != 0) lastIoError = ioErr;
                     }
                 }
 
@@ -283,6 +298,7 @@ namespace TempPulse
             }
             catch
             {
+                scanException = true;
                 if (!partial) _slots.Clear();
                 _scanComplete = true;
             }
@@ -291,14 +307,22 @@ namespace TempPulse
                 ReleaseSmbusMutex();
             }
 
-            if (_slots.Count == 0)
+            if (scanException && _slots.Count == 0)
             {
                 _emptyScans++;
+                ScanDetail = "scan-exception";
+                Disconnect("scan-error");
+            }
+            else if (_slots.Count == 0)
+            {
+                _emptyScans++;
+                ScanDetail = FormatEmptyScanDetail(probeNote, addrAckCount, lastIoError);
                 Disconnect("no-readable-dimm");
             }
             else
             {
                 _emptyScans = 0;
+                ScanDetail = null;
                 Status = "detected";
             }
         }
@@ -416,22 +440,75 @@ namespace TempPulse
             return _lastMaxTemp > 0f;
         }
 
-        private bool ProbeSpd5118(byte addr, out float tempC)
+        internal static string FormatEmptyScanDetail(string probeNote, int ackCount, int lastIoError)
+        {
+            if (!string.IsNullOrEmpty(probeNote)) return probeNote;
+            if (ackCount > 0) return "ack=" + ackCount;
+            if (lastIoError != 0) return "io-err-" + lastIoError;
+            return "no-ack";
+        }
+
+        private bool ProbeSpd5118(byte addr, out float tempC, out bool responded, out string rejectNote, out int ioErr)
         {
             tempC = 0f;
+            responded = false;
+            rejectNote = null;
+            ioErr = 0;
             byte mr0, mr1, cap, cfg;
             bool readFirst = ReadByteData(addr, 0x00, out mr0);
-            if (readFirst && mr0 != 0x51) return false;
+            if (!readFirst) ioErr = _lastIoError;
+            if (readFirst)
+            {
+                responded = true;
+                if (mr0 != 0x51)
+                {
+                    byte mr11;
+                    bool hasMr11 = ReadByteData(addr, 0x0B, out mr11);
+                    rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2}{2}", addr, mr0,
+                        hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
+                    return false;
+                }
+            }
             if (!readFirst || !ReadByteData(addr, 0x01, out mr1))
             {
                 ushort id;
-                if (!ReadWordSwapped(addr, 0x00, out id) || id != 0x5118) return false;
+                if (!ReadWordSwapped(addr, 0x00, out id))
+                {
+                    if (_lastIoError != 0) ioErr = _lastIoError;
+                    return false;
+                }
+                responded = true;
+                if (id != 0x5118)
+                {
+                    byte mr11;
+                    bool hasMr11 = ReadByteData(addr, 0x0B, out mr11);
+                    rejectNote = string.Format("0x{0:X2}:id=0x{1:X4}{2}", addr, id,
+                        hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
+                    return false;
+                }
             }
-            else if (mr1 != 0x18) return false;
-            if (!ReadByteData(addr, 0x05, out cap) || (cap & 0x02) == 0) return false;
-            if (!ReadByteData(addr, 0x1A, out cfg) || (cfg & 0x01) != 0) return false;
+            else if (mr1 != 0x18)
+            {
+                byte mr11;
+                bool hasMr11 = ReadByteData(addr, 0x0B, out mr11);
+                rejectNote = string.Format("0x{0:X2}:mr1=0x{1:X2}{2}", addr, mr1,
+                    hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
+                return false;
+            }
+            if (!ReadByteData(addr, 0x05, out cap) || (cap & 0x02) == 0)
+            {
+                rejectNote = string.Format("0x{0:X2}:cap=0x{1:X2}", addr, cap);
+                return false;
+            }
+            if (!ReadByteData(addr, 0x1A, out cfg) || (cfg & 0x01) != 0)
+            {
+                rejectNote = string.Format("0x{0:X2}:cfg=0x{1:X2}", addr, cfg);
+                return false;
+            }
 
-            return ReadSpd5118Temp(addr, out tempC);
+            if (ReadSpd5118Temp(addr, out tempC)) return true;
+            rejectNote = string.Format("0x{0:X2}:temp-invalid", addr);
+            return false;
         }
 
         private bool ReadSpd5118Temp(byte addr, out float tempC)
@@ -518,9 +595,12 @@ namespace TempPulse
                 _inBuf[off + i] = (byte)((value >> (i * 8)) & 0xFF);
         }
 
+        private int _lastIoError;
+
         private bool SmbusXferRead(byte addr7, byte cmd, ulong protocol, out uint value)
         {
             value = 0;
+            _lastIoError = 0;
             if (_handle == INVALID_HANDLE_VALUE) return false;
 
             WriteArg64(0, addr7);
@@ -540,7 +620,10 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (!ok || returned < 4)
+            {
+                if (!ok) _lastIoError = Marshal.GetLastWin32Error();
                 return false;
+            }
 
             value = (uint)(returned >= 8
                 ? (BitConverter.ToUInt64(_outBuf, 0) & 0xFFFFFFFFUL)
