@@ -967,6 +967,26 @@ class Checks
             string prRep2 = HardwareReport.Format(prSnap, prInfo, "--");
             Check(prRep2.Contains("smbus=partial, slots=1/2") && !prRep2.Contains("(detected="), "partial RAM (1 valid of 2 detected)");
         }
+
+        // Windows WMI Wear disk health: explicit Windows WMI source (never SATA SMART 202, never fake SMART warning)
+        {
+            var wmiOk = DiskHealth.FromWmiWear((byte)12);
+            Check(wmiOk.Available && wmiOk.Source == DiskHealthSource.WindowsWmi && wmiOk.Remaining == 88 &&
+                wmiOk.WarningText(true) == "" && !wmiOk.Nvme, "WMI Wear valid 12% -> 88% remaining");
+            Check(!DiskHealth.FromWmiWear(null).Available && !DiskHealth.FromWmiWear(105).Available &&
+                !DiskHealth.FromWmiWear(-1).Available, "WMI Wear rejects null/out-of-range");
+            var wmiSnap = new SystemSnapshot {
+                Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU"),
+                Drives = new System.Collections.Generic.List<SensorMetric>()
+            };
+            var d = new SensorMetric("disk", "SSD", "Intel VMD NVMe");
+            d.UpdateTemp(38, "");
+            d.Health = wmiOk;
+            wmiSnap.Drives.Add(d);
+            string wmiRep = HardwareReport.Format(wmiSnap, new ReportState(), "--");
+            Check(wmiRep.Contains("Windows WMI") && !wmiRep.Contains("SATA SMART 202") && !wmiRep.Contains("SMART warning"),
+                "WMI Wear report uses explicit Windows WMI source");
+        }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

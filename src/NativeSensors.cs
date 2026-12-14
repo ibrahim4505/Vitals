@@ -123,19 +123,47 @@ namespace TempPulse
         }
     }
 
+    internal enum DiskHealthSource
+    {
+        None = 0,
+        NvmeSmart = 1,
+        SataSmart202 = 2,
+        WindowsWmi = 3
+    }
+
     // Remaining rated endurance and controller warnings are independent of capacity and temperature.
     internal struct DiskHealth
     {
-        public readonly bool Available, Nvme;
+        public readonly bool Available;
+        public readonly DiskHealthSource Source;
         public readonly int Used, Warning;
+        public bool Nvme { get { return Source == DiskHealthSource.NvmeSmart; } }
         public int Remaining { get { return Math.Max(0, 100 - Used); } }
 
         internal DiskHealth(int used, int warning, bool nvme)
+            : this(used, warning, nvme ? DiskHealthSource.NvmeSmart : DiskHealthSource.SataSmart202)
         {
-            Available = true;
+        }
+
+        internal DiskHealth(int used, int warning, DiskHealthSource source)
+        {
+            Available = source != DiskHealthSource.None;
+            Source = source;
             Used = used;
             Warning = warning;
-            Nvme = nvme;
+        }
+
+        internal static DiskHealth FromWmiWear(object wearObj)
+        {
+            if (wearObj == null) return new DiskHealth();
+            try
+            {
+                int used = Convert.ToInt32(wearObj);
+                if (used >= 0 && used <= 100)
+                    return new DiskHealth(used, 0, DiskHealthSource.WindowsWmi);
+            }
+            catch { }
+            return new DiskHealth();
         }
 
         internal string LifeText(bool en)
@@ -3952,8 +3980,11 @@ namespace TempPulse
             }
 
             // Tier 4: Windows Storage WMI (MSFT_StorageReliabilityCounter) — handles Intel VMD / RST / RAID
-            if (TryReadStorageReliabilityTempWmi(physicalDriveIndex, out tempC))
+            if (TryReadStorageReliabilityTempWmi(physicalDriveIndex, out tempC, ref health))
+            {
+                drive.Metric.Health = health;
                 return true;
+            }
 
             return false;
         }
@@ -4212,7 +4243,7 @@ namespace TempPulse
             return false;
         }
 
-        private static bool TryReadStorageReliabilityTempWmi(int physicalDriveIndex, out float tempC)
+        private static bool TryReadStorageReliabilityTempWmi(int physicalDriveIndex, out float tempC, ref DiskHealth health)
         {
             tempC = 0f;
             try
@@ -4220,7 +4251,7 @@ namespace TempPulse
                 string[] queries =
                 {
                     "ASSOCIATORS OF {MSFT_PhysicalDisk.DeviceId='" + physicalDriveIndex + "'} WHERE ResultClass=MSFT_StorageReliabilityCounter",
-                    "SELECT Temperature FROM MSFT_StorageReliabilityCounter WHERE DeviceId='" + physicalDriveIndex + "'"
+                    "SELECT Temperature, Wear FROM MSFT_StorageReliabilityCounter WHERE DeviceId='" + physicalDriveIndex + "'"
                 };
                 for (int q = 0; q < queries.Length; q++)
                 {
@@ -4240,6 +4271,8 @@ namespace TempPulse
                                         if (t > 0 && t < 120)
                                         {
                                             tempC = t;
+                                            try { health = DiskHealth.FromWmiWear(obj["Wear"]); }
+                                            catch { health = new DiskHealth(); }
                                             return true;
                                         }
                                     }

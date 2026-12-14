@@ -264,9 +264,14 @@ namespace TempPulse
                     if (s.Drives[i] == null) continue;
                     DiskHealth health = s.Drives[i].Health;
                     if (health.Available)
-                        row((en ? "Disk endurance " : "Disk ömrü ") + (i + 1), health.LifeText(en) +
-                            (health.Nvme ? "  ·  NVMe SMART  " + health.WarningText(en) +
-                                " (0x" + health.Warning.ToString("X2") + ")" : "  ·  SATA SMART 202"));
+                    {
+                        string srcSuffix = health.Source == DiskHealthSource.NvmeSmart
+                            ? "  ·  NVMe SMART  " + health.WarningText(en) + " (0x" + health.Warning.ToString("X2") + ")"
+                            : health.Source == DiskHealthSource.WindowsWmi
+                                ? "  ·  Windows WMI"
+                                : "  ·  SATA SMART 202";
+                        row((en ? "Disk endurance " : "Disk ömrü ") + (i + 1), health.LifeText(en) + srcSuffix);
+                    }
                 }
 
             b.Append(en ? "\r\n[Access and drivers]\r\n" : "\r\n[Erişim ve sürücüler]\r\n");
