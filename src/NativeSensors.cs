@@ -2246,6 +2246,13 @@ namespace TempPulse
                 offset + (long)stride * count <= capacity;
         }
 
+        // HWiNFO sensor section elements are 264 bytes (ID + Inst + 128 orig + 128 user name).
+        internal static bool FitsHwInfoSensors(long capacity, uint offset, uint stride, uint count)
+        {
+            return offset >= 44 && stride >= 264 && count > 0 && count <= 4096 &&
+                offset + (long)stride * count <= capacity;
+        }
+
         internal static bool FitsAfterburner(long capacity, uint header, uint stride, uint count)
         {
             return header >= 24 && stride >= 1304 && count > 0 && count <= 2048 &&
@@ -3047,6 +3054,29 @@ namespace TempPulse
             Snapshot.GpuVramTempSource = vramSrc;
         }
 
+        private static string NormalizeGpuModelKey(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.ToUpperInvariant();
+            // Strip HWiNFO section prefix like "GPU [#0]:" or "GPU #0:"
+            int colon = s.IndexOf(':');
+            if (colon >= 0 && colon < 16 && s.IndexOf("GPU", 0, colon, StringComparison.Ordinal) >= 0)
+                s = s.Substring(colon + 1);
+            s = s.Replace("(TM)", " ").Replace("(R)", " ").Replace("™", " ").Replace("®", " ");
+            string[] rawTokens = s.Split(new[] { ' ', '-', '_', '/', '(', ')', '[', ']', ',', ':' }, StringSplitOptions.RemoveEmptyEntries);
+            var kept = new List<string>(rawTokens.Length);
+            for (int i = 0; i < rawTokens.Length; i++)
+            {
+                string t = rawTokens[i];
+                if (t == "NVIDIA" || t == "GEFORCE" || t == "AMD" || t == "INTEL" ||
+                    t == "CORPORATION" || t == "CORP" || t == "GPU" || t == "LAPTOP" ||
+                    t == "MOBILE" || t == "SERIES" || t == "EDITION" || t == "FAMILY")
+                    continue;
+                kept.Add(t);
+            }
+            return string.Join(" ", kept.ToArray());
+        }
+
         internal static bool HwInfoGpuSectionMatches(string activeGpuName, string sectionName)
         {
             if (string.IsNullOrEmpty(activeGpuName) || string.IsNullOrEmpty(sectionName)) return false;
@@ -3066,24 +3096,30 @@ namespace TempPulse
             if (gpuIntel && (!secIntel || secNv || secAmd)) return false;
             if (!gpuNv && !gpuAmd && !gpuIntel) return false;
 
-            // If active GPU has a model number (e.g. 5070, 3060, 7900, A770), ensure section matches it when section also has digits
-            string[] tokens = gpu.Split(new[] { ' ', '-', '_', '/', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < tokens.Length; i++)
-            {
-                string tok = tokens[i];
-                if (tok.Length >= 4 && tok.Length <= 5 && char.IsDigit(tok[tok.Length - 1]) && char.IsDigit(tok[tok.Length - 2]))
-                {
-                    if (!sec.Contains(tok)) return false;
-                }
-            }
-            return true;
+            string gpuKey = NormalizeGpuModelKey(activeGpuName);
+            string secKey = NormalizeGpuModelKey(sectionName);
+            if (gpuKey.Length == 0 || secKey.Length == 0) return false;
+            return string.Equals(gpuKey, secKey, StringComparison.Ordinal);
         }
 
         internal static bool IsAfterburnerHotSpotLabel(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
+            if (name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (name.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) < 0) return false;
             return name.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    name.IndexOf("Hotspot", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static bool IsAfterburnerVramTempLabel(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return name.IndexOf("VRAM temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("GPU memory temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.Equals("Memory temperature", StringComparison.OrdinalIgnoreCase);
         }
 
         private void TryReadFallbackGpuExtraTemps(
@@ -3117,7 +3153,7 @@ namespace TempPulse
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
                         uint numReadings = acc.ReadUInt32(40);
-                        if (FitsHwInfo(acc.Capacity, offSensors, szSensor, numSensors) &&
+                        if (FitsHwInfoSensors(acc.Capacity, offSensors, szSensor, numSensors) &&
                             FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         {
                             for (uint i = 0; i < numReadings; i++)
@@ -3160,7 +3196,8 @@ namespace TempPulse
             }
             catch { }
 
-            if (!foundHs || !foundVram)
+            // Legacy MAHM entries have no adapter identity; only use on verified single-GPU systems.
+            if (_videoAdapterCount == 1 && (!foundHs || !foundVram))
             {
                 try
                 {
@@ -3182,15 +3219,14 @@ namespace TempPulse
                                     if (len < 0) len = 260;
                                     string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
 
-                                    // Reject ambiguous "GPU temperature 2"; require explicit Hot Spot / VRAM label
+                                    // Reject ambiguous "GPU temperature 2" and non-GPU labels like "CPU Hot Spot"
                                     if (!foundHs && IsAfterburnerHotSpotLabel(name))
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
                                         if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 5f && val <= 130f)
                                         { foundHs = true; fHs = val; fHsSrc = "Afterburner"; }
                                     }
-                                    else if (!foundVram && (name.IndexOf("Memory temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                            name.IndexOf("VRAM temperature", StringComparison.OrdinalIgnoreCase) >= 0))
+                                    else if (!foundVram && IsAfterburnerVramTempLabel(name))
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
                                         if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 5f && val <= 130f)

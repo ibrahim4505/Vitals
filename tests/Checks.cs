@@ -1227,8 +1227,20 @@ class Checks
             Check(!NativeSensorEngine.HwInfoGpuSectionMatches("NVIDIA GeForce RTX 5070", "GPU [#0]: NVIDIA GeForce RTX 3060"), "HWiNFO section rejects different NVIDIA model");
             Check(NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7800 XT", "GPU [#0]: AMD Radeon RX 7800 XT"), "HWiNFO section matches AMD Radeon GPU");
             Check(!NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7800 XT", "GPU [#1]: Intel UHD Graphics"), "HWiNFO section rejects Intel iGPU when AMD GPU is active");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("NVIDIA GeForce RTX 4070", "GPU [#0]: NVIDIA GeForce RTX 4070 Ti"), "HWiNFO section distinguishes RTX 4070 from RTX 4070 Ti");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7600S", "GPU [#1]: AMD Radeon(TM) Graphics"), "HWiNFO section rejects Radeon iGPU when RX 7600S is active");
+            Check(NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7600S", "GPU [#0]: AMD Radeon RX 7600S"), "HWiNFO section matches exact RX 7600S");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7800 XT", "GPU [#0]: AMD Radeon RX 7800"), "HWiNFO section distinguishes RX 7800 XT from RX 7800");
             Check(NativeSensorEngine.IsAfterburnerHotSpotLabel("GPU Hot Spot temperature"), "Afterburner accepts explicit Hot Spot label");
             Check(!NativeSensorEngine.IsAfterburnerHotSpotLabel("GPU temperature 2"), "Afterburner rejects ambiguous GPU temperature 2 label");
+            Check(!NativeSensorEngine.IsAfterburnerHotSpotLabel("CPU Hot Spot"), "Afterburner rejects CPU Hot Spot label");
+            Check(!NativeSensorEngine.IsAfterburnerHotSpotLabel("Hot Spot"), "Afterburner rejects Hot Spot without GPU qualifier");
+            Check(NativeSensorEngine.IsAfterburnerVramTempLabel("VRAM temperature") && NativeSensorEngine.IsAfterburnerVramTempLabel("Memory temperature"), "Afterburner accepts GPU VRAM temp labels");
+            Check(!NativeSensorEngine.IsAfterburnerVramTempLabel("CPU Memory temperature") && !NativeSensorEngine.IsAfterburnerVramTempLabel("DIMM temperature"), "Afterburner rejects CPU/DIMM memory temp labels");
+            Check(NativeSensorEngine.FitsHwInfoSensors(44 + 264 * 4, 44, 264, 4), "FitsHwInfoSensors accepts standard 264-byte HWiNFO sensor entries");
+            Check(!NativeSensorEngine.FitsHwInfoSensors(44 + 264 * 4, 44, 263, 4), "FitsHwInfoSensors rejects undersized 263-byte sensor entries");
+            Check(NativeSensorEngine.FitsHwInfo(44 + 264 * 4 + 292 * 8, 44 + 264 * 4, 292, 8), "FitsHwInfo accepts standard 292-byte HWiNFO reading entries");
+            Check(!NativeSensorEngine.FitsHwInfo(44 + 264 * 4 + 292 * 8, 44 + 264 * 4, 291, 8), "FitsHwInfo rejects undersized 291-byte reading entries");
 
             Check(NvApiFanReader.IsValidNvApiThermalC(37.3f) && NvApiFanReader.IsValidNvApiThermalC(105f), "valid NVAPI thermal readings accepted");
             Check(!NvApiFanReader.IsValidNvApiThermalC(255f) && !NvApiFanReader.IsValidNvApiThermalC(0f) && !NvApiFanReader.IsValidNvApiThermalC(float.NaN), "Blackwell 255C sentinel and invalid temps rejected");
