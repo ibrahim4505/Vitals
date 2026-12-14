@@ -1663,9 +1663,13 @@ namespace TempPulse
             try
             {
                 screenDc = GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) return;
                 memDc = CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero) return;
                 hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
+                if (hBitmap == IntPtr.Zero) return;
                 oldBitmap = SelectObject(memDc, hBitmap);
+                if (oldBitmap == IntPtr.Zero) return;
 
                 bool updated = UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
                 if (!updated && IsHandleCreated)

@@ -344,7 +344,7 @@ class Checks
             string text = HardwareReport.Format(s, info, "10 (build 19045)");
             string build = HardwareReport.BuildId;
             Check(System.Text.RegularExpressions.Regex.IsMatch(build, @"\A(git|src|exe)-[0-9a-f]{12}\z"), "safe build ID");
-            Check(text.StartsWith("VITALS PC  v0.6.0 Beta  /  Hardware report\r\n" +
+            Check(text.StartsWith("VITALS PC  v" + UpdateChecker.CurrentVersion + " Beta  /  Hardware report\r\n" +
                 "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
@@ -371,7 +371,7 @@ class Checks
             info.Model = "ASUS TUF Gaming F15 FX506HM";
             UiText.English = false;
             string tr = HardwareReport.Format(s, info, "11 (build 22631)");
-            Check(tr.StartsWith("VITALS PC  v0.6.0 Beta  /  Donanım raporu\r\n" +
+            Check(tr.StartsWith("VITALS PC  v" + UpdateChecker.CurrentVersion + " Beta  /  Donanım raporu\r\n" +
                 "Vitals derlemesi".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "same build in Turkish");
             Check(tr.Contains(info.Model) && tr.Contains("Donanım raporu"), "localized model preview");
             Check(tr.Contains("RAM 2  46°C") && tr.Contains("HWiNFO, smbus=bus-busy, slots=1"), "dual RAM with fallback");
@@ -941,6 +941,8 @@ class Checks
         Check(OverlayForm.RectsOverlap(-1920, 0, -170, 28, -1920, 0, 0, 1080), "negative left monitor overlap detected");
         Check(!OverlayForm.RectsOverlap(-1920, 0, -170, 28, 0, 0, 1920, 1080), "other monitor window does not cover left HUD");
         Check(!OverlayForm.RectsOverlap(0, 0, 0, 28, 0, 0, 1920, 1080), "empty HUD rect never overlaps");
+        Version curVer;
+        Check(UpdateChecker.TryParseLooseVersion(UpdateChecker.CurrentVersion, out curVer) && curVer >= new Version(0, 7, 0), "centralized CurrentVersion valid");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }
