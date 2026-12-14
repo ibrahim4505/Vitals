@@ -245,7 +245,8 @@ namespace TempPulse
                     ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
                     : info.Slots.ToString();
                 ramMeta = (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel;
-                if (!s.RamTempAvailable && !string.IsNullOrEmpty(info.SmbusDetail))
+                if (!string.IsNullOrEmpty(info.SmbusDetail) &&
+                    (!s.RamTempAvailable || info.SmbusDetail.IndexOf("rollback", StringComparison.OrdinalIgnoreCase) >= 0))
                     ramMeta += ", " + info.SmbusDetail;
             }
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable, ramMeta));

@@ -1067,50 +1067,81 @@ class Checks
                 !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x00, 0x08), "reject non-legacy/reserved MR11 bits");
             Check(!PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x51, 0x00, 0x07) &&
                 !PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, 0x00, 0x18, 0x07), "require both MR0=0 and MR1=0");
-            // Verified-model allowlist: automatic MR11 write disabled on unverified devices
-            Check(PawnIoRamTemp.IsVerifiedMr11ResetModel("ASUS TUF Gaming A15 FA506NC") &&
-                !PawnIoRamTemp.IsVerifiedMr11ResetModel("Generic Unknown DDR5 Laptop"), "MR11 write restricted to verified models");
+            // Verified-hardware allowlist: exact ASUS vendor + FA506NC match (rejects FA506NCR, FA506NCG, non-ASUS, empty)
+            Check(PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NC") &&
+                PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUSTeK COMPUTER INC.", "FA506NC") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCR") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA506NCG") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("Other", "Other FA506NCXYZ") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("ASUS", "ASUS TUF Gaming A15 FA507NU") &&
+                !PawnIoRamTemp.IsVerifiedMr11ResetHardware("", "ASUS TUF Gaming A15 FA506NC"), "exact ASUS FA506NC MR11 allowlist");
             // Recovery success path: writes 0x00 to 0x0B once, re-reads 0x51/0x18 -> returns true without rollback
             byte mockMr11 = 0x07;
             byte triedMask = 0;
+            bool halted = false;
             int writeCount = 0;
             string rNote;
-            bool okRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, 0x00, 0x00, mockMr11,
+            bool okRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, ref halted, 0x00, 0x00, mockMr11,
                 reg => reg == 0x00 ? (byte?)(mockMr11 == 0 ? 0x51 : 0x00) : reg == 0x01 ? (byte?)(mockMr11 == 0 ? 0x18 : 0x00) : null,
                 (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
-            Check(okRec && mockMr11 == 0x00 && writeCount == 1 && rNote == "mr11-reset-ok", "SPD5118 MR11 page-0 recovery succeeds once");
+            Check(okRec && mockMr11 == 0x00 && writeCount == 1 && !halted && rNote == "mr11-reset-ok", "SPD5118 MR11 page-0 recovery succeeds once");
             // Repeat attempt on same address blocked by triedMask (0 extra writes)
-            bool repeatRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, 0x00, 0x00, 0x07,
+            bool repeatRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref triedMask, ref halted, 0x00, 0x00, 0x07,
                 reg => (byte?)0x00, (reg, val) => { writeCount++; return true; }, out rNote);
             Check(!repeatRec && writeCount == 1 && rNote == "mr11-already-tried", "per-address mask prevents repeat MR11 writes");
             // Disabled on unverified device (allowWrite=false -> 0 writes)
             byte maskUnv = 0;
+            bool haltUnv = false;
             int unvWrites = 0;
-            Check(!PawnIoRamTemp.TryRecoverSpd5118Page0(false, true, 0x50, ref maskUnv, 0x00, 0x00, 0x07,
+            Check(!PawnIoRamTemp.TryRecoverSpd5118Page0(false, true, 0x50, ref maskUnv, ref haltUnv, 0x00, 0x00, 0x07,
                 reg => (byte?)0x00, (reg, val) => { unvWrites++; return true; }, out rNote) && unvWrites == 0, "unverified device never writes MR11");
-            // Rollback path: if device does NOT become 0x5118, restore original MR11=0x07 immediately
+            // Rollback path with read-back verification: restores MR11=0x07 AND confirms 0x0B reads back 0x07
             mockMr11 = 0x07;
             byte maskRb = 0;
+            bool haltRb = false;
             writeCount = 0;
-            bool badRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRb, 0x00, 0x00, mockMr11,
-                reg => (byte?)0xFF,
+            bool badRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRb, ref haltRb, 0x00, 0x00, mockMr11,
+                reg => reg == 0x0B ? (byte?)mockMr11 : (byte?)0xFF,
                 (reg, val) => { writeCount++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
-            Check(!badRec && mockMr11 == 0x07 && writeCount == 2 && rNote == "mr11-rollback", "non-SPD5118 rolls back original MR11");
-            // Rollback failure explicitly reported as mr11-rollback-failed
+            Check(!badRec && mockMr11 == 0x07 && writeCount == 2 && !haltRb && rNote == "mr11-rollback", "non-SPD5118 rolls back and verifies MR11");
+            // Rollback write returns true, BUT register stayed at 0x00 on read-back -> unverified rollback HALTS all further writes!
+            byte stuckMr11 = 0x07;
+            byte maskStuck = 0;
+            bool haltStuck = false;
+            int stuckWrites = 0;
+            bool unvRb = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskStuck, ref haltStuck, 0x00, 0x00, stuckMr11,
+                reg => reg == 0x0B ? (byte?)stuckMr11 : (byte?)0xFF,
+                (reg, val) => { stuckWrites++; if (stuckWrites == 1) stuckMr11 = 0x00; return true; }, out rNote);
+            Check(!unvRb && haltStuck && rNote == "mr11-rollback-unverified", "unverified MR11 rollback halts further writes");
+            // Second address (0x51) is blocked once writeHalted=true (0 writes)
+            bool blockedNext = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x51, ref maskStuck, ref haltStuck, 0x00, 0x00, 0x07,
+                reg => (byte?)0x00, (reg, val) => { stuckWrites++; return true; }, out rNote);
+            Check(!blockedNext && stuckWrites == 2, "halted state blocks writes on remaining addresses");
+            // Rollback write failure explicitly reported as mr11-rollback-failed and halts writes
             byte maskRbFail = 0;
+            bool haltRbFail = false;
             int rbCalls = 0;
-            bool failRb = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRbFail, 0x00, 0x00, 0x07,
+            bool failRb = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskRbFail, ref haltRbFail, 0x00, 0x00, 0x07,
                 reg => (byte?)0xFF,
                 (reg, val) => { rbCalls++; return rbCalls == 1; }, out rNote);
-            Check(!failRb && rbCalls == 2 && rNote == "mr11-rollback-failed", "failed MR11 rollback reports distinct code");
-            // Exception during post-write read STILL executes rollback safely
+            Check(!failRb && rbCalls == 2 && haltRbFail && rNote == "mr11-rollback-failed", "failed MR11 rollback reports distinct code and halts");
+            // Exception during post-write read STILL executes rollback + read-back verify safely
             mockMr11 = 0x07;
             byte maskEx = 0;
+            bool haltEx = false;
             int exWrites = 0;
-            bool exRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskEx, 0x00, 0x00, mockMr11,
-                reg => { throw new InvalidOperationException("sim-io-fault"); },
+            bool exRec = PawnIoRamTemp.TryRecoverSpd5118Page0(true, true, 0x50, ref maskEx, ref haltEx, 0x00, 0x00, mockMr11,
+                reg => { if (reg == 0x0B) return (byte?)mockMr11; throw new InvalidOperationException("sim-io-fault"); },
                 (reg, val) => { exWrites++; if (reg == 0x0B) mockMr11 = val; return true; }, out rNote);
-            Check(!exRec && mockMr11 == 0x07 && exWrites == 2 && rNote == "mr11-read-err-rollback", "exception during MR11 verify still rolls back");
+            Check(!exRec && mockMr11 == 0x07 && exWrites == 2 && !haltEx && rNote == "mr11-read-err-rollback", "exception during MR11 verify still rolls back and verifies");
+            // Sticky rollback error stays visible in HardwareReport even when another DIMM succeeds
+            var stickySnap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 5 7535HS"), Gpu = new SensorMetric("gpu", "GPU", "RTX 3050") };
+            var oneGood = new RamSamples(); oneGood.Add(1, 44);
+            stickySnap.UpdateRamTemps(44, oneGood);
+            string stickyRep = HardwareReport.Format(stickySnap, new ReportState {
+                Modules = 2, Slots = 1, Smbus = "ok", RamSource = "PawnIO", SmbusDetail = "0x50:mr11-rollback-unverified"
+            }, "--");
+            Check(stickyRep.Contains("0x50:mr11-rollback-unverified"), "sticky MR11 rollback error preserved even when other DIMM succeeds");
 
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {

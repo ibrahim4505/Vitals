@@ -78,9 +78,11 @@ namespace TempPulse
         public bool ScanCompleted { get { return _scanComplete; } }
         public int DetectedSensorCount { get { return _slots.Count; } }
         public string ScanDetail { get; private set; }
+        public string StickyWriteError { get; private set; }
         internal bool IsDdr5;
         internal bool AllowMr11Page0Reset;
         private byte _mr11TriedMask;
+        private bool _mr11WriteHalted;
 
         public PawnIoRamTemp(bool isDdr5 = false, int expectedModules = 0, bool allowMr11Reset = false)
         {
@@ -96,12 +98,33 @@ namespace TempPulse
             TryInitialize();
         }
 
-        // Keep automatic MR11 page-0 writes restricted to physically verified models;
-        // unverified DDR5 systems stay strictly read-only and surface MR0/MR1/MR11 diagnostics.
-        internal static bool IsVerifiedMr11ResetModel(string model)
+        // Strict exact manufacturer + model allowlist from WMI ComputerSystem/BaseBoard (never machine name).
+        // Unverified DDR5 systems stay 100% read-only and surface MR0/MR1/MR11 diagnostics.
+        internal static bool IsVerifiedMr11ResetHardware(string vendor, string model)
         {
-            if (string.IsNullOrWhiteSpace(model)) return false;
-            return model.IndexOf("FA506NC", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (string.IsNullOrWhiteSpace(vendor) || string.IsNullOrWhiteSpace(model)) return false;
+            string v = vendor.Trim();
+            bool isAsus = v.StartsWith("ASUS", StringComparison.OrdinalIgnoreCase) ||
+                v.StartsWith("ASUSTeK", StringComparison.OrdinalIgnoreCase);
+            if (!isAsus) return false;
+            string m = CollapseSpaces(model);
+            return string.Equals(m, "ASUS TUF Gaming A15 FA506NC", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(m, "TUF Gaming A15 FA506NC", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(m, "FA506NC", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string CollapseSpaces(string s)
+        {
+            var sb = new StringBuilder(s.Length);
+            bool prevSpace = true;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsWhiteSpace(c)) { if (!prevSpace) { sb.Append(' '); prevSpace = true; } }
+                else { sb.Append(c); prevSpace = false; }
+            }
+            if (sb.Length > 0 && sb[sb.Length - 1] == ' ') sb.Length--;
+            return sb.ToString();
         }
 
         private void DetectVendor()
@@ -471,15 +494,15 @@ namespace TempPulse
             return isDdr5 && mr0 == 0x00 && mr1 == 0x00 && (mr11 & 0xF8) == 0 && (mr11 & 0x07) != 0;
         }
 
-        // Attempts one-time MR11=0x00 page selection under SMBus mutex with exception-safe verified rollback.
-        // Callers pass a per-address bitmask ref so each address is attempted at most once across scan retries.
+        // Attempts one-time MR11=0x00 page selection under SMBus mutex with read-back verified rollback.
+        // If rollback fails or read-back does not confirm original MR11, sets writeHalted=true so all further writes stop.
         internal static bool TryRecoverSpd5118Page0(
-            bool allowWrite, bool isDdr5, byte addr, ref byte triedMask,
+            bool allowWrite, bool isDdr5, byte addr, ref byte triedMask, ref bool writeHalted,
             byte mr0, byte mr1, byte mr11,
             Func<byte, byte?> readReg, Func<byte, byte, bool> writeReg, out string note)
         {
             note = null;
-            if (!allowWrite || !ShouldTrySpd5118Page0Reset(isDdr5, mr0, mr1, mr11)) return false;
+            if (!allowWrite || writeHalted || !ShouldTrySpd5118Page0Reset(isDdr5, mr0, mr1, mr11)) return false;
             int bitIdx = addr - 0x50;
             if (bitIdx < 0 || bitIdx > 7) return false;
             byte bit = (byte)(1 << bitIdx);
@@ -512,12 +535,34 @@ namespace TempPulse
             {
                 if (!confirmed)
                 {
-                    bool rolledBack = false;
-                    try { rolledBack = writeReg(0x0B, mr11); }
-                    catch { rolledBack = false; }
-                    note = rolledBack
-                        ? (readThrew ? "mr11-read-err-rollback" : "mr11-rollback")
-                        : (readThrew ? "mr11-read-err-rollback-failed" : "mr11-rollback-failed");
+                    bool writeOk = false;
+                    bool readBackOk = false;
+                    try
+                    {
+                        writeOk = writeReg(0x0B, mr11);
+                        if (writeOk)
+                        {
+                            byte? verify = readReg(0x0B);
+                            readBackOk = verify.HasValue && verify.Value == mr11;
+                        }
+                    }
+                    catch
+                    {
+                        writeOk = false;
+                        readBackOk = false;
+                    }
+
+                    if (writeOk && readBackOk)
+                    {
+                        note = readThrew ? "mr11-read-err-rollback" : "mr11-rollback";
+                    }
+                    else
+                    {
+                        writeHalted = true;
+                        note = !writeOk
+                            ? (readThrew ? "mr11-read-err-rollback-failed" : "mr11-rollback-failed")
+                            : (readThrew ? "mr11-read-err-rollback-unverified" : "mr11-rollback-unverified");
+                    }
                 }
             }
 
@@ -549,12 +594,15 @@ namespace TempPulse
                     if (readSecond && hasMr11)
                     {
                         string resetNote;
+                        bool prevHalted = _mr11WriteHalted;
                         bool recovered = TryRecoverSpd5118Page0(
-                            AllowMr11Page0Reset, IsDdr5, addr, ref _mr11TriedMask,
+                            AllowMr11Page0Reset, IsDdr5, addr, ref _mr11TriedMask, ref _mr11WriteHalted,
                             mr0, mr1, mr11,
                             reg => { byte v; return ReadByteData(addr, reg, out v) ? (byte?)v : null; },
                             (reg, val) => WriteByteData(addr, reg, val),
                             out resetNote);
+                        if (!prevHalted && _mr11WriteHalted && StickyWriteError == null && resetNote != null)
+                            StickyWriteError = string.Format("0x{0:X2}:{1}", addr, resetNote);
                         if (recovered)
                         {
                             mr0 = 0x51;

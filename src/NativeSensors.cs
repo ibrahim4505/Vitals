@@ -745,6 +745,8 @@ namespace TempPulse
         private string _deviceName = "PC";
         private string _deviceShortName = "PC";
         private string _boardVendor = "";
+        private string _wmiVendor = "";
+        private string _wmiModel = "";
         private bool _isDesktop;
         private bool _isIntegratedGpu;
         private long _lastHwInfoCpuTempProbeTicks;
@@ -805,7 +807,7 @@ namespace TempPulse
             DetectCpuTdpProfile();
             DetectRamSpec();
             bool isDdr5 = string.Equals(Snapshot.RamType, "DDR5", StringComparison.OrdinalIgnoreCase);
-            bool allowMr11 = PawnIoRamTemp.IsVerifiedMr11ResetModel(_deviceName);
+            bool allowMr11 = PawnIoRamTemp.IsVerifiedMr11ResetHardware(_wmiVendor, _wmiModel);
             _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms), allowMr11);
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
@@ -1141,7 +1143,7 @@ namespace TempPulse
                 info.Modules = _installedDimms;
                 info.Slots = _ramTempReader.DetectedSensorCount;
                 info.Smbus = _ramTempReader.Status;
-                info.SmbusDetail = _ramTempReader.ScanDetail;
+                info.SmbusDetail = _ramTempReader.StickyWriteError ?? _ramTempReader.ScanDetail;
                 info.Pch = _pchTempReader.Status;
                 if (_pawnIo != null) info.RaplStatus = _pawnIo.Status;
                 info.GpuDiag = SelectGpuDiag(
@@ -1204,6 +1206,8 @@ namespace TempPulse
 
             _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
             _boardVendor = bbVendor ?? "";
+            _wmiVendor = !string.IsNullOrEmpty(csVendor) ? csVendor : (bbVendor ?? "");
+            _wmiModel = !IsPlaceholderHardwareString(csModel) ? CleanDuplicatedModelSuffix(csModel) : "";
 
             string chosen = "";
             bool hasModel = true;
