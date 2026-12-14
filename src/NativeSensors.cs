@@ -579,6 +579,7 @@ namespace TempPulse
         }
 
         // NVML v2 separates firmware/driver reserved memory from app-used memory: total == used + free + reserved.
+        // When the exact sum holds, use usable capacity (total - reserved) as denominator so 100% matches free == 0.
         internal bool SetNvmlVramV2(ulong total, ulong used, ulong free, ulong reserved)
         {
             if (total == 0 || total == ulong.MaxValue || used > total || reserved > total - used || free > total - used - reserved)
@@ -587,7 +588,8 @@ namespace TempPulse
                 VramUsedGb = VramTotalGb = VramPercent = 0;
                 return false;
             }
-            return SetNvmlVram(total, used, free);
+            ulong denom = (free == total - used - reserved && reserved < total) ? (total - reserved) : total;
+            return SetNvmlVram(denom, used, free);
         }
 
         internal void SetCounterVram(float used, float dedicatedCapacity, bool shared)

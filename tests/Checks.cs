@@ -911,12 +911,17 @@ class Checks
         const ulong MiB = 1024UL * 1024UL;
         var v2Snap = new SystemSnapshot();
         Check(v2Snap.SetNvmlVramV2(6144 * MiB, 0, 5994 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
-            v2Snap.VramUsedGb == 0f && v2Snap.VramPercent == 0f, "NVML v2 0% idle with 150 MiB reserved");
+            v2Snap.VramUsedGb == 0f && Math.Abs(v2Snap.VramTotalGb - (5994f / 1024f)) < 0.01f && v2Snap.VramPercent == 0f, "NVML v2 0% idle uses usable total (total - reserved)");
+        Check(v2Snap.SetNvmlVramV2(6144 * MiB, 5994 * MiB, 0, 150 * MiB) && v2Snap.VramAvailable &&
+            Math.Abs(v2Snap.VramTotalGb - (5994f / 1024f)) < 0.01f && Math.Abs(v2Snap.VramPercent - 100f) < 0.01f, "NVML v2 100% full with reserved hits 100%");
         Check(v2Snap.SetNvmlVramV2(6144 * MiB, 6144 * MiB, 0, 0) && v2Snap.VramAvailable &&
             Math.Abs(v2Snap.VramPercent - 100f) < 0.01f, "NVML v2 100% full boundary");
         Check(v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 1898 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
-            Math.Abs(v2Snap.VramUsedGb - 4.0f) < 0.01f, "NVML v2 does not double-subtract reserved");
+            Math.Abs(v2Snap.VramUsedGb - 4.0f) < 0.01f && Math.Abs(v2Snap.VramTotalGb - (5994f / 1024f)) < 0.01f, "NVML v2 does not double-subtract reserved and reports usable total");
+        Check(v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 1800 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
+            Math.Abs(v2Snap.VramTotalGb - 6.0f) < 0.01f, "NVML v2 falls back to physical total when used+free+reserved < total");
         Check(!v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 2000 * MiB, 150 * MiB) && !v2Snap.VramAvailable, "NVML v2 rejects used+free+reserved > total");
+        Check(!v2Snap.SetNvmlVramV2(6144 * MiB, 0, 0, 6144 * MiB) || v2Snap.VramTotalGb == 6.0f, "NVML v2 guards reserved == total against zero denominator");
 
         // Persistent DIBSection HUD surface: reuse across frames, resize/scale changes, and zero GDI leaks
         {
