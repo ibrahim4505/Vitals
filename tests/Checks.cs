@@ -947,6 +947,26 @@ class Checks
             PawnIoSuperIoFan.ValidateLockedChannelRpm(1450) == 1450 &&
             PawnIoSuperIoFan.ValidateLockedChannelRpm(1) < 0 &&
             PawnIoSuperIoFan.ValidateLockedChannelRpm(15000) < 0, "Super I/O locked fan keeps 0 RPM and rejects out-of-range");
+
+        // Partial RAM reporting: 2 installed modules with only 1 detected sensor OR 2 detected with 1 valid reading
+        {
+            var prSnap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+            var oneDetected = new RamSamples();
+            oneDetected.Add(0, 41);
+            prSnap.UpdateRamTemps(41, oneDetected);
+            var prInfo = new ReportState { Modules = 2, Slots = 1, Smbus = "ok", RamSource = "PawnIO" };
+            string prRep = HardwareReport.Format(prSnap, prInfo, "--");
+            Check(prRep.Contains("smbus=partial, slots=1/2 (detected=1)") &&
+                (prRep.Contains("Only some module") || prRep.Contains("Bazı RAM")), "partial RAM (1 detected of 2 installed)");
+
+            var twoDetectedOneValid = new RamSamples();
+            twoDetectedOneValid.Add(0, 41);
+            twoDetectedOneValid.Add(1, -1);
+            prSnap.UpdateRamTemps(41, twoDetectedOneValid);
+            prInfo.Slots = 2;
+            string prRep2 = HardwareReport.Format(prSnap, prInfo, "--");
+            Check(prRep2.Contains("smbus=partial, slots=1/2") && !prRep2.Contains("(detected="), "partial RAM (1 valid of 2 detected)");
+        }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

@@ -223,8 +223,17 @@ namespace TempPulse
             sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(!blocked && s.GpuPowerAvailable));
             sensor("VRAM", asleep ? "SLEEPING" : State(!blocked && s.VramAvailable, !blocked && s.VramAvailable ?
                 SystemSnapshot.MemoryText(s.VramUsedGb, s.VramTotalGb) : null));
+            int ramDetected = Math.Max(info.Slots, s.RamDetectedCount);
+            int ramValid = s.RamTempAvailable ? (s.RamValidCount > 0 ? s.RamValidCount : ramDetected) : 0;
+            int ramExpected = Math.Max(info.Modules, ramDetected);
+            bool ramPartial = s.RamTempAvailable && ramExpected > 0 && ramValid < ramExpected;
+            string smbusLabel = ramPartial && string.Equals(info.Smbus, "ok", StringComparison.OrdinalIgnoreCase)
+                ? "partial" : (info.Smbus ?? "--");
+            string slotsLabel = ramPartial
+                ? (ramValid + "/" + ramExpected + (ramDetected != ramExpected ? " (detected=" + ramDetected + ")" : ""))
+                : info.Slots.ToString();
             sensor(en ? "RAM temperature" : "RAM sıcaklığı", State(s.RamTempAvailable,
-                (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + (info.Smbus ?? "--") + ", slots=" + info.Slots));
+                (s.RamTempAvailable ? info.RamSource + ", " : "") + "smbus=" + smbusLabel + ", slots=" + slotsLabel));
             if (s.RamTempAvailable) row(en ? "RAM readings" : "RAM ölçümleri", s.RamDetails ?? s.RamDegrees ?? "--");
             string cpu = s.Cpu == null ? "" : s.Cpu.Name ?? "";
             bool amd = cpu.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -353,7 +362,11 @@ namespace TempPulse
                     : (en ? "Access denied. Try running Vitals as administrator."
                         : "Erişim reddedildi. Vitals’ı yönetici olarak çalıştırmayı dene."));
             if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2")) note("RAM", ThermalHint(info.Smbus, en));
-            if (!ramMissing && s.MultipleRamTemps && s.RamDetails != null && s.RamDetails.Contains("--"))
+            int diagRamDetected = Math.Max(info.Slots, s.RamDetectedCount);
+            int diagRamValid = s.RamTempAvailable ? (s.RamValidCount > 0 ? s.RamValidCount : diagRamDetected) : 0;
+            int diagRamExpected = Math.Max(info.Modules, diagRamDetected);
+            bool ramPartial = s.RamTempAvailable && diagRamExpected > 0 && diagRamValid < diagRamExpected;
+            if (!ramMissing && (ramPartial || (s.MultipleRamTemps && s.RamDetails != null && s.RamDetails.Contains("--"))))
                 note("RAM", en ? "Only some module temperatures are available. Reopen the report after the next scan."
                     : "Bazı RAM modüllerinin sıcaklığı okunamadı. Sonraki taramadan sonra raporu yeniden aç.");
             if (chipMissing && !chipDenied && !(serviceNote && info.Pch == "open-error-2"))

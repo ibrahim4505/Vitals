@@ -456,11 +456,15 @@ namespace TempPulse
         public string RamDetails { get; private set; }
         public string RamUnitText { get; private set; }
         public bool MultipleRamTemps { get; private set; }
+        public int RamDetectedCount { get; private set; }
+        public int RamValidCount { get; private set; }
 
         internal void UpdateRamTemps(float maximum, RamSamples samples)
         {
             RamTempAvailable = maximum >= 5f && maximum <= 115f;
             RamTempC = RamTempAvailable ? maximum : 0f;
+            RamDetectedCount = RamTempAvailable ? samples.Count : 0;
+            RamValidCount = RamTempAvailable ? samples.ValidCount : 0;
             MultipleRamTemps = RamTempAvailable && samples.Count > 1 && samples.ValidCount > 0;
             RamDetails = RamTempAvailable ? samples.Format(true) : null;
             RamDegrees = !RamTempAvailable ? "--" : MultipleRamTemps && samples.Count <= 2
