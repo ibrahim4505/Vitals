@@ -47,10 +47,13 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 | **Lenovo LOQ 15IAX9 (83GS)** | Intel i5-12600HX | RTX 4050 Laptop | ✅ DDR5 (2/2) | ➖ BIOS/433 | ✅ Lenovo WMI V3 | ✅ 2× NVMe |
 | **MSI Katana GF76 12UC** | Intel i7-12700H | RTX 3050 Laptop | N/A (DDR4 no TSOD) | ✅ PawnIO | ✅ MSI EC | ✅ NVMe |
 | **MSI Cyborg 15 A13VE** | Intel i5-13420H | RTX 4050 Laptop | ✅ DDR5 (2/2) | ✅ PawnIO | ⏳ Testing | ✅ NVMe |
+| **Gigabyte B850M FORCE (AM5 desktop)** | AMD Ryzen 7 9700X (Zen 5) | GeForce RTX 5070 | ✅ DDR5-6000 (2/2) | N/A (AMD SoC) | ✅ CPU Super I/O, GPU NVAPI | ✅ NVMe + Health |
+
+The first desktop report returned **10/10 readings**. Super I/O reported motherboard temperature and a CPU fan speed of 793 RPM. NVAPI reported the GPU fan at 0 RPM (0%).
 
 ### Hardware Support Status (Transparency)
-- **Physically Verified:** The 8 laptops listed above (Intel 11–13th Gen, AMD Ryzen 7000, NVIDIA RTX 30/40/50, AMD Radeon RX 7600S, DDR5 SMBus, ASUS/Lenovo/MSI fans, Intel/Lexar/WD NVMe).
-- **Implemented & Regression-Tested — Awaiting Real-World Reports:** Desktop motherboards (Nuvoton/ITE/Fintek Super I/O), Intel Arc GPUs (IGCL), AMD Ryzen 9000 / Intel Core Ultra, HP/Acer/Dell/Clevo laptops, and SATA SSD endurance (Samsung 850/860/870, Kingston A400/KC600/UV500, Crucial MX500, Intel SATA). Have one of these? Share a [Hardware Report](https://github.com/ibrahim4505/Vitals/issues/new/choose)!
+- **Physically Verified:** 9 systems (8 laptops and 1 desktop) listed above (Intel 11–13th Gen, AMD Ryzen 7000 and 9000, NVIDIA RTX 30/40/50, AMD Radeon RX 7600S, DDR5 SMBus, ASUS/Lenovo/MSI fans, Intel/Lexar/WD NVMe).
+- **Implemented & Regression-Tested — Awaiting Real-World Reports:** Additional desktop motherboards (Nuvoton/ITE/Fintek Super I/O), Intel Arc GPUs (IGCL), Intel Core Ultra, HP/Acer/Dell/Clevo laptops, and SATA SSD endurance (Samsung 850/860/870, Kingston A400/KC600/UV500, Crucial MX500, Intel SATA). Have one of these? Share a [Hardware Report](https://github.com/ibrahim4505/Vitals/issues/new/choose)!
 
 ---
 
