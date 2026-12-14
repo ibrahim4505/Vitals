@@ -73,6 +73,7 @@ namespace TempPulse
         private volatile bool _running;
         public bool IsRunning { get { return _running; } private set { _running = value; } }
         public bool RequiresAdmin { get; private set; }
+        public uint ActiveTargetPid { get { return _foregroundPid; } }
 
         private bool _lowDirty;
         private int _cachedLow;

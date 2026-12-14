@@ -24,6 +24,7 @@ $sources = @(
     (Join-Path $root "src\IntelIgclReader.cs"),
     (Join-Path $root "src\NativeSensors.cs"),
     (Join-Path $root "src\FpsTracker.cs"),
+    (Join-Path $root "src\GameSessionTracker.cs"),
     (Join-Path $root "src\TrayIconRenderer.cs"),
     (Join-Path $root "src\TaskbarWidgetForm.cs"),
     (Join-Path $root "src\OverlayForm.cs"),

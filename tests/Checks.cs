@@ -1350,6 +1350,62 @@ class Checks
                 Check(!AppSettings.IsValidHudHotkey(AppSettings.HotkeyModShift, 0x4Fu), "Shift+O rejected so uppercase typing is never hijacked");
                 Check(!AppSettings.IsValidHudHotkey(0x0008u, 0x4Fu), "MOD_WIN rejected");
                 Check(!AppSettings.IsValidHudHotkey(AppSettings.HotkeyModAlt, 0x1Bu), "Alt+Esc rejected");
+
+                // Step 5: Zero-disk GameSessionTracker regression tests
+                Check(GameSessionTracker.CleanGameName("VALORANT-Win64-Shipping") == "VALORANT", "CleanGameName strips -Win64-Shipping");
+                Check(GameSessionTracker.CleanGameName("cs2") == "CS2", "CleanGameName uppercases cs2");
+                Check(GameSessionTracker.IsIgnoredProcess("chrome") && GameSessionTracker.IsIgnoredProcess("discord") && GameSessionTracker.IsIgnoredProcess("Vitals"), "ignores browsers/desktop apps");
+                Check(!GameSessionTracker.IsIgnoredProcess("VALORANT-Win64-Shipping") && !GameSessionTracker.IsIgnoredProcess("cs2"), "accepts real game executables");
+
+                var gst = new GameSessionTracker();
+                var gsSnap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+                // Short 5s session should NOT create a summary
+                for (int sec = 0; sec < 10; sec++)
+                {
+                    gsSnap.Fps = 200; gsSnap.FrameTimeMs = 5.0f;
+                    gst.ObserveSample(sec * 0.5, 4242, "cs2", gsSnap);
+                }
+                gsSnap.Fps = -1; gsSnap.FrameTimeMs = 0f;
+                gst.ObserveSample(45.0, 0, null, gsSnap);
+                Check(gst.LastCompleted == null, "short <30s session ignored");
+
+                // Full 50s session with 10s Alt-Tab pause + thermal/VRAM/RAM peaks
+                double t = 100.0;
+                for (int k = 0; k < 80; k++) // 40 seconds at 0.5s step
+                {
+                    gsSnap.Fps = 250;
+                    gsSnap.FrameTimeMs = (k == 40) ? 10.0f : 4.0f;
+                    gsSnap.Cpu.UpdateTemp(k == 50 ? 86f : 72f, "");
+                    gsSnap.Gpu.UpdateTemp(k == 60 ? 75f : 64f, "");
+                    gsSnap.GpuHotSpotAvailable = true; gsSnap.GpuHotSpotC = 84f;
+                    gsSnap.VramAvailable = true; gsSnap.VramUsedGb = 4.2f;
+                    gsSnap.RamTotalGb = 32f; gsSnap.RamUsedGb = 13.8f;
+                    gst.ObserveSample(t, 9001, "VALORANT-Win64-Shipping", gsSnap);
+                    t += 0.5;
+                }
+                // 10s Alt-Tab pause (<30s grace): must NOT finalize yet
+                gsSnap.Fps = -1; gsSnap.FrameTimeMs = 0f;
+                gst.ObserveSample(t + 10.0, 0, null, gsSnap);
+                Check(gst.LastCompleted == null, "10s Alt-Tab pause does not split game session");
+                // Resume for 10s more
+                t += 12.0;
+                for (int k = 0; k < 20; k++)
+                {
+                    gsSnap.Fps = 250; gsSnap.FrameTimeMs = 4.0f;
+                    gst.ObserveSample(t, 9001, "VALORANT-Win64-Shipping", gsSnap);
+                    t += 0.5;
+                }
+                // Exit game (>30s grace)
+                gsSnap.Fps = -1; gsSnap.FrameTimeMs = 0f;
+                gst.ObserveSample(t + 35.0, 0, null, gsSnap);
+                var sum = gst.LastCompleted;
+                Check(sum != null && sum.GameName == "VALORANT", "completed session records cleaned game name");
+                Check(sum != null && sum.AvgFps >= 240 && sum.AvgFps <= 255 && sum.OnePercentLowFps > 0 && sum.PointOnePercentLowFps <= sum.OnePercentLowFps, "session computes Avg, 1% Low and 0.1% Low FPS");
+                Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 86f && sum.HasGpuTemp && sum.GpuMaxC == 75f && sum.HasGpuHotSpot && sum.GpuHotSpotMaxC == 84f, "session records CPU/GPU/HotSpot peaks");
+                Check(sum != null && sum.HasVram && Math.Abs(sum.MaxVramGb - 4.2f) < 0.01f && sum.HasRam && Math.Abs(sum.MaxRamGb - 13.8f) < 0.01f, "session records max VRAM and RAM");
+                Check(sum != null && sum.FormatText(false).Contains("VALORANT") && sum.FormatText(true).Contains("Avg FPS"), "session summary formats in TR and EN");
+                gst.DismissLastCompleted();
+                Check(gst.LastCompleted == null, "DismissLastCompleted clears summary");
             }
             finally
             {

@@ -263,6 +263,7 @@ namespace TempPulse
         private readonly AppSettings _settings;
         private readonly NativeSensorEngine _engine;
         private readonly FpsTracker _fpsTracker;
+        private readonly GameSessionTracker _sessionTracker;
         private ContextMenuStrip _contextMenu;
         private Font _menuFont;
         private readonly TraySlot _trayHighest;
@@ -299,6 +300,7 @@ namespace TempPulse
             AppSettings.MigrateLegacyStartup(Application.ExecutablePath);
             _engine = new NativeSensorEngine();
             _fpsTracker = new FpsTracker();
+            _sessionTracker = new GameSessionTracker();
 
             _overlay = new OverlayForm(_engine, _settings, () => { if (!_exiting) _panel.RefreshData(); });
             _panel = new MiniPanelForm(
@@ -311,7 +313,8 @@ namespace TempPulse
                 ExitApp,
                 () => _overlay.IsMoveMode,
                 () => { if (!_exiting) _overlay.SetMoveMode(!_overlay.IsMoveMode); },
-                TryChangeHudHotkey);
+                TryChangeHudHotkey,
+                _sessionTracker);
 
             _contextMenu = BuildContextMenu();
             _taskbarWidget = new TaskbarWidgetForm(
@@ -917,6 +920,7 @@ namespace TempPulse
             }
             snap.FrameTimeMs = ftMs;
             snap.FpsOnePercentLow = lowFps;
+            _sessionTracker.Observe(_fpsTracker.ActiveTargetPid, snap);
         }
 
         private void PollLoop()

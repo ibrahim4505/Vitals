@@ -29,8 +29,10 @@ namespace TempPulse
         private readonly Func<bool> _getHudMoveMode;
         private readonly Action _toggleHudMoveMode;
         private readonly Func<uint, uint, bool> _tryChangeHudHotkey;
+        private readonly GameSessionTracker _sessionTracker;
         private bool _capturingHotkey;
         private string _hotkeyError = "";
+        private DateTime _sessionCopiedUntilUtc = DateTime.MinValue;
         private List<HudProfile> _hudProfiles = new List<HudProfile>();
 
         private enum PanelView
@@ -181,7 +183,8 @@ namespace TempPulse
             Action onExitRequested,
             Func<bool> getHudMoveMode = null,
             Action toggleHudMoveMode = null,
-            Func<uint, uint, bool> tryChangeHudHotkey = null)
+            Func<uint, uint, bool> tryChangeHudHotkey = null,
+            GameSessionTracker sessionTracker = null)
         {
             _engine = engine;
             _settings = settings;
@@ -193,6 +196,7 @@ namespace TempPulse
             _getHudMoveMode = getHudMoveMode;
             _toggleHudMoveMode = toggleHudMoveMode;
             _tryChangeHudHotkey = tryChangeHudHotkey;
+            _sessionTracker = sessionTracker;
             _hudProfiles = HudProfileStore.LoadAll();
 
             Text = "Vitals PC";
@@ -582,6 +586,89 @@ namespace TempPulse
             }
 
             Invalidate();
+        }
+
+        private int DrawGameSessionCard(Graphics g, int cx, int cw, int y, GameSessionSummary s)
+        {
+            int pad = 16;
+            int cardW = Math.Max(220, cw - pad * 2);
+            int cardH = 82;
+            Rectangle card = new Rectangle(pad, y, cardW, cardH);
+            PanelDashboardRenderer.FillRoundRect(g, card, 12f, BgCard, Accent, 1f);
+
+            int ix = card.X + 14;
+            int iy = card.Y + 10;
+            int rx = card.Right - 14;
+
+            // Dismiss button (×)
+            Rectangle closeR = new Rectangle(rx - 22, iy - 2, 22, 20);
+            bool closeHov = _hoveredButtonId == "sess_close";
+            PanelDashboardRenderer.FillRoundRect(g, closeR, 5f, closeHov ? BgHover : BgSub, closeHov ? Accent : BorderCol, 1f);
+            using (SolidBrush cb = new SolidBrush(closeHov ? Accent : TextMuted))
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("×", _fMicro, cb, closeR, sfC);
+            _buttons.Add(new HitButton
+            {
+                Id = "sess_close",
+                Bounds = new Rectangle(closeR.X + cx, closeR.Y, closeR.Width, closeR.Height),
+                IsContent = true,
+                OnClick = () => { if (_sessionTracker != null) _sessionTracker.DismissLastCompleted(); }
+            });
+            rx -= 28;
+
+            // Copy button
+            bool copied = DateTime.UtcNow < _sessionCopiedUntilUtc;
+            string copyTxt = copied ? UiText.Get("KOPYALANDI") : UiText.Get("KOPYALA");
+            int copyW = copied ? 82 : 66;
+            Rectangle copyR = new Rectangle(rx - copyW, iy - 2, copyW, 20);
+            bool copyHov = _hoveredButtonId == "sess_copy";
+            PanelDashboardRenderer.FillRoundRect(g, copyR, 5f, (copied || copyHov) ? Color.FromArgb(36, Accent) : BgSub, (copied || copyHov) ? Accent : BorderCol, 1f);
+            using (SolidBrush cpb = new SolidBrush((copied || copyHov) ? Accent : TextPrimary))
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(copyTxt, _fTiny, cpb, copyR, sfC);
+            _buttons.Add(new HitButton
+            {
+                Id = "sess_copy",
+                Bounds = new Rectangle(copyR.X + cx, copyR.Y, copyR.Width, copyR.Height),
+                IsContent = true,
+                OnClick = () =>
+                {
+                    try { Clipboard.SetText(s.FormatText(UiText.English)); _sessionCopiedUntilUtc = DateTime.UtcNow.AddSeconds(2); }
+                    catch { }
+                }
+            });
+            rx -= copyW + 8;
+
+            // Header: SON OYUN OTURUMU · VALORANT   01:24:36
+            string header = UiText.Get("SON OYUN OTURUMU") + "  ·  " + s.GameName + "   " + s.FormatDuration();
+            using (SolidBrush hb = new SolidBrush(Accent))
+            using (StringFormat sfH = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(header, _fMicro, hb, new Rectangle(ix, iy, Math.Max(80, rx - ix), 18), sfH);
+
+            // Line 1: FPS summary
+            string fpsLine = string.Format(
+                UiText.English ? "Avg FPS: {0}  ·  1% Low: {1}  ·  0.1% Low: {2}" : "Ort. FPS: {0}  ·  %1 Low: {1}  ·  %0.1 Low: {2}",
+                s.AvgFps,
+                s.OnePercentLowFps > 0 ? s.OnePercentLowFps.ToString() : "--",
+                s.PointOnePercentLowFps > 0 ? s.PointOnePercentLowFps.ToString() : "--");
+            using (SolidBrush fb = new SolidBrush(TextPrimary))
+            using (StringFormat sfL = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(fpsLine, _fVal, fb, new Rectangle(ix, iy + 22, cardW - 28, 18), sfL);
+
+            // Line 2: Thermal & memory peaks
+            var parts = new System.Collections.Generic.List<string>(5);
+            if (s.HasCpuTemp) parts.Add(string.Format("CPU {0:0}°/{1:0}°", s.CpuAvgC, s.CpuMaxC));
+            if (s.HasGpuTemp) parts.Add(string.Format("GPU {0:0}°/{1:0}°", s.GpuAvgC, s.GpuMaxC) + (s.HasGpuHotSpot ? string.Format(" (HS {0:0}°)", s.GpuHotSpotMaxC) : ""));
+            if (s.HasVram) parts.Add(string.Format("VRAM {0:0.0} GB", s.MaxVramGb));
+            if (s.HasRam) parts.Add(string.Format("RAM {0:0.0} GB", s.MaxRamGb));
+            if (parts.Count > 0)
+            {
+                using (SolidBrush mb = new SolidBrush(TextMuted))
+                using (StringFormat sfM = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(string.Join("  ·  ", parts.ToArray()), _fTiny, mb, new Rectangle(ix, iy + 44, cardW - 28, 18), sfM);
+            }
+
+            return cardH;
         }
 
         private bool HasAvailableDrive()
@@ -1063,6 +1150,14 @@ namespace TempPulse
                     }),
                     _onRestartAsAdmin,
                     viewport.Height);
+
+                var lastSession = _sessionTracker != null ? _sessionTracker.LastCompleted : null;
+                if (lastSession != null)
+                {
+                    int sessY = (HeaderH + 1 - _scrollY) + _contentHeight + 6;
+                    int sessH = DrawGameSessionCard(g, cx, cw, sessY, lastSession);
+                    _contentHeight += sessH + 14;
+                }
             }
             else if (_view == PanelView.HudItems)
             {
