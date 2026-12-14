@@ -1034,15 +1034,18 @@ class Checks
         {
             Check(DiskHealth.DetectSataProfile("Samsung SSD 870 EVO 1TB") == SataWearProfile.Samsung_177 &&
                 DiskHealth.DetectSataProfile("Samsung SSD 860 QVO 2TB") == SataWearProfile.Samsung_177 &&
-                DiskHealth.DetectSataProfile("Samsung SSD 870 UNKNOWN") == SataWearProfile.None, "Samsung exact series matching");
+                DiskHealth.DetectSataProfile("Samsung SSD 870 UNKNOWN") == SataWearProfile.None &&
+                DiskHealth.DetectSataProfile("Samsung SSD 870 EVO UNKNOWN") == SataWearProfile.None, "Samsung exact series & capacity matching");
             Check(DiskHealth.DetectSataProfile("KINGSTON SA400S37/480G") == SataWearProfile.Kingston_231 &&
                 DiskHealth.DetectSataProfile("KINGSTON SA400S37240G") == SataWearProfile.Kingston_231 &&
+                DiskHealth.DetectSataProfile("KINGSTON  SA400S37480G") == SataWearProfile.Kingston_231 &&
                 DiskHealth.DetectSataProfile("KINGSTON SKC600256G") == SataWearProfile.Kingston_231 &&
                 DiskHealth.DetectSataProfile("KINGSTON SUV500480G") == SataWearProfile.Kingston_231 &&
-                DiskHealth.DetectSataProfile("KINGSTON SA400S37UNKNOWN") == SataWearProfile.None, "Kingston with/without slash matching");
+                DiskHealth.DetectSataProfile("KINGSTON SA400S37UNKNOWN") == SataWearProfile.None, "Kingston with/without slash & double space matching");
             Check(DiskHealth.DetectSataProfile("INTEL SSDSC2KB480G8") == SataWearProfile.IntelSata_233 &&
                 DiskHealth.DetectSataProfile("INTEL SSDSC2KW256G8") == SataWearProfile.IntelSata_233 &&
-                DiskHealth.DetectSataProfile("INTEL SSDSC2UNKNOWN") == SataWearProfile.None, "Intel SATA exact family matching");
+                DiskHealth.DetectSataProfile("INTEL SSDSC2UNKNOWN") == SataWearProfile.None &&
+                DiskHealth.DetectSataProfile("INTEL SSDSC2BWUNKNOWN") == SataWearProfile.None, "Intel SATA exact family & digits matching");
             Check(DiskHealth.DetectSataProfile("Generic Unknown SATA SSD") == SataWearProfile.None, "reject unknown SATA model");
             // GPU diagnostic vendor matching: Intel GPU never shows AMD ADL2 init error
             Check(NativeSensorEngine.SelectGpuDiag("Intel Arc A770", "init-error--1", "init-error-0x40000001") == "IGCL=init-error-0x40000001", "Intel GPU picks IGCL diag");

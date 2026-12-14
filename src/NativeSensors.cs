@@ -210,7 +210,7 @@ namespace TempPulse
         internal static SataWearProfile DetectSataProfile(string model)
         {
             if (string.IsNullOrWhiteSpace(model)) return SataWearProfile.None;
-            string m = model.Trim();
+            string m = CollapseSpaces(model);
             if (m.EndsWith(" ATA Device", StringComparison.OrdinalIgnoreCase))
                 m = m.Substring(0, m.Length - 11).Trim();
             if (m.StartsWith("CT", StringComparison.OrdinalIgnoreCase) &&
@@ -221,13 +221,13 @@ namespace TempPulse
                 if (size == "250" || size == "500" || size == "1000" || size == "2000" || size == "4000")
                     return SataWearProfile.CrucialMx500_202;
             }
-            if (m.StartsWith("Samsung SSD 850 EVO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 850 PRO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 860 EVO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 860 PRO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 860 QVO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 870 EVO ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 870 QVO ", StringComparison.OrdinalIgnoreCase))
+            if (IsSamsungWearModel(m, "Samsung SSD 850 EVO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 850 PRO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 860 EVO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 860 PRO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 860 QVO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 870 EVO ") ||
+                IsSamsungWearModel(m, "Samsung SSD 870 QVO "))
                 return SataWearProfile.Samsung_177;
 
             if (IsKingstonWearModel(m, "KINGSTON SA400S37") ||
@@ -235,15 +235,56 @@ namespace TempPulse
                 IsKingstonWearModel(m, "KINGSTON SUV500"))
                 return SataWearProfile.Kingston_231;
 
-            if (m.StartsWith("INTEL SSDSC2BW", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("INTEL SSDSC2KW", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("INTEL SSDSC2BB", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("INTEL SSDSC2BA", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("INTEL SSDSC2KB", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("INTEL SSDSC2KG", StringComparison.OrdinalIgnoreCase))
+            if (IsIntelSataWearModel(m, "INTEL SSDSC2BW") ||
+                IsIntelSataWearModel(m, "INTEL SSDSC2KW") ||
+                IsIntelSataWearModel(m, "INTEL SSDSC2BB") ||
+                IsIntelSataWearModel(m, "INTEL SSDSC2BA") ||
+                IsIntelSataWearModel(m, "INTEL SSDSC2KB") ||
+                IsIntelSataWearModel(m, "INTEL SSDSC2KG"))
                 return SataWearProfile.IntelSata_233;
 
             return SataWearProfile.None;
+        }
+
+        private static string CollapseSpaces(string s)
+        {
+            var sb = new System.Text.StringBuilder(s.Length);
+            bool prevSpace = true;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    if (!prevSpace) { sb.Append(' '); prevSpace = true; }
+                }
+                else
+                {
+                    sb.Append(c);
+                    prevSpace = false;
+                }
+            }
+            if (sb.Length > 0 && sb[sb.Length - 1] == ' ') sb.Length--;
+            return sb.ToString();
+        }
+
+        private static bool IsSamsungWearModel(string model, string prefix)
+        {
+            if (!model.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string rest = model.Substring(prefix.Length);
+            if (rest.StartsWith("M.2 ", StringComparison.OrdinalIgnoreCase)) rest = rest.Substring(4);
+            if (rest.StartsWith("mSATA ", StringComparison.OrdinalIgnoreCase)) rest = rest.Substring(6);
+            int unitLen = rest.EndsWith("GB", StringComparison.OrdinalIgnoreCase) || rest.EndsWith("TB", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+            if (unitLen == 0 || rest.Length <= unitLen) return false;
+            for (int i = 0; i < rest.Length - unitLen; i++)
+                if (rest[i] < '0' || rest[i] > '9') return false;
+            return true;
+        }
+
+        private static bool IsIntelSataWearModel(string model, string prefix)
+        {
+            if (!model.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string rest = model.Substring(prefix.Length);
+            return rest.Length >= 4 && char.IsDigit(rest[0]) && char.IsDigit(rest[1]) && char.IsDigit(rest[2]);
         }
 
         private static bool IsKingstonWearModel(string model, string prefix)
