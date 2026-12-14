@@ -426,8 +426,18 @@ namespace TempPulse
             }
         }
 
+        internal static bool RectsOverlap(int l1, int t1, int r1, int b1, int l2, int t2, int r2, int b2)
+        {
+            if (l1 >= r1 || t1 >= b1 || l2 >= r2 || t2 >= b2) return false;
+            return l1 < r2 && r1 > l2 && t1 < b2 && b1 > t2;
+        }
+
         private bool IsCoveredByExternalWindow()
         {
+            RECT hudRect;
+            if (!GetWindowRect(Handle, out hudRect) || hudRect.Right <= hudRect.Left || hudRect.Bottom <= hudRect.Top)
+                return false;
+
             IntPtr cur = Handle;
             for (int i = 0; i < 24; i++)
             {
@@ -440,10 +450,10 @@ namespace TempPulse
                 if (pid == 0 || pid == _currentPid) continue;
 
                 RECT rc;
-                if (GetWindowRect(cur, out rc))
+                if (GetWindowRect(cur, out rc) &&
+                    RectsOverlap(hudRect.Left, hudRect.Top, hudRect.Right, hudRect.Bottom, rc.Left, rc.Top, rc.Right, rc.Bottom))
                 {
-                    if ((rc.Right - rc.Left) > 0 && (rc.Bottom - rc.Top) > 0)
-                        return true;
+                    return true;
                 }
             }
             return false;
@@ -605,10 +615,13 @@ namespace TempPulse
                     {
                         _dibBits = bits;
                         _oldDib = SelectObject(_memDc, _dibSection);
-                        _surface = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, _dibBits);
-                        _surfaceW = w;
-                        _surfaceH = h;
-                        return;
+                        if (_oldDib != IntPtr.Zero)
+                        {
+                            _surface = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, _dibBits);
+                            _surfaceW = w;
+                            _surfaceH = h;
+                            return;
+                        }
                     }
                 }
             }

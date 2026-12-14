@@ -934,6 +934,13 @@ class Checks
                 Check(b4.Width == 260 && b4.Height == 150, "HUD DIB surface survives repeated strip/box resizes");
             }
         }
+        // Real window intersection check for TOPMOST guard (multi-monitor & negative coordinates)
+        Check(OverlayForm.RectsOverlap(0, 0, 1750, 28, 0, 0, 1920, 1080), "overlapping fullscreen game detected");
+        Check(!OverlayForm.RectsOverlap(0, 0, 1750, 28, 0, 1040, 1920, 1080), "bottom taskbar does not cover top HUD");
+        Check(!OverlayForm.RectsOverlap(0, 0, 1750, 28, 0, 28, 1920, 1080), "edge-touching window does not overlap");
+        Check(OverlayForm.RectsOverlap(-1920, 0, -170, 28, -1920, 0, 0, 1080), "negative left monitor overlap detected");
+        Check(!OverlayForm.RectsOverlap(-1920, 0, -170, 28, 0, 0, 1920, 1080), "other monitor window does not cover left HUD");
+        Check(!OverlayForm.RectsOverlap(0, 0, 0, 28, 0, 0, 1920, 1080), "empty HUD rect never overlaps");
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }
