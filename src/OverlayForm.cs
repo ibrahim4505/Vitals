@@ -35,6 +35,10 @@ namespace TempPulse
 
         // Reusable offscreen premultiplied ARGB surface (recreated only on size change -> zero GC churn)
         private Bitmap _surface;
+        private IntPtr _memDc;
+        private IntPtr _dibSection;
+        private IntPtr _oldDib;
+        private IntPtr _dibBits;
         private int _surfaceW;
         private int _surfaceH;
         private readonly Bitmap _measureBmp = new Bitmap(1, 1);
@@ -568,15 +572,84 @@ namespace TempPulse
             if (_surface != null && _surfaceW == w && _surfaceH == h)
                 return;
 
+            ReleaseSurface();
+
+            try
+            {
+                IntPtr screenDc = GetDC(IntPtr.Zero);
+                try
+                {
+                    if (screenDc != IntPtr.Zero)
+                        _memDc = CreateCompatibleDC(screenDc);
+                }
+                finally
+                {
+                    if (screenDc != IntPtr.Zero)
+                        ReleaseDC(IntPtr.Zero, screenDc);
+                }
+
+                if (_memDc != IntPtr.Zero)
+                {
+                    BITMAPINFOHEADER bih = new BITMAPINFOHEADER
+                    {
+                        biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)),
+                        biWidth = w,
+                        biHeight = -h, // top-down DIB matching GDI+ scanline order
+                        biPlanes = 1,
+                        biBitCount = 32,
+                        biCompression = 0 // BI_RGB
+                    };
+                    IntPtr bits;
+                    _dibSection = CreateDIBSection(_memDc, ref bih, 0, out bits, IntPtr.Zero, 0);
+                    if (_dibSection != IntPtr.Zero && bits != IntPtr.Zero)
+                    {
+                        _dibBits = bits;
+                        _oldDib = SelectObject(_memDc, _dibSection);
+                        _surface = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, _dibBits);
+                        _surfaceW = w;
+                        _surfaceH = h;
+                        return;
+                    }
+                }
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+
+            ReleaseSurface();
+            _surface = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            _surfaceW = w;
+            _surfaceH = h;
+        }
+
+        private void ReleaseSurface()
+        {
             if (_surface != null)
             {
                 _surface.Dispose();
                 _surface = null;
             }
-            _surface = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-            _surfaceW = w;
-            _surfaceH = h;
+            if (_oldDib != IntPtr.Zero && _memDc != IntPtr.Zero)
+            {
+                SelectObject(_memDc, _oldDib);
+                _oldDib = IntPtr.Zero;
+            }
+            if (_dibSection != IntPtr.Zero)
+            {
+                DeleteObject(_dibSection);
+                _dibSection = IntPtr.Zero;
+            }
+            if (_memDc != IntPtr.Zero)
+            {
+                DeleteDC(_memDc);
+                _memDc = IntPtr.Zero;
+            }
+            _dibBits = IntPtr.Zero;
+            _surfaceW = 0;
+            _surfaceH = 0;
         }
+
+        internal bool HasPersistentDib { get { return _memDc != IntPtr.Zero && _dibSection != IntPtr.Zero; } }
+        internal Bitmap EnsureSurfaceForTest(int w, int h) { EnsureSurface(w, h); return _surface; }
 
         private static void GetPrimaryMonitorBounds(out Rectangle bounds, out Rectangle workArea)
         {
@@ -1542,6 +1615,33 @@ namespace TempPulse
 
         private void PresentLayeredBitmap(Bitmap bitmap, int x, int y, int width, int height)
         {
+            SIZE size = new SIZE { cx = width, cy = height };
+            POINT pointSource = new POINT { x = 0, y = 0 };
+            POINT topPos = new POINT { x = x, y = y };
+            BLENDFUNCTION blend = new BLENDFUNCTION
+            {
+                BlendOp = AC_SRC_OVER,
+                BlendFlags = 0,
+                SourceConstantAlpha = 255,
+                AlphaFormat = AC_SRC_ALPHA
+            };
+
+            // Fast path: persistent top-down DIBSection (zero per-frame GetHbitmap / DC churn)
+            if (_memDc != IntPtr.Zero && _dibSection != IntPtr.Zero && ReferenceEquals(bitmap, _surface))
+            {
+                bool updated = UpdateLayeredWindow(Handle, IntPtr.Zero, ref topPos, ref size, _memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
+                if (!updated && IsHandleCreated)
+                {
+                    int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+                    if ((ex & WS_EX_LAYERED) == 0)
+                    {
+                        SetWindowLong(Handle, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                        UpdateLayeredWindow(Handle, IntPtr.Zero, ref topPos, ref size, _memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
+                    }
+                }
+                return;
+            }
+
             IntPtr screenDc = IntPtr.Zero;
             IntPtr memDc = IntPtr.Zero;
             IntPtr hBitmap = IntPtr.Zero;
@@ -1553,17 +1653,6 @@ namespace TempPulse
                 memDc = CreateCompatibleDC(screenDc);
                 hBitmap = bitmap.GetHbitmap(Color.FromArgb(0));
                 oldBitmap = SelectObject(memDc, hBitmap);
-
-                SIZE size = new SIZE { cx = width, cy = height };
-                POINT pointSource = new POINT { x = 0, y = 0 };
-                POINT topPos = new POINT { x = x, y = y };
-                BLENDFUNCTION blend = new BLENDFUNCTION
-                {
-                    BlendOp = AC_SRC_OVER,
-                    BlendFlags = 0,
-                    SourceConstantAlpha = 255,
-                    AlphaFormat = AC_SRC_ALPHA
-                };
 
                 bool updated = UpdateLayeredWindow(Handle, screenDc, ref topPos, ref size, memDc, ref pointSource, 0, ref blend, ULW_ALPHA);
                 if (!updated && IsHandleCreated)
@@ -1591,9 +1680,9 @@ namespace TempPulse
 
         protected override void Dispose(bool disposing)
         {
+            ReleaseSurface();
             if (disposing)
             {
-                if (_surface != null) { _surface.Dispose(); _surface = null; }
                 _measureBmp.Dispose();
                 _leftFormat.Dispose();
                 _rightFormat.Dispose();
@@ -1639,6 +1728,25 @@ namespace TempPulse
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
 
         [DllImport("gdi32.dll", SetLastError = true)]
         private static extern IntPtr CreateCompatibleDC(IntPtr hDC);

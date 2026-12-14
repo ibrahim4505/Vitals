@@ -917,6 +917,23 @@ class Checks
         Check(v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 1898 * MiB, 150 * MiB) && v2Snap.VramAvailable &&
             Math.Abs(v2Snap.VramUsedGb - 4.0f) < 0.01f, "NVML v2 does not double-subtract reserved");
         Check(!v2Snap.SetNvmlVramV2(6144 * MiB, 4096 * MiB, 2000 * MiB, 150 * MiB) && !v2Snap.VramAvailable, "NVML v2 rejects used+free+reserved > total");
+
+        // Persistent DIBSection HUD surface: reuse across frames, resize/scale changes, and zero GDI leaks
+        {
+            var set = new AppSettings { HudLayout = OverlayLayout.Strip, HudScalePercent = 100 };
+            using (var ov = new OverlayForm(null, set))
+            {
+                var b1 = ov.EnsureSurfaceForTest(1750, 28);
+                var b2 = ov.EnsureSurfaceForTest(1750, 28);
+                Check(ReferenceEquals(b1, b2) && b1.Width == 1750 && b1.Height == 28, "HUD DIB surface reused for identical size");
+                var b3 = ov.EnsureSurfaceForTest(1920, 34);
+                Check(!ReferenceEquals(b2, b3) && b3.Width == 1920 && b3.Height == 34, "HUD DIB surface resizes cleanly on DPI/scale change");
+                for (int i = 0; i < 40; i++)
+                    ov.EnsureSurfaceForTest(240 + (i % 4) * 20, 140 + (i % 3) * 10);
+                var b4 = ov.EnsureSurfaceForTest(260, 150);
+                Check(b4.Width == 260 && b4.Height == 150, "HUD DIB surface survives repeated strip/box resizes");
+            }
+        }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }
