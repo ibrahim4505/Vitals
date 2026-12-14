@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a crash, UI glitch, overlay issue, or updater problem
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Vitals PC Version & Build ID
+      placeholder: e.g. v0.7.0 Beta (git-3469bca7f95e)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Hardware Report (Optional)
+      description: Paste About → Hardware report if relevant.
+      render: text

@@ -1,0 +1,29 @@
+name: Hardware Compatibility / Sensor Report
+description: Report a missing sensor, wrong reading, or share a verified hardware report
+title: "[Hardware] "
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve Vitals PC hardware support!
+        In Vitals PC, open **About → Hardware report → Copy report** and paste it below.
+        *(Vitals automatically excludes usernames, PC names, IP/MAC addresses, serial numbers, and file paths.)*
+  - type: textarea
+    id: report
+    attributes:
+      label: Vitals Hardware Report
+      description: Paste the output from About → Hardware report → Copy report
+      placeholder: |
+        VITALS PC  v0.7.0 Beta  /  Hardware report
+        Vitals build           git-...
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What looks wrong or missing?
+      description: Briefly describe which sensor is missing or inaccurate (and what HWiNFO64 / vendor software shows if you compared them).
+    validations:
+      required: true
