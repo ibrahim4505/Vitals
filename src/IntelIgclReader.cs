@@ -312,6 +312,7 @@ namespace TempPulse
             hasVramClk = false; vramClkMhz = 0;
             hasPower = false; powerW = 0f;
             hasFanRpm = false; fanRpm = 0;
+            LastHasVramTemp = false; LastVramTempC = 0f;
 
             if (!IsActive) return false;
 

@@ -100,6 +100,7 @@ namespace TempPulse
         private int _cachedPct = -1;
 
         public bool IsActive { get { return _gpuHandle != IntPtr.Zero && _supported && !_disposed; } }
+        public bool IsThermalActive { get { return _gpuHandle != IntPtr.Zero && _getThermalSensors != null && !_disposed; } }
 
         public NvApiFanReader()
         {
@@ -255,13 +256,14 @@ namespace TempPulse
         }
 
         /// <summary>
-        /// Maps NVIDIA GPU generation to verified NVAPI 0x65FE3AAD thermal channel indices
+        /// Maps consumer GeForce GPU generation to verified NVAPI 0x65FE3AAD thermal channel indices
         /// (matching LibreHardwareMonitor NvidiaGpu.cs):
-        /// RTX 50 (Blackwell): Core=1 (no NVAPI HotSpot), VRAM=2;
-        /// RTX 40 (Ada): HotSpot=1, VRAM=7;
-        /// RTX 30 (Ampere): HotSpot=1, VRAM=9;
-        /// RTX 20 / GTX 16 (Turing): HotSpot=1, VRAM=none.
-        /// Unknown or older generations return (-1, -1) to avoid mislabeling sensors.
+        /// GeForce RTX 50xx (Blackwell): Core=1 (no NVAPI HotSpot), VRAM=2;
+        /// GeForce RTX 40xx (Ada): HotSpot=1, VRAM=7;
+        /// GeForce RTX 30xx (Ampere): HotSpot=1, VRAM=9;
+        /// GeForce RTX 20xx / GTX 16xx (Turing): HotSpot=1, VRAM=none.
+        /// Workstation cards (Quadro RTX 5000, RTX 5000 Ada, RTX A-series) and unknown/older GPUs
+        /// return (-1, -1) to avoid mislabeling sensors.
         /// </summary>
         internal static void ResolveNvidiaThermalChannels(string gpuName, out int hotSpotBit, out int vramBit)
         {
@@ -270,29 +272,55 @@ namespace TempPulse
             if (string.IsNullOrEmpty(gpuName)) return;
 
             string u = gpuName.ToUpperInvariant();
-            if (u.Contains("RTX 50") || u.Contains("RTX50"))
+            // Strictly require consumer GeForce naming and reject workstation/Quadro/Ada Generation cards
+            if (!u.Contains("GEFORCE") || u.Contains("QUADRO") || u.Contains("ADA GENERATION") || u.Contains("TESLA"))
+                return;
+
+            if (MatchesGeForceSeries(u, "RTX", 50))
             {
                 hotSpotBit = -1; // Blackwell uses channel 1 for Core; HotSpot is not exposed via 0x65FE3AAD
                 vramBit = 2;
                 return;
             }
-            if (u.Contains("RTX 40") || u.Contains("RTX40"))
+            if (MatchesGeForceSeries(u, "RTX", 40))
             {
                 hotSpotBit = 1;
                 vramBit = 7;
                 return;
             }
-            if (u.Contains("RTX 30") || u.Contains("RTX30"))
+            if (MatchesGeForceSeries(u, "RTX", 30))
             {
                 hotSpotBit = 1;
                 vramBit = 9;
                 return;
             }
-            if (u.Contains("RTX 20") || u.Contains("RTX20") || u.Contains("GTX 16") || u.Contains("GTX16"))
+            if (MatchesGeForceSeries(u, "RTX", 20) || MatchesGeForceSeries(u, "GTX", 16))
             {
                 hotSpotBit = 1;
                 vramBit = -1;
             }
+        }
+
+        private static bool MatchesGeForceSeries(string upperName, string prefix, int seriesPrefix)
+        {
+            string twoDigit = seriesPrefix.ToString();
+            int idx = 0;
+            while ((idx = upperName.IndexOf(prefix, idx, StringComparison.Ordinal)) >= 0)
+            {
+                int pos = idx + prefix.Length;
+                while (pos < upperName.Length && upperName[pos] == ' ') pos++;
+                // Expect exact 4-digit consumer GeForce model like 5070/4080/3060/2060/1660 (rejects 5000/4000/3000/2000)
+                if (pos + 4 <= upperName.Length &&
+                    upperName[pos] == twoDigit[0] && upperName[pos + 1] == twoDigit[1] &&
+                    upperName[pos + 2] >= '1' && upperName[pos + 2] <= '9' &&
+                    upperName[pos + 3] >= '0' && upperName[pos + 3] <= '9')
+                {
+                    bool endOk = (pos + 4 == upperName.Length) || !char.IsDigit(upperName[pos + 4]);
+                    if (endOk) return true;
+                }
+                idx += prefix.Length;
+            }
+            return false;
         }
 
         internal static bool IsValidNvApiThermalC(float tempC)
@@ -302,17 +330,26 @@ namespace TempPulse
 
         public bool TryReadExtraTemps(string gpuName, out bool hasHotSpot, out float hotSpotC, out bool hasVramTemp, out float vramTempC)
         {
-            hasHotSpot = _cachedHasHotSpot;
-            hotSpotC = _cachedHotSpotC;
-            hasVramTemp = _cachedHasVramTemp;
-            vramTempC = _cachedVramTempC;
+            hasHotSpot = false;
+            hotSpotC = 0f;
+            hasVramTemp = false;
+            vramTempC = 0f;
 
-            if (_disposed || _gpuHandle == IntPtr.Zero || _getThermalSensors == null)
+            if (!IsThermalActive)
+            {
+                ClearCachedTemps();
                 return false;
+            }
 
             long now = Stopwatch.GetTimestamp();
             if (_lastThermalTicks != 0 && (now - _lastThermalTicks) < (Stopwatch.Frequency * 85L / 100L))
+            {
+                hasHotSpot = _cachedHasHotSpot;
+                hotSpotC = _cachedHotSpotC;
+                hasVramTemp = _cachedHasVramTemp;
+                vramTempC = _cachedVramTempC;
                 return hasHotSpot || hasVramTemp;
+            }
             _lastThermalTicks = now;
 
             try
@@ -331,10 +368,7 @@ namespace TempPulse
 
                 if (_thermalMask == 0)
                 {
-                    _cachedHasHotSpot = false;
-                    _cachedHasVramTemp = false;
-                    hasHotSpot = false;
-                    hasVramTemp = false;
+                    ClearCachedTemps();
                     return false;
                 }
 
@@ -371,7 +405,17 @@ namespace TempPulse
             }
             catch { }
 
-            return hasHotSpot || hasVramTemp;
+            // Failed fresh poll: clear cached temps so stale values never freeze on screen
+            ClearCachedTemps();
+            return false;
+        }
+
+        public void ClearCachedTemps()
+        {
+            _cachedHasHotSpot = false;
+            _cachedHotSpotC = 0f;
+            _cachedHasVramTemp = false;
+            _cachedVramTempC = 0f;
         }
 
         private bool ProbeSingleThermalBit(int bit)

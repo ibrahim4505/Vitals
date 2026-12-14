@@ -1210,8 +1210,25 @@ class Checks
             Check(hsBit == 1 && vtBit == -1, "GTX 16 Turing maps HotSpot=1 and no NVAPI VRAM");
             NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA GeForce GTX 1080 Ti", out hsBit, out vtBit);
             Check(hsBit == -1 && vtBit == -1, "Older Pascal GPU returns unmapped (-1, -1)");
+            NvApiFanReader.ResolveNvidiaThermalChannels("Quadro RTX 5000", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "Quadro RTX 5000 rejected from GeForce RTX 50 mapping");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA RTX 5000 Ada Generation", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "RTX 5000 Ada Generation rejected from GeForce RTX 50 mapping");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA RTX 4000 SFF Ada Generation", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "RTX 4000 Ada rejected from GeForce RTX 40 mapping");
+            NvApiFanReader.ResolveNvidiaThermalChannels("NVIDIA RTX A5000", out hsBit, out vtBit);
+            Check(hsBit == -1 && vtBit == -1, "Workstation RTX A5000 rejected");
             NvApiFanReader.ResolveNvidiaThermalChannels("", out hsBit, out vtBit);
             Check(hsBit == -1 && vtBit == -1, "Empty GPU name returns unmapped (-1, -1)");
+
+            // HWiNFO/Afterburner GPU matching & label safety tests
+            Check(NativeSensorEngine.HwInfoGpuSectionMatches("NVIDIA GeForce RTX 5070", "GPU [#0]: NVIDIA GeForce RTX 5070"), "HWiNFO section matches exact NVIDIA GPU");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("NVIDIA GeForce RTX 5070", "GPU [#1]: AMD Radeon(TM) Graphics"), "HWiNFO section rejects AMD iGPU when NVIDIA dGPU is active");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("NVIDIA GeForce RTX 5070", "GPU [#0]: NVIDIA GeForce RTX 3060"), "HWiNFO section rejects different NVIDIA model");
+            Check(NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7800 XT", "GPU [#0]: AMD Radeon RX 7800 XT"), "HWiNFO section matches AMD Radeon GPU");
+            Check(!NativeSensorEngine.HwInfoGpuSectionMatches("AMD Radeon RX 7800 XT", "GPU [#1]: Intel UHD Graphics"), "HWiNFO section rejects Intel iGPU when AMD GPU is active");
+            Check(NativeSensorEngine.IsAfterburnerHotSpotLabel("GPU Hot Spot temperature"), "Afterburner accepts explicit Hot Spot label");
+            Check(!NativeSensorEngine.IsAfterburnerHotSpotLabel("GPU temperature 2"), "Afterburner rejects ambiguous GPU temperature 2 label");
 
             Check(NvApiFanReader.IsValidNvApiThermalC(37.3f) && NvApiFanReader.IsValidNvApiThermalC(105f), "valid NVAPI thermal readings accepted");
             Check(!NvApiFanReader.IsValidNvApiThermalC(255f) && !NvApiFanReader.IsValidNvApiThermalC(0f) && !NvApiFanReader.IsValidNvApiThermalC(float.NaN), "Blackwell 255C sentinel and invalid temps rejected");

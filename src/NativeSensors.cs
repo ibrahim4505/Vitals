@@ -2475,6 +2475,11 @@ namespace TempPulse
             Snapshot.GpuHotSpotAvailable = Snapshot.GpuVramTempAvailable = false;
             Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
             Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
+            if (_nvApiFan != null) _nvApiFan.ClearCachedTemps();
+            _cachedFbHasHs = _cachedFbHasVramT = false;
+            _cachedFbHsC = _cachedFbVramTC = 0f;
+            _cachedFbHsSource = _cachedFbVramTSource = "";
+            _lastHwInfoGpuExtraProbeTicks = 0;
             _gpuPowerHistCount = _gpuPowerHistIdx = 0;
             _smoothedGpuWatts = -1f;
             _nvmlFanPercent = -1;
@@ -3015,8 +3020,9 @@ namespace TempPulse
                 catch { }
             }
 
-            // 2. Generation-aware NVAPI 0x65FE3AAD (guarded: never called while Optimus dGPU is sleeping)
-            if (!_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsActive)
+            // 2. Generation-aware NVAPI 0x65FE3AAD (uses IsThermalActive independent of laptop fan support;
+            //    strictly guarded so Optimus dGPU is never woken from D3 sleep)
+            if (!_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsThermalActive)
             {
                 bool nvHs, nvVram;
                 float nvHsC, nvVramC;
@@ -3039,6 +3045,45 @@ namespace TempPulse
             Snapshot.GpuVramTempAvailable = hasVram;
             Snapshot.GpuVramTempC = vramC;
             Snapshot.GpuVramTempSource = vramSrc;
+        }
+
+        internal static bool HwInfoGpuSectionMatches(string activeGpuName, string sectionName)
+        {
+            if (string.IsNullOrEmpty(activeGpuName) || string.IsNullOrEmpty(sectionName)) return false;
+            string gpu = activeGpuName.ToUpperInvariant();
+            string sec = sectionName.ToUpperInvariant();
+
+            bool gpuNv = gpu.Contains("NVIDIA") || gpu.Contains("GEFORCE") || gpu.Contains("RTX") || gpu.Contains("GTX") || gpu.Contains("QUADRO");
+            bool gpuAmd = !gpuNv && (gpu.Contains("AMD") || gpu.Contains("RADEON"));
+            bool gpuIntel = !gpuNv && !gpuAmd && (gpu.Contains("INTEL") || gpu.Contains("ARC") || gpu.Contains("IRIS") || gpu.Contains("UHD"));
+
+            bool secNv = sec.Contains("NVIDIA") || sec.Contains("GEFORCE") || sec.Contains("RTX") || sec.Contains("GTX") || sec.Contains("QUADRO");
+            bool secAmd = sec.Contains("AMD") || sec.Contains("RADEON");
+            bool secIntel = sec.Contains("INTEL") || sec.Contains("ARC") || sec.Contains("IRIS") || sec.Contains("UHD");
+
+            if (gpuNv && (!secNv || secAmd || secIntel)) return false;
+            if (gpuAmd && (!secAmd || secNv || secIntel)) return false;
+            if (gpuIntel && (!secIntel || secNv || secAmd)) return false;
+            if (!gpuNv && !gpuAmd && !gpuIntel) return false;
+
+            // If active GPU has a model number (e.g. 5070, 3060, 7900, A770), ensure section matches it when section also has digits
+            string[] tokens = gpu.Split(new[] { ' ', '-', '_', '/', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tok = tokens[i];
+                if (tok.Length >= 4 && tok.Length <= 5 && char.IsDigit(tok[tok.Length - 1]) && char.IsDigit(tok[tok.Length - 2]))
+                {
+                    if (!sec.Contains(tok)) return false;
+                }
+            }
+            return true;
+        }
+
+        internal static bool IsAfterburnerHotSpotLabel(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Hotspot", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void TryReadFallbackGpuExtraTemps(
@@ -3066,15 +3111,31 @@ namespace TempPulse
                 {
                     if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
                     {
+                        uint offSensors = acc.ReadUInt32(20);
+                        uint szSensor = acc.ReadUInt32(24);
+                        uint numSensors = acc.ReadUInt32(28);
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
                         uint numReadings = acc.ReadUInt32(40);
-                        if (FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
+                        if (FitsHwInfo(acc.Capacity, offSensors, szSensor, numSensors) &&
+                            FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         {
                             for (uint i = 0; i < numReadings; i++)
                             {
                                 long baseOff = offReadings + (long)i * szReading;
                                 if (acc.ReadInt32(baseOff) != 1) continue; // SENSOR_TYPE_TEMP
+                                uint sensorIdx = acc.ReadUInt32(baseOff + 4);
+                                if (sensorIdx >= numSensors) continue;
+
+                                // Verify reading belongs to the selected GPU section (prevents cross-GPU mix-ups)
+                                long secOff = offSensors + (long)sensorIdx * szSensor;
+                                if (szSensor < 136) continue;
+                                acc.ReadArray(secOff + 8, _hwInfoNameBuf, 0, 128);
+                                int sLen = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                                if (sLen < 0) sLen = 128;
+                                string secName = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, sLen);
+                                if (!HwInfoGpuSectionMatches(_gpuName, secName)) continue;
+
                                 acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
                                 int len = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
                                 if (len < 0) len = 128;
@@ -3121,9 +3182,8 @@ namespace TempPulse
                                     if (len < 0) len = 260;
                                     string name = Encoding.ASCII.GetString(_mahmNameBuf, 0, len);
 
-                                    if (!foundHs && (name.IndexOf("Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                     name.IndexOf("Hotspot", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                                     name.Equals("GPU temperature 2", StringComparison.OrdinalIgnoreCase)))
+                                    // Reject ambiguous "GPU temperature 2"; require explicit Hot Spot / VRAM label
+                                    if (!foundHs && IsAfterburnerHotSpotLabel(name))
                                     {
                                         float val = acc.ReadSingle(baseOff + 1300);
                                         if (!float.IsNaN(val) && !float.IsInfinity(val) && val >= 5f && val <= 130f)
