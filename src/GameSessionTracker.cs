@@ -182,11 +182,13 @@ namespace TempPulse
             string procName = null;
             if (targetPid > 0 && snap.Fps >= 15)
             {
-                if (_active && _activePid == targetPid)
+                bool samePid;
+                lock (_sync)
                 {
-                    procName = _activeName;
+                    samePid = _active && _activePid == targetPid;
+                    if (samePid) procName = _activeName;
                 }
-                else
+                if (!samePid)
                 {
                     try
                     {
@@ -202,11 +204,11 @@ namespace TempPulse
         internal void ObserveSample(double nowSec, uint targetPid, string processName, SystemSnapshot snap)
         {
             if (snap == null) return;
-            bool validGameFrame = targetPid > 0 && snap.Fps >= 15 && !string.IsNullOrEmpty(processName) &&
-                                  (_active && _activePid == targetPid || !IsIgnoredProcess(processName));
 
             lock (_sync)
             {
+                bool validGameFrame = targetPid > 0 && snap.Fps >= 15 && !string.IsNullOrEmpty(processName) &&
+                                      ((_active && _activePid == targetPid) || !IsIgnoredProcess(processName));
                 if (validGameFrame)
                 {
                     if (_active && _activePid != targetPid)
