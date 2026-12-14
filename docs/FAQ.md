@@ -6,7 +6,7 @@
 Vitals PC is an independent, non-commercial project distributed without a paid EV Code Signing certificate. Every official release is compiled transparently by GitHub Actions directly from this repository and ships with `SHA256SUMS.txt` so you can verify the exact binary hash.
 
 ### 2. Why doesn't the in-game HUD appear in Exclusive Fullscreen?
-To remain 100% anti-cheat safe (Vanguard, VAC, EAC, BattlEye), Vitals **never injects DLLs** into games. Run competitive games in **Borderless Windowed** mode so the native overlay renders cleanly on top.
+To avoid hooking game processes and reduce anti-cheat conflicts, Vitals **never injects DLLs** into games. Run competitive games in **Borderless Windowed** mode so the native overlay renders cleanly on top.
 
 ### 3. Why does RAM temperature say `UNAVAILABLE` on my DDR4 / LPDDR5X laptop?
 Most DDR4 laptop SO-DIMMs and soldered LPDDR5X modules do not include a physical thermal sensor (TSOD). When no readable sensor is found on SMBus, Vitals reports `UNAVAILABLE` honestly instead of inventing a value.

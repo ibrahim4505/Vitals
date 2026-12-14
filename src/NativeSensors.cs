@@ -221,17 +221,40 @@ namespace TempPulse
                 if (size == "250" || size == "500" || size == "1000" || size == "2000" || size == "4000")
                     return SataWearProfile.CrucialMx500_202;
             }
-            if (m.StartsWith("Samsung SSD 850 ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 860 ", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("Samsung SSD 870 ", StringComparison.OrdinalIgnoreCase))
+            if (m.StartsWith("Samsung SSD 850 EVO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 850 PRO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 860 EVO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 860 PRO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 860 QVO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 870 EVO ", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("Samsung SSD 870 QVO ", StringComparison.OrdinalIgnoreCase))
                 return SataWearProfile.Samsung_177;
-            if (m.StartsWith("KINGSTON SA400S37/", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("KINGSTON SKC600/", StringComparison.OrdinalIgnoreCase) ||
-                m.StartsWith("KINGSTON SUV500/", StringComparison.OrdinalIgnoreCase))
+
+            if (IsKingstonWearModel(m, "KINGSTON SA400S37") ||
+                IsKingstonWearModel(m, "KINGSTON SKC600") ||
+                IsKingstonWearModel(m, "KINGSTON SUV500"))
                 return SataWearProfile.Kingston_231;
-            if (m.StartsWith("INTEL SSDSC2", StringComparison.OrdinalIgnoreCase))
+
+            if (m.StartsWith("INTEL SSDSC2BW", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("INTEL SSDSC2KW", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("INTEL SSDSC2BB", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("INTEL SSDSC2BA", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("INTEL SSDSC2KB", StringComparison.OrdinalIgnoreCase) ||
+                m.StartsWith("INTEL SSDSC2KG", StringComparison.OrdinalIgnoreCase))
                 return SataWearProfile.IntelSata_233;
+
             return SataWearProfile.None;
+        }
+
+        private static bool IsKingstonWearModel(string model, string prefix)
+        {
+            if (!model.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            string rest = model.Substring(prefix.Length);
+            if (rest.StartsWith("/")) rest = rest.Substring(1);
+            if (rest.Length < 4 || !rest.EndsWith("G", StringComparison.OrdinalIgnoreCase)) return false;
+            for (int i = 0; i < rest.Length - 1; i++)
+                if (rest[i] < '0' || rest[i] > '9') return false;
+            return true;
         }
 
         internal static DiskHealth Ata(byte[] data, int start, uint returned)
@@ -1039,6 +1062,19 @@ namespace TempPulse
 
         private ReportState _report;
 
+        internal static string SelectGpuDiag(string gpuName, string amdStatus, string intelStatus)
+        {
+            string g = gpuName ?? "";
+            bool isAmd = g.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                g.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isIntel = g.IndexOf("Intel", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool amdErr = !string.IsNullOrEmpty(amdStatus) && amdStatus != "dll-missing" && amdStatus != "ok";
+            bool intelErr = !string.IsNullOrEmpty(intelStatus) && intelStatus != "dll-missing" && intelStatus != "ok";
+            if (isAmd && amdErr) return "ADL2=" + amdStatus;
+            if (isIntel && intelErr) return "IGCL=" + intelStatus;
+            return null;
+        }
+
         // Never hold the polling lock during user interaction or file I/O.
         internal string CreateHardwareReport()
         {
@@ -1065,10 +1101,10 @@ namespace TempPulse
                 info.Smbus = _ramTempReader.Status;
                 info.Pch = _pchTempReader.Status;
                 if (_pawnIo != null) info.RaplStatus = _pawnIo.Status;
-                if (_amdAdl != null && !_amdAdl.IsActive && !string.IsNullOrEmpty(_amdAdl.Status) && _amdAdl.Status != "dll-missing")
-                    info.GpuDiag = "ADL2=" + _amdAdl.Status;
-                else if (_intelIgcl != null && !_intelIgcl.IsActive && !string.IsNullOrEmpty(_intelIgcl.Status) && _intelIgcl.Status != "dll-missing")
-                    info.GpuDiag = "IGCL=" + _intelIgcl.Status;
+                info.GpuDiag = SelectGpuDiag(
+                    Snapshot.Gpu == null ? null : Snapshot.Gpu.Name,
+                    _amdAdl != null && !_amdAdl.IsActive ? _amdAdl.Status : null,
+                    _intelIgcl != null && !_intelIgcl.IsActive ? _intelIgcl.Status : null);
                 info.Asus = _asusFanReader.IsAvailable;
                 if (_universalFan != null) info.LenovoStatus = _universalFan.LenovoStatus;
                 if (_laptopEcFan != null) info.MsiStatus = _laptopEcFan.MsiStatus;

@@ -1030,12 +1030,24 @@ class Checks
             Check(!okRep.Contains("module-error-433") && !okRep.Contains("ADL2=init-error--1"),
                 "diagnostic init codes suppressed when sensors are healthy");
         }
-        // Verified SATA SSD profiles (smartmontools drivedb.h): Samsung 177, Kingston 231, Intel 233, reject unknown
+        // Verified SATA SSD profiles (smartmontools drivedb.h): Samsung 177, Kingston 231 (with/without slash), Intel 233, reject unknown
         {
-            Check(DiskHealth.DetectSataProfile("Samsung SSD 870 EVO 1TB") == SataWearProfile.Samsung_177, "detect Samsung 870 EVO");
-            Check(DiskHealth.DetectSataProfile("KINGSTON SA400S37/480G") == SataWearProfile.Kingston_231, "detect Kingston A400");
-            Check(DiskHealth.DetectSataProfile("INTEL SSDSC2KB480G8") == SataWearProfile.IntelSata_233, "detect Intel SATA");
+            Check(DiskHealth.DetectSataProfile("Samsung SSD 870 EVO 1TB") == SataWearProfile.Samsung_177 &&
+                DiskHealth.DetectSataProfile("Samsung SSD 860 QVO 2TB") == SataWearProfile.Samsung_177 &&
+                DiskHealth.DetectSataProfile("Samsung SSD 870 UNKNOWN") == SataWearProfile.None, "Samsung exact series matching");
+            Check(DiskHealth.DetectSataProfile("KINGSTON SA400S37/480G") == SataWearProfile.Kingston_231 &&
+                DiskHealth.DetectSataProfile("KINGSTON SA400S37240G") == SataWearProfile.Kingston_231 &&
+                DiskHealth.DetectSataProfile("KINGSTON SKC600256G") == SataWearProfile.Kingston_231 &&
+                DiskHealth.DetectSataProfile("KINGSTON SUV500480G") == SataWearProfile.Kingston_231 &&
+                DiskHealth.DetectSataProfile("KINGSTON SA400S37UNKNOWN") == SataWearProfile.None, "Kingston with/without slash matching");
+            Check(DiskHealth.DetectSataProfile("INTEL SSDSC2KB480G8") == SataWearProfile.IntelSata_233 &&
+                DiskHealth.DetectSataProfile("INTEL SSDSC2KW256G8") == SataWearProfile.IntelSata_233 &&
+                DiskHealth.DetectSataProfile("INTEL SSDSC2UNKNOWN") == SataWearProfile.None, "Intel SATA exact family matching");
             Check(DiskHealth.DetectSataProfile("Generic Unknown SATA SSD") == SataWearProfile.None, "reject unknown SATA model");
+            // GPU diagnostic vendor matching: Intel GPU never shows AMD ADL2 init error
+            Check(NativeSensorEngine.SelectGpuDiag("Intel Arc A770", "init-error--1", "init-error-0x40000001") == "IGCL=init-error-0x40000001", "Intel GPU picks IGCL diag");
+            Check(NativeSensorEngine.SelectGpuDiag("AMD Radeon RX 7600S", "init-error--1", "init-error-0x40000001") == "ADL2=init-error--1", "AMD GPU picks ADL2 diag");
+            Check(NativeSensorEngine.SelectGpuDiag("GeForce RTX 3060", "init-error--1", "init-error-0x40000001") == null, "NVIDIA GPU ignores AMD/Intel init errors");
 
             Func<byte, byte, byte, byte[]> makeAta = (id, cur, worst) =>
             {
