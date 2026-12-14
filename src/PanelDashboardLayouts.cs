@@ -1021,6 +1021,9 @@ namespace TempPulse
             string gpuTempStats = snap.Gpu.HasStats
                 ? string.Format(tempFormat, snap.Gpu.MinC, snap.Gpu.AvgC, snap.Gpu.MaxC)
                 : tightStats ? "--°/--°/--°" : UiText.Get("MİN -- · ORT -- · MAKS --");
+            string gpuExtraTemp = FormatGpuExtraTemps(snap, tightStats);
+            if (gpuExtraTemp.Length > 0)
+                gpuTempStats = gpuExtraTemp + " · " + gpuTempStats;
             string gpuWattStats = (snap.GpuPowerStats != null && snap.GpuPowerStats.HasStats)
                 ? string.Format("{0:0}/{1:0}/{2:0} W", snap.GpuPowerStats.Min, snap.GpuPowerStats.Avg, snap.GpuPowerStats.Max)
                 : "";
@@ -1351,6 +1354,23 @@ namespace TempPulse
                 g.DrawString(value, fanValFont, vb, new Rectangle(r.X + 4, lblY + 22, r.Width - 8, 24), sf);
         }
 
+
+        internal static string FormatGpuExtraTemps(SystemSnapshot snap, bool compact)
+        {
+            if (snap == null || snap.Gpu == null || !snap.Gpu.Available) return "";
+            if (!snap.GpuHotSpotAvailable && !snap.GpuVramTempAvailable) return "";
+            if (snap.GpuHotSpotAvailable && snap.GpuVramTempAvailable)
+                return compact
+                    ? string.Format("HS {0:0}° · VT {1:0}°", snap.GpuHotSpotC, snap.GpuVramTempC)
+                    : string.Format("Hot Spot {0:0}° · VRAM {1:0}°", snap.GpuHotSpotC, snap.GpuVramTempC);
+            if (snap.GpuHotSpotAvailable)
+                return compact
+                    ? string.Format("HS {0:0}°", snap.GpuHotSpotC)
+                    : string.Format("Hot Spot {0:0}°", snap.GpuHotSpotC);
+            return compact
+                ? string.Format("VT {0:0}°", snap.GpuVramTempC)
+                : string.Format("VRAM {0:0}°", snap.GpuVramTempC);
+        }
 
         internal static string StudioGpuText(SystemSnapshot snap)
         {

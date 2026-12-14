@@ -95,6 +95,8 @@ namespace TempPulse
         public bool ShowFrametimeMs { get; set; }
 
         public bool ShowGpuTemp { get; set; }
+        public bool ShowGpuHotSpot { get; set; }
+        public bool ShowGpuVramTemp { get; set; }
         public bool ShowGpuLoad { get; set; }
         public bool ShowGpuClock { get; set; }
         public bool ShowGpuWatt { get; set; }
@@ -218,7 +220,7 @@ namespace TempPulse
                 case HudSection.Perf:
                     return ShowFps || ShowFps1Percent || ShowFrametimeGraph || ShowFrametimeMs;
                 case HudSection.Gpu:
-                    return ShowGpuTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuName;
+                    return ShowGpuTemp || ShowGpuHotSpot || ShowGpuVramTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuName;
                 case HudSection.GpuFan:
                     return ShowGpuFan;
                 case HudSection.Cpu:
@@ -293,6 +295,8 @@ namespace TempPulse
             ShowFrametimeMs = (preset >= 1);
 
             ShowGpuTemp = (preset >= 2);
+            ShowGpuHotSpot = false;
+            ShowGpuVramTemp = false;
             ShowGpuLoad = (preset >= 2);
             ShowGpuClock = (preset >= 3);
             ShowGpuWatt = (preset >= 2);
@@ -319,7 +323,7 @@ namespace TempPulse
         public bool HasAnyHudMetric()
         {
             return ShowFps || ShowFps1Percent || ShowFrametimeGraph || ShowFrametimeMs ||
-                   ShowGpuTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuFan || ShowGpuName ||
+                   ShowGpuTemp || ShowGpuHotSpot || ShowGpuVramTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuFan || ShowGpuName ||
                    ShowCpuTemp || ShowCpuLoad || ShowCpuClock || ShowCpuWatt || ShowCpuFan || ShowCpuName ||
                    ShowVram || ShowVramClock || ShowRam || ShowRamTemp || ShowPchTemp || ShowDeviceName;
         }
@@ -494,6 +498,10 @@ namespace TempPulse
                         s.ShowFrametimeMs = boolVal;
                     else if (key == "ShowGpuTemp" && bool.TryParse(val, out boolVal))
                         s.ShowGpuTemp = boolVal;
+                    else if (key == "ShowGpuHotSpot" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuHotSpot = boolVal;
+                    else if (key == "ShowGpuVramTemp" && bool.TryParse(val, out boolVal))
+                        s.ShowGpuVramTemp = boolVal;
                     else if (key == "ShowGpuLoad" && bool.TryParse(val, out boolVal))
                         s.ShowGpuLoad = boolVal;
                     else if (key == "ShowGpuClock" && bool.TryParse(val, out boolVal))
@@ -622,6 +630,8 @@ namespace TempPulse
                     "ShowFrametimeGraph=" + ShowFrametimeGraph + Environment.NewLine +
                     "ShowFrametimeMs=" + ShowFrametimeMs + Environment.NewLine +
                     "ShowGpuTemp=" + ShowGpuTemp + Environment.NewLine +
+                    "ShowGpuHotSpot=" + ShowGpuHotSpot + Environment.NewLine +
+                    "ShowGpuVramTemp=" + ShowGpuVramTemp + Environment.NewLine +
                     "ShowGpuLoad=" + ShowGpuLoad + Environment.NewLine +
                     "ShowGpuClock=" + ShowGpuClock + Environment.NewLine +
                     "ShowGpuWatt=" + ShowGpuWatt + Environment.NewLine +
@@ -753,6 +763,8 @@ namespace TempPulse
         public bool ShowFrametimeGraph { get; set; }
         public bool ShowFrametimeMs { get; set; }
         public bool ShowGpuTemp { get; set; }
+        public bool ShowGpuHotSpot { get; set; }
+        public bool ShowGpuVramTemp { get; set; }
         public bool ShowGpuLoad { get; set; }
         public bool ShowGpuClock { get; set; }
         public bool ShowGpuWatt { get; set; }
@@ -807,6 +819,8 @@ namespace TempPulse
                 ShowFrametimeGraph = s.ShowFrametimeGraph,
                 ShowFrametimeMs = s.ShowFrametimeMs,
                 ShowGpuTemp = s.ShowGpuTemp,
+                ShowGpuHotSpot = s.ShowGpuHotSpot,
+                ShowGpuVramTemp = s.ShowGpuVramTemp,
                 ShowGpuLoad = s.ShowGpuLoad,
                 ShowGpuClock = s.ShowGpuClock,
                 ShowGpuWatt = s.ShowGpuWatt,
@@ -840,6 +854,8 @@ namespace TempPulse
             s.ShowFrametimeGraph = ShowFrametimeGraph;
             s.ShowFrametimeMs = ShowFrametimeMs;
             s.ShowGpuTemp = ShowGpuTemp;
+            s.ShowGpuHotSpot = ShowGpuHotSpot;
+            s.ShowGpuVramTemp = ShowGpuVramTemp;
             s.ShowGpuLoad = ShowGpuLoad;
             s.ShowGpuClock = ShowGpuClock;
             s.ShowGpuWatt = ShowGpuWatt;

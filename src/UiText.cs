@@ -112,6 +112,8 @@ namespace TempPulse
             { "CİHAZ ADI", "DEVICE NAME" },
             { "DAHİLİ GRAFİK (iGPU)", "INTEGRATED GPU" },
             { "SICAKLIK (°C)", "TEMP (°C)" },
+            { "HOT SPOT (°C)", "HOT SPOT (°C)" },
+            { "VRAM SICAKLIĞI", "VRAM TEMP" },
             { "DEĞER", "VALUE" },
             { "DOLU KUTU", "SOLID BOX" },
             { "Depolama · ", "Storage · " },

@@ -843,7 +843,9 @@ namespace TempPulse
 
                     case HudSection.Gpu:
                         {
-                            bool hasGpuMetrics = _settings.ShowGpuTemp || _settings.ShowGpuLoad ||
+                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
+                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
+                            bool hasGpuMetrics = _settings.ShowGpuTemp || showHs || showVt || _settings.ShowGpuLoad ||
                                                  _settings.ShowGpuClock || _settings.ShowGpuWatt;
                             if (!hasGpuMetrics && !_settings.ShowGpuName) break;
 
@@ -856,6 +858,16 @@ namespace TempPulse
                                 string gt = snap.Gpu.Available ? string.Format("{0:0}°", snap.Gpu.CurrentC) : "--";
                                 Color gc = snap.Gpu.Available ? GetVividTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
                                 x = InlineFixedLeftToken(g, gt, _fVal, gc, x, ty, S(34), S(5), draw);
+                            }
+                            if (showHs)
+                            {
+                                x = InlineToken(g, "HS", _fTinyBold, LabelColor, x, ty + S(2), S(2), draw);
+                                x = InlineFixedLeftToken(g, string.Format("{0:0}°", snap.GpuHotSpotC), _fSubBold, GetVividTempColor(snap.GpuHotSpotC, warn + 10), x, ty + S0(1), S(30), S(5), draw);
+                            }
+                            if (showVt)
+                            {
+                                x = InlineToken(g, "VT", _fTinyBold, LabelColor, x, ty + S(2), S(2), draw);
+                                x = InlineFixedLeftToken(g, string.Format("{0:0}°", snap.GpuVramTempC), _fSubBold, GetVividTempColor(snap.GpuVramTempC, warn + 10), x, ty + S0(1), S(30), S(5), draw);
                             }
                             if (_settings.ShowGpuLoad)
                             {
@@ -1123,6 +1135,16 @@ namespace TempPulse
                         prevWasPerf = true;
                         break;
                     case HudSection.Gpu:
+                        {
+                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
+                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
+                            bool hasBaseGpu = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
+                            if (!hasBaseGpu && !showHs && !showVt) break;
+                            if (hasBaseGpu) y += S(21);
+                            if (showHs || showVt) y += S(18);
+                            prevWasPerf = false;
+                            break;
+                        }
                     case HudSection.GpuFan:
                     case HudSection.Cpu:
                     case HudSection.CpuFan:
@@ -1239,38 +1261,59 @@ namespace TempPulse
 
                     case HudSection.Gpu:
                         {
-                            string gLbl = (_settings.ShowGpuName && !string.IsNullOrEmpty(snap.GpuShortName)) ? snap.GpuShortName : "GPU";
-                            DrawShadowText(g, gLbl, _fLabel, LabelColor, S(9), y + S0(1));
-                            int rx = w - S(9);
+                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
+                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
+                            bool hasBaseGpu = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
+                            if (!hasBaseGpu && !showHs && !showVt) break;
 
-                            if (_settings.ShowGpuWatt)
+                            if (hasBaseGpu)
                             {
-                                string gWatt = snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--";
-                                Color gwc = snap.GpuPowerAvailable ? WattColor : LabelColor;
-                                DrawRightShadowText(g, gWatt, _fVal, gwc, rx - S(44), y, S(44), S(24));
-                                rx -= S(48);
+                                string gLbl = (_settings.ShowGpuName && !string.IsNullOrEmpty(snap.GpuShortName)) ? snap.GpuShortName : "GPU";
+                                DrawShadowText(g, gLbl, _fLabel, LabelColor, S(9), y + S0(1));
+                                int rx = w - S(9);
+
+                                if (_settings.ShowGpuWatt)
+                                {
+                                    string gWatt = snap.GpuPowerAvailable ? string.Format("{0:0}W", snap.GpuPowerWatts) : "--";
+                                    Color gwc = snap.GpuPowerAvailable ? WattColor : LabelColor;
+                                    DrawRightShadowText(g, gWatt, _fVal, gwc, rx - S(44), y, S(44), S(24));
+                                    rx -= S(48);
+                                }
+                                if (_settings.ShowGpuClock)
+                                {
+                                    string gClk = snap.GpuClockAvailable ? (snap.GpuClockMhz + "MHz") : "--";
+                                    Color gclkc = snap.GpuClockAvailable ? ValueColor : LabelColor;
+                                    DrawRightShadowText(g, gClk, _fSubBold, gclkc, rx - S(66), y + S0(1), S(66), S(24));
+                                    rx -= S(70);
+                                }
+                                if (_settings.ShowGpuLoad)
+                                {
+                                    string gLoad = snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--";
+                                    Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
+                                    DrawRightShadowText(g, gLoad, _fSubBold, glc, rx - S(40), y + S0(1), S(40), S(24));
+                                    rx -= S(44);
+                                }
+                                if (_settings.ShowGpuTemp)
+                                {
+                                    string gt = snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--";
+                                    Color gc = snap.Gpu.Available ? GetVividTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
+                                    DrawRightShadowText(g, gt, _fVal, gc, rx - S(42), y, S(42), S(24));
+                                }
+                                y += S(21);
                             }
-                            if (_settings.ShowGpuClock)
+
+                            if (showHs || showVt)
                             {
-                                string gClk = snap.GpuClockAvailable ? (snap.GpuClockMhz + "MHz") : "--";
-                                Color gclkc = snap.GpuClockAvailable ? ValueColor : LabelColor;
-                                DrawRightShadowText(g, gClk, _fSubBold, gclkc, rx - S(66), y + S0(1), S(66), S(24));
-                                rx -= S(70);
+                                string subLbl = (showHs && showVt) ? "HOTSPOT / VRAM"
+                                    : (showHs ? "GPU HOTSPOT" : "GPU VRAM T");
+                                DrawShadowText(g, subLbl, _fTinyBold, LabelColor, S(12), y + S(1));
+                                string subVal = (showHs && showVt)
+                                    ? string.Format("{0:0}° / {1:0}°C", snap.GpuHotSpotC, snap.GpuVramTempC)
+                                    : (showHs ? string.Format("{0:0}°C", snap.GpuHotSpotC) : string.Format("{0:0}°C", snap.GpuVramTempC));
+                                float peakT = Math.Max(showHs ? snap.GpuHotSpotC : 0f, showVt ? snap.GpuVramTempC : 0f);
+                                DrawRightShadowText(g, subVal, _fSubBold, GetVividTempColor(peakT, warn + 10), w - S(9) - S(96), y, S(96), S(18));
+                                y += S(18);
                             }
-                            if (_settings.ShowGpuLoad)
-                            {
-                                string gLoad = snap.GpuLoadAvailable ? string.Format(UiText.Get("%{0:0}"), snap.GpuLoadPercent) : "--";
-                                Color glc = snap.GpuLoadAvailable ? ValueColor : LabelColor;
-                                DrawRightShadowText(g, gLoad, _fSubBold, glc, rx - S(40), y + S0(1), S(40), S(24));
-                                rx -= S(44);
-                            }
-                            if (_settings.ShowGpuTemp)
-                            {
-                                string gt = snap.Gpu.Available ? string.Format("{0:0}°C", snap.Gpu.CurrentC) : "--";
-                                Color gc = snap.Gpu.Available ? GetVividTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
-                                DrawRightShadowText(g, gt, _fVal, gc, rx - S(42), y, S(42), S(24));
-                            }
-                            y += S(21);
                             prevWasPerf = false;
                             break;
                         }

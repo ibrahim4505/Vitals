@@ -1264,6 +1264,30 @@ class Checks
             gpuExtraSnap.Gpu.SetUnavailable("Uyku modunda");
             string gpuSleepRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML, PowerState = 4 }, "--");
             Check(!gpuSleepRep.Contains("GPU Hot Spot") && !gpuSleepRep.Contains("74.0 °C, NVML"), "HardwareReport omits Hot Spot and VRAM temp while GPU is sleeping");
+
+            // Step 2B: GPU Hot Spot & VRAM Temp UI + HUD toggles & zero-waste layout regression tests
+            var defS = new AppSettings();
+            Check(!defS.ShowGpuHotSpot && !defS.ShowGpuVramTemp, "default HUD keeps ShowGpuHotSpot and ShowGpuVramTemp off");
+            defS.ShowGpuTemp = defS.ShowGpuLoad = defS.ShowGpuClock = defS.ShowGpuWatt = defS.ShowGpuName = false;
+            Check(!defS.IsSectionActive(HudSection.Gpu), "GPU section inactive when all GPU metrics off");
+            defS.ShowGpuHotSpot = true;
+            Check(defS.IsSectionActive(HudSection.Gpu), "GPU section active when ShowGpuHotSpot enabled");
+            var prof = HudProfile.CaptureFrom("test", defS);
+            var targetS = new AppSettings();
+            prof.ApplyTo(targetS);
+            Check(targetS.ShowGpuHotSpot && !targetS.ShowGpuVramTemp, "HudProfile preserves ShowGpuHotSpot/ShowGpuVramTemp independently");
+
+            var uiSnap = new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "RTX 3060") };
+            uiSnap.Gpu.UpdateTemp(67f, "");
+            uiSnap.GpuHotSpotAvailable = true; uiSnap.GpuHotSpotC = 81f;
+            uiSnap.GpuVramTempAvailable = true; uiSnap.GpuVramTempC = 74f;
+            Check(PanelDashboardRenderer.FormatGpuExtraTemps(uiSnap, false) == "Hot Spot 81° · VRAM 74°", "wide dashboard formats Hot Spot and VRAM temp");
+            Check(PanelDashboardRenderer.FormatGpuExtraTemps(uiSnap, true) == "HS 81° · VT 74°", "compact dashboard formats Hot Spot and VRAM temp");
+            uiSnap.GpuVramTempAvailable = false;
+            Check(PanelDashboardRenderer.FormatGpuExtraTemps(uiSnap, false) == "Hot Spot 81°", "dashboard omits unavailable VRAM temp");
+            uiSnap.Gpu.SetUnavailable("Uyku modunda");
+            Check(PanelDashboardRenderer.FormatGpuExtraTemps(uiSnap, false) == "", "dashboard hides Hot Spot and VRAM temp while GPU sleeping");
+            Check(UiText.Get("HOT SPOT (°C)") == "HOT SPOT (°C)" && UiText.Get("VRAM SICAKLIĞI").Length > 0, "bilingual UI labels present");
         }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
