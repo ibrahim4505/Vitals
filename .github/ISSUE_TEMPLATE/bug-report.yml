@@ -1,25 +1,25 @@
-name: Bug Report
-description: Report a crash, UI glitch, overlay issue, or updater problem
+name: Bug Report (Hata Bildirimi)
+description: Report a crash, UI glitch, overlay issue, or updater problem / Çökme, arayüz, HUD veya güncelleme hatası bildir
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: input
     id: version
     attributes:
-      label: Vitals PC Version & Build ID
-      placeholder: e.g. v0.7.0 Beta (git-3469bca7f95e)
+      label: Vitals PC Version & Build ID / Sürüm ve Derleme Kimliği
+      placeholder: e.g. v0.8.0 Beta (git-efabd946e526)
     validations:
       required: true
   - type: textarea
     id: description
     attributes:
-      label: What happened?
-      description: Describe the bug and steps to reproduce it.
+      label: What happened? / Ne oldu?
+      description: Describe the bug and steps to reproduce it. / Hatayı ve nasıl tekrar edildiğini kısaca anlat.
     validations:
       required: true
   - type: textarea
     id: report
     attributes:
-      label: Hardware Report (Optional)
-      description: Paste About → Hardware report if relevant.
+      label: Hardware Report (Optional) / Donanım Raporu (İsteğe bağlı)
+      description: Paste About → Hardware report if relevant. / İlgiliyse Hakkında → Donanım raporu çıktısını ekle.
       render: text

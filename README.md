@@ -47,6 +47,10 @@ No Electron, no bloated background services, no telemetry, no silent uploads —
 | **MSI Katana GF76 12UC** | Intel i7-12700H | RTX 3050 Laptop | N/A (DDR4 no TSOD) | ✅ PawnIO | ✅ MSI EC | ✅ NVMe |
 | **MSI Cyborg 15 A13VE** | Intel i5-13420H | RTX 4050 Laptop | ✅ DDR5 (2/2) | ✅ PawnIO | ⏳ Testing | ✅ NVMe |
 
+### Hardware Support Status (Transparency)
+- **Physically Verified:** The 7 laptops listed above (Intel 11–13th Gen, AMD Ryzen 7000, NVIDIA RTX 30/40/50, AMD Radeon RX 7600S, DDR5 SMBus, ASUS/Lenovo/MSI fans, Intel/Lexar NVMe).
+- **Implemented & Regression-Tested — Awaiting Real-World Reports:** Desktop motherboards (Nuvoton/ITE/Fintek Super I/O), Intel Arc GPUs (IGCL), AMD Ryzen 9000 / Intel Core Ultra, HP/Acer/Dell/Clevo laptops, and SATA SSD endurance (Samsung 850/860/870, Kingston A400/KC600/UV500, Crucial MX500, Intel SATA). Have one of these? Share a [Hardware Report](https://github.com/ibrahim4505/Vitals/issues/new/choose)!
+
 ---
 
 ## Verified Sensor Accuracy (Cross-Checked vs. HWiNFO64)

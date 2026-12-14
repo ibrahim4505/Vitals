@@ -1,21 +1,20 @@
-name: Hardware Compatibility / Sensor Report
-description: Report a missing sensor, wrong reading, or share a verified hardware report
+name: Hardware Compatibility / Sensor Report (Donanım Raporu)
+description: Report a missing sensor, wrong reading, or share a verified hardware report / Eksik sensör veya donanım raporu paylaş
 title: "[Hardware] "
 labels: ["hardware-report"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for helping improve Vitals PC hardware support!
-        In Vitals PC, open **About → Hardware report → Copy report** and paste it below.
-        *(Vitals automatically excludes usernames, PC names, IP/MAC addresses, serial numbers, and file paths.)*
+        **EN:** Thank you for helping improve Vitals PC hardware support! Open **About → Hardware report → Copy report** and paste it below. *(Usernames, PC names, IP/MAC addresses, serial numbers, and file paths are automatically excluded.)*  
+        **TR:** Vitals PC donanım uyumluluğuna katkın için teşekkürler! Uygulamada **Hakkında → Donanım raporu → Raporu kopyala** deyip aşağıya yapıştır. *(Kullanıcı adı, bilgisayar adı, IP/MAC, seri numarası ve dosya yolları otomatik gizlenir.)*
   - type: textarea
     id: report
     attributes:
-      label: Vitals Hardware Report
-      description: Paste the output from About → Hardware report → Copy report
+      label: Vitals Hardware Report / Donanım Raporu
+      description: Paste the output from About → Hardware report → Copy report (Hakkında → Donanım raporu → Raporu kopyala)
       placeholder: |
-        VITALS PC  v0.7.0 Beta  /  Hardware report
+        VITALS PC  v0.8.0 Beta  /  Hardware report
         Vitals build           git-...
       render: text
     validations:
@@ -23,7 +22,7 @@ body:
   - type: textarea
     id: details
     attributes:
-      label: What looks wrong or missing?
-      description: Briefly describe which sensor is missing or inaccurate (and what HWiNFO64 / vendor software shows if you compared them).
+      label: What looks wrong or missing? / Ne eksik veya hatalı görünüyor?
+      description: Briefly describe which sensor is missing or inaccurate (and what HWiNFO64 / vendor software shows if compared). / Hangi sensör eksik veya farklı görünüyor kısaca yaz.
     validations:
       required: true
