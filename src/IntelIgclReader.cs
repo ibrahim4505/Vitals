@@ -60,6 +60,7 @@ namespace TempPulse
         public bool IsActive { get { return !_disposed && _apiHandle != IntPtr.Zero && _deviceHandle != IntPtr.Zero; } }
         public bool IsDiscrete { get; private set; }
         public string DeviceName { get; private set; }
+        public string Status { get; private set; }
 
         public IntelIgclReader()
         {
@@ -86,16 +87,23 @@ namespace TempPulse
             {
                 string sysPath = Path.Combine(Environment.SystemDirectory, DllName);
                 if (!File.Exists(sysPath))
+                {
+                    Status = "dll-missing";
                     return;
+                }
 
                 _dllModule = LoadLibrary(sysPath);
                 if (_dllModule == IntPtr.Zero)
+                {
+                    Status = "load-failed";
                     return;
+                }
 
                 if (GetProcAddress(_dllModule, "ctlInit") == IntPtr.Zero ||
                     GetProcAddress(_dllModule, "ctlEnumerateDevices") == IntPtr.Zero ||
                     GetProcAddress(_dllModule, "ctlClose") == IntPtr.Zero)
                 {
+                    Status = "missing-exports";
                     Shutdown();
                     return;
                 }
@@ -127,6 +135,7 @@ namespace TempPulse
                         {
                             try { ctlClose(apiHandle); } catch { }
                         }
+                        Status = "init-error-0x" + res.ToString("X");
                         Shutdown();
                         return;
                     }
@@ -136,6 +145,7 @@ namespace TempPulse
                 uint count = 0;
                 if (ctlEnumerateDevices(_apiHandle, ref count, null) != CTL_RESULT_SUCCESS || count == 0)
                 {
+                    Status = "no-devices";
                     Shutdown();
                     return;
                 }

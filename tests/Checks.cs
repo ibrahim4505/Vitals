@@ -1014,6 +1014,22 @@ class Checks
             Check(fbRep.Contains("HWiNFO, valid=2/2, smbus=no-readable-dimm, detected=0") && !fbRep.Contains("slots=0"),
                 "HWiNFO fallback separates valid=2/2 from PawnIO detected=0");
         }
+        // Concise in-memory diagnostic codes for inactive RAPL and failed GPU init (hidden when healthy)
+        {
+            var diagSnap = new SystemSnapshot {
+                Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 9"), Gpu = new SensorMetric("gpu", "GPU", "AMD Radeon RX 7900"),
+                PawnIoInstalled = true, PawnIoActive = false
+            };
+            var diagInfo = new ReportState { RaplStatus = "module-error-433", GpuDiag = "ADL2=init-error--1" };
+            string diagRep = HardwareReport.Format(diagSnap, diagInfo, "--");
+            Check(diagRep.Contains("INSTALLED / INACTIVE (module-error-433)") && diagRep.Contains("ADL2=init-error--1"),
+                "inactive RAPL and failed GPU init surface concise codes");
+            diagSnap.PawnIoActive = true;
+            diagSnap.Gpu.UpdateTemp(50, "");
+            string okRep = HardwareReport.Format(diagSnap, diagInfo, "--");
+            Check(!okRep.Contains("module-error-433") && !okRep.Contains("ADL2=init-error--1"),
+                "diagnostic init codes suppressed when sensors are healthy");
+        }
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
     }

@@ -89,6 +89,7 @@ namespace TempPulse
 
         public bool IsActive { get { return _context != IntPtr.Zero && _adapterIndex >= 0; } }
         public bool IsDiscrete { get; private set; }
+        public string Status { get; private set; }
         public bool IsDiscreteOrActive { get { return IsActive; } }
 
         public AmdAdlReader()
@@ -106,14 +107,19 @@ namespace TempPulse
             try
             {
                 IntPtr ctx;
-                if (ADL2_Main_Control_Create(AllocCallback, 1, out ctx) != ADL_OK || ctx == IntPtr.Zero)
+                int rc = ADL2_Main_Control_Create(AllocCallback, 1, out ctx);
+                if (rc != ADL_OK || ctx == IntPtr.Zero)
+                {
+                    Status = "init-error-" + rc;
                     return;
+                }
 
                 _context = ctx;
 
                 int count = 0;
                 if (ADL2_Adapter_NumberOfAdapters_Get(_context, out count) != ADL_OK || count <= 0)
                 {
+                    Status = "no-adapters";
                     ShutdownContext();
                     return;
                 }
@@ -141,13 +147,26 @@ namespace TempPulse
                 {
                     _adapterIndex = bestIndex;
                     IsDiscrete = bestDiscrete;
+                    Status = "ok";
                     return;
                 }
+                Status = "no-telemetry";
 
+                ShutdownContext();
+            }
+            catch (DllNotFoundException)
+            {
+                Status = "dll-missing";
+                ShutdownContext();
+            }
+            catch (EntryPointNotFoundException)
+            {
+                Status = "missing-exports";
                 ShutdownContext();
             }
             catch
             {
+                if (string.IsNullOrEmpty(Status)) Status = "init-failed";
                 ShutdownContext();
             }
         }

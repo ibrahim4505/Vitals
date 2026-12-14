@@ -62,6 +62,7 @@ namespace TempPulse
 
         public bool IsHandleOpen { get { return _handle != INVALID_HANDLE_VALUE; } }
         public bool IsActive { get { return _handle != INVALID_HANDLE_VALUE && _energyUnitJ > 0.0; } }
+        public string Status { get; private set; }
 
         public PawnIoRapl()
         {
@@ -155,7 +156,7 @@ namespace TempPulse
 
         private void TryInitialize()
         {
-            if (!_isIntel && !_isAmd) return;
+            if (!_isIntel && !_isAmd) { Status = "unknown-vendor"; return; }
 
             IntPtr h = CreateFile(
                 @"\\?\GLOBALROOT\Device\PawnIO",
@@ -167,12 +168,16 @@ namespace TempPulse
                 IntPtr.Zero);
 
             if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
+            {
+                Status = "open-error-" + Marshal.GetLastWin32Error();
                 return;
+            }
 
             string resName = _isIntel ? "IntelMSR.bin" : "AMDFamily17.bin";
             byte[] moduleBytes = LoadEmbeddedModule(resName);
             if (moduleBytes == null || moduleBytes.Length == 0)
             {
+                Status = "missing-module";
                 CloseHandle(h);
                 return;
             }
@@ -190,11 +195,13 @@ namespace TempPulse
 
             if (!loaded)
             {
+                Status = "module-error-" + Marshal.GetLastWin32Error();
                 CloseHandle(h);
                 return;
             }
 
             _handle = h;
+            Status = "ok";
 
             // Read RAPL Energy Status Unit (ESU = bits 12:8 -> EnergyUnit = 1 / 2^ESU Joules)
             ulong unitMsr;
@@ -228,6 +235,7 @@ namespace TempPulse
                 if (!tempOk)
                 {
                     // Neither RAPL energy nor package temperature is readable -> close cleanly
+                    Status = "no-telemetry";
                     CloseHandle(_handle);
                     _handle = INVALID_HANDLE_VALUE;
                     return;

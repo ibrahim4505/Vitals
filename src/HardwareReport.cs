@@ -17,7 +17,7 @@ namespace TempPulse
         public int Modules, Slots, PowerState;
         public bool Asus;
         public PawnService Service;
-        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus;
+        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag;
         public ReportGpu Sources;
     }
 
@@ -218,6 +218,8 @@ namespace TempPulse
             if (asleep) gpu += info.PowerState >= 2 && info.PowerState <= 4
                 ? " (D" + (info.PowerState - 1) + "/Sleeping)" : " (Sleeping)";
             row(en ? "GPU source" : "GPU kaynağı", gpu);
+            if (!string.IsNullOrEmpty(info.GpuDiag) && (s.Gpu == null || !s.Gpu.Available) && !asleep && !blocked)
+                row(en ? "GPU init" : "GPU başlatma", info.GpuDiag);
             if (blocked) row(en ? "GPU status" : "GPU durumu", "ERROR (Windows " + s.GpuProblemLabel + ")");
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
             sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(!blocked && s.GpuPowerAvailable));
@@ -287,7 +289,10 @@ namespace TempPulse
 
             b.Append(en ? "\r\n[Access and drivers]\r\n" : "\r\n[Erişim ve sürücüler]\r\n");
             row(en ? "Administrator" : "Yönetici", s.IsAdmin ? "YES" : "NO");
-            row("PawnIO / RAPL", s.PawnIoActive ? "ACTIVE" : s.PawnIoInstalled ? "INSTALLED / INACTIVE" : "NOT DETECTED");
+            string pawnLabel = s.PawnIoActive ? "ACTIVE" : s.PawnIoInstalled ? "INSTALLED / INACTIVE" : "NOT DETECTED";
+            if (!s.PawnIoActive && !string.IsNullOrEmpty(info.RaplStatus) && info.RaplStatus != "ok")
+                pawnLabel += " (" + info.RaplStatus + ")";
+            row("PawnIO / RAPL", pawnLabel);
             if (!NeedsPawnStatus(s, info.Smbus, info.Pch)) info.Service = new PawnService();
             if (info.Service.State != null)
                 row(en ? "PawnIO service" : "PawnIO servisi", info.Service.State +

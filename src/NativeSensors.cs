@@ -1007,6 +1007,11 @@ namespace TempPulse
                 info.Slots = _ramTempReader.DetectedSensorCount;
                 info.Smbus = _ramTempReader.Status;
                 info.Pch = _pchTempReader.Status;
+                if (_pawnIo != null) info.RaplStatus = _pawnIo.Status;
+                if (_amdAdl != null && !_amdAdl.IsActive && !string.IsNullOrEmpty(_amdAdl.Status) && _amdAdl.Status != "dll-missing")
+                    info.GpuDiag = "ADL2=" + _amdAdl.Status;
+                else if (_intelIgcl != null && !_intelIgcl.IsActive && !string.IsNullOrEmpty(_intelIgcl.Status) && _intelIgcl.Status != "dll-missing")
+                    info.GpuDiag = "IGCL=" + _intelIgcl.Status;
                 info.Asus = _asusFanReader.IsAvailable;
                 if (_universalFan != null) info.LenovoStatus = _universalFan.LenovoStatus;
                 if (_laptopEcFan != null) info.MsiStatus = _laptopEcFan.MsiStatus;
