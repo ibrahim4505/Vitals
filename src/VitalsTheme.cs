@@ -21,10 +21,10 @@ namespace TempPulse
     public enum TrayIconStyle
     {
         CleanDigit = 0,
-        GlassCapsule = 1,
-        RingGauge = 2,
-        SolidPill = 3,
-        LevelBar = 4,
+        PureColor = 1,
+        StackedTag = 2,
+        DotNumber = 3,
+        OpenArc = 4,
         LogoOnly = 5
     }
 
@@ -118,10 +118,10 @@ namespace TempPulse
         public static readonly string[] TrayStyleNames =
         {
             "SAF SAYI",
-            "CAM KAPSÜL",
-            "HALKA KADRAN",
-            "RENKLİ ROZET",
-            "SEVİYE BAR",
+            "RENKLİ SAYI",
+            "ETİKET + SAYI",
+            "DURUM NOKTASI",
+            "İNCE YAY",
             "VITALS LOGO"
         };
 

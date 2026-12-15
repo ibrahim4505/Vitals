@@ -308,14 +308,19 @@ namespace TempPulse
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            Color bgTop = isCritical ? Color.FromArgb(255, 210, 38, 62) : ShiftLightness(theme.TrayBg, theme.IsLight ? 6 : 12);
-            Color bgBot = isCritical ? Color.FromArgb(255, 148, 20, 38) : ShiftLightness(theme.TrayBg, theme.IsLight ? -8 : -4);
-            Color effAccent = isCritical ? Color.White : accentColor;
-            Color effText = isCritical ? Color.White : valueColor;
+            Color nativeInk = isCritical
+                ? TempPalette.Critical
+                : (taskbarIsLight ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252));
+            // For colored digits on light taskbar, deepen slightly so light cyan/amber stays razor-legible
+            Color vividInk = isCritical
+                ? TempPalette.Critical
+                : (taskbarIsLight ? ShiftLightness(accentColor, -55) : accentColor);
+            Color effAccent = isCritical ? TempPalette.Critical : accentColor;
 
+            float fHuge = (text.Length >= 3 ? 35f : 48f) * s;
             float fBig = (text.Length >= 3 ? 32f : 43f) * s;
-            float fMed = (text.Length >= 3 ? 28f : 38f) * s;
-            float fRing = (text.Length >= 3 ? 24f : 32f) * s;
+            float fMed = (text.Length >= 3 ? 28f : 37f) * s;
+            float fArc = (text.Length >= 3 ? 24f : 31f) * s;
             float pad = 2f * s;
             float span = sz - pad * 2f;
 
@@ -336,101 +341,65 @@ namespace TempPulse
                         break;
                     }
 
-                case TrayIconStyle.GlassCapsule:
+                case TrayIconStyle.PureColor:
                     {
-                        float rad = 16f * s;
-                        RectangleF r = new RectangleF(pad, pad, span, span);
-                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, rad))
+                        // 100% borderless, boxless vivid colored number + crisp minimal degree ring (like iStat/Stats)
+                        bool showDeg = text != "--" && sensorTag != "RAM" && sensorTag != "FPS";
+                        RectangleF txtR = showDeg
+                            ? new RectangleF(-3.5f * s, 1f * s, sz, sz)
+                            : new RectangleF(0f, 1f * s, sz, sz);
+                        DrawCenteredText(g, text, fHuge, vividInk, txtR);
+                        if (showDeg)
                         {
-                            using (LinearGradientBrush bg = new LinearGradientBrush(r, bgTop, bgBot, LinearGradientMode.Vertical))
-                                g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(Color.FromArgb(theme.IsLight ? 110 : 75, 255, 255, 255), 2f * s))
-                                g.DrawPath(bp, gp);
+                            float dSz = 8.5f * s;
+                            using (Pen dp = new Pen(vividInk, 3.0f * s))
+                                g.DrawEllipse(dp, sz - dSz - 3.5f * s, 8.5f * s, dSz, dSz);
                         }
-                        // Soft glowing status pill dot at bottom center
-                        float dotW = 18f * s;
-                        float dotH = 5.5f * s;
-                        float dotY = sz - pad - dotH - 4.5f * s;
-                        using (GraphicsPath dp = CreateRoundedRect((sz - dotW) * 0.5f, dotY, dotW, dotH, dotH * 0.5f))
-                        using (SolidBrush db = new SolidBrush(effAccent))
-                            g.FillPath(db, dp);
-
-                        DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, 1f * s, sz, dotY - 1f * s));
                         break;
                     }
 
-                case TrayIconStyle.RingGauge:
+                case TrayIconStyle.StackedTag:
                     {
-                        // Modern circular activity ring with round caps
-                        RectangleF outer = new RectangleF(pad, pad, span, span);
-                        using (LinearGradientBrush bg = new LinearGradientBrush(outer, bgTop, bgBot, LinearGradientMode.Vertical))
-                            g.FillEllipse(bg, outer);
+                        // 100% borderless, boxless stacked mini colored sensor label (CPU/GPU/RAM/FPS) over crisp native digit
+                        string shortTag = sensorTag.Length > 3 ? sensorTag.Substring(0, 3) : sensorTag;
+                        DrawCenteredText(g, shortTag, 17.5f * s, vividInk, new RectangleF(0f, 1f * s, sz, 20f * s));
+                        DrawCenteredText(g, text, fMed, nativeInk, new RectangleF(0f, 20f * s, sz, sz - 20f * s));
+                        break;
+                    }
 
-                        float ringW = 6.2f * s;
-                        float ringIn = pad + ringW * 0.65f;
+                case TrayIconStyle.DotNumber:
+                    {
+                        // 100% borderless, boxless ultra-clean large native digit + tiny glowing status dot at top-right
+                        DrawCenteredText(g, text, fHuge * 0.96f, nativeInk, new RectangleF(-2f * s, 2f * s, sz, sz));
+                        float dot = 11.5f * s;
+                        using (SolidBrush db = new SolidBrush(effAccent))
+                            g.FillEllipse(db, sz - dot - 2.5f * s, 3.5f * s, dot, dot);
+                        break;
+                    }
+
+                case TrayIconStyle.OpenArc:
+                    {
+                        // 100% transparent background: sleek open radial gauge arc matching Windows 11 stroke weight + centered digit
+                        float ringW = 5.2f * s;
+                        float ringIn = 4.5f * s;
                         RectangleF arcR = new RectangleF(ringIn, ringIn, sz - ringIn * 2f, sz - ringIn * 2f);
-                        using (Pen track = new Pen(Color.FromArgb(theme.IsLight ? 60 : 85, theme.TextMuted), ringW))
+                        Color trackCol = taskbarIsLight
+                            ? Color.FromArgb(62, 15, 23, 42)
+                            : Color.FromArgb(65, 248, 250, 252);
+                        using (Pen track = new Pen(trackCol, ringW))
                         {
                             track.StartCap = LineCap.Round;
                             track.EndCap = LineCap.Round;
-                            g.DrawArc(track, arcR, 135f, 270f);
+                            g.DrawArc(track, arcR, 140f, 260f);
                         }
-                        float sweep = Math.Max(24f, 270f * fillRatio);
-                        using (Pen valPen = new Pen(effAccent, ringW))
+                        float sweep = Math.Max(22f, 260f * fillRatio);
+                        using (Pen valPen = new Pen(vividInk, ringW))
                         {
                             valPen.StartCap = LineCap.Round;
                             valPen.EndCap = LineCap.Round;
-                            g.DrawArc(valPen, arcR, 135f, sweep);
+                            g.DrawArc(valPen, arcR, 140f, sweep);
                         }
-                        DrawCenteredText(g, text, fRing, effText, new RectangleF(0f, 1f * s, sz, sz));
-                        break;
-                    }
-
-                case TrayIconStyle.SolidPill:
-                    {
-                        // Smooth gradient rounded tile with crisp high-contrast number
-                        Color baseCol = isCritical ? TempPalette.Critical : accentColor;
-                        Color topCol = ShiftLightness(baseCol, 22);
-                        Color botCol = ShiftLightness(baseCol, -22);
-                        RectangleF r = new RectangleF(pad, pad, span, span);
-                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, 15f * s))
-                        {
-                            using (LinearGradientBrush bg = new LinearGradientBrush(r, topCol, botCol, LinearGradientMode.Vertical))
-                                g.FillPath(bg, gp);
-                            using (Pen gloss = new Pen(Color.FromArgb(65, 255, 255, 255), 2f * s))
-                                g.DrawPath(gloss, gp);
-                        }
-                        Color invTxt = GetContrastText(baseCol);
-                        DrawCenteredText(g, text, fMed * 1.04f, invTxt, new RectangleF(0f, 0f, sz, sz));
-                        break;
-                    }
-
-                case TrayIconStyle.LevelBar:
-                    {
-                        // Sleek dark card with a rounded vertical telemetry bar on the left
-                        float rad = 13f * s;
-                        RectangleF r = new RectangleF(pad, pad, span, span);
-                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, rad))
-                        {
-                            using (LinearGradientBrush bg = new LinearGradientBrush(r, bgTop, bgBot, LinearGradientMode.Vertical))
-                                g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(Color.FromArgb(90, theme.TrayBorder), 2f * s))
-                                g.DrawPath(bp, gp);
-                        }
-                        float bx = pad + 6.5f * s;
-                        float by = pad + 7.5f * s;
-                        float bw = 6.5f * s;
-                        float bh = span - 15f * s;
-                        using (GraphicsPath tp = CreateRoundedRect(bx, by, bw, bh, bw * 0.5f))
-                        using (SolidBrush tb = new SolidBrush(theme.SegEmpty))
-                            g.FillPath(tb, tp);
-                        float fh = Math.Max(bw, bh * fillRatio);
-                        using (GraphicsPath fp = CreateRoundedRect(bx, by + bh - fh, bw, fh, bw * 0.5f))
-                        using (SolidBrush fb = new SolidBrush(effAccent))
-                            g.FillPath(fb, fp);
-
-                        float tx = bx + bw + 2f * s;
-                        DrawCenteredText(g, text, fRing * 1.05f, effText, new RectangleF(tx, 0f, sz - tx - pad, sz));
+                        DrawCenteredText(g, text, fArc, nativeInk, new RectangleF(0f, 3f * s, sz, sz));
                         break;
                     }
 
@@ -441,13 +410,9 @@ namespace TempPulse
                         float barH = 6.5f * s;
                         float barY = sz - barH - 2f * s;
                         float barW = sz - 10f * s;
-                        Color digitCol = isCritical
-                            ? TempPalette.Critical
-                            : (taskbarIsLight ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252));
-
-                        DrawCenteredText(g, text, fBig, digitCol, new RectangleF(0f, -1f * s, sz, barY + 2f * s));
+                        DrawCenteredText(g, text, fBig, nativeInk, new RectangleF(0f, -1f * s, sz, barY + 2f * s));
                         using (GraphicsPath bp = CreateRoundedRect(5f * s, barY, barW, barH, barH * 0.5f))
-                        using (SolidBrush ul = new SolidBrush(isCritical ? TempPalette.Critical : accentColor))
+                        using (SolidBrush ul = new SolidBrush(effAccent))
                             g.FillPath(ul, bp);
                         break;
                     }
