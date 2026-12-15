@@ -462,15 +462,16 @@ namespace TempPulse
                 {
                     _cur.InAltTab = true;
 
-                    // Track a potential back-to-back second game in _cand so its first 30s are never lost
+                    // Track a potential back-to-back second game in _cand so its first 30s are never lost;
+                    // if a different valid candidate game takes focus (e.g. CS2 -> 5s Launcher -> Valorant), replace the transient candidate immediately.
                     bool continuingCand = _cand.Active && targetPid == _cand.Pid && snap.Fps >= 1;
-                    bool canStartCand = !_cand.Active && targetPid > 0 && targetPid != _cur.Pid && snap.Fps >= 15 &&
-                                        !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
+                    bool isValidCand = targetPid > 0 && targetPid != _cur.Pid && snap.Fps >= 15 &&
+                                       !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
                     if (continuingCand)
                     {
                         _cand.Observe(nowSec, snap);
                     }
-                    else if (canStartCand)
+                    else if (isValidCand)
                     {
                         _cand.Start(nowSec, targetPid, CleanGameName(processName));
                         _cand.Observe(nowSec, snap);

@@ -429,6 +429,12 @@ namespace TempPulse
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        internal void ToggleHotkeyCapture()
+        {
+            _capturingHotkey = !_capturingHotkey;
+            if (!_hotkeyStartupConflict) _hotkeyError = "";
+        }
+
         public void SetHotkeyStartupConflict()
         {
             _hotkeyStartupConflict = true;
@@ -2894,11 +2900,7 @@ namespace TempPulse
                 Id = "set_hotkey_cap",
                 Bounds = capR,
                 IsContent = true,
-                OnClick = () =>
-                {
-                    _capturingHotkey = !_capturingHotkey;
-                    _hotkeyError = "";
-                }
+                OnClick = ToggleHotkeyCapture
             });
             rx -= capW + 8;
 

@@ -1735,6 +1735,33 @@ class Checks
                         "back-to-back games promote candidate session and preserve full 40s Valorant summary");
                 }
 
+                // Item 22: Game -> transient launcher -> second game (35s CS2 -> 5s LauncherDemo -> 40s Valorant -> exit)
+                {
+                    var b2bL = new GameSessionTracker();
+                    var gSn = new SystemSnapshot { Fps = 144, FrameTimeMs = 6.9f };
+                    var bgSn = new SystemSnapshot { Fps = -1, FrameTimeMs = 0f };
+                    for (int s = 0; s <= 35; s++)
+                    {
+                        b2bL.ObserveSample(s, 8201, "cs2", gSn);
+                        for (int f = 0; f < 5; f++) b2bL.RecordRawFrame(8201, 6.9f);
+                    }
+                    for (int s = 36; s <= 40; s++)
+                    {
+                        b2bL.ObserveSample(s, 8202, "LauncherDemo", gSn);
+                        for (int f = 0; f < 5; f++) b2bL.RecordRawFrame(8202, 6.9f);
+                    }
+                    for (int s = 41; s <= 81; s++)
+                    {
+                        b2bL.ObserveSample(s, 8203, "VALORANT-Win64-Shipping", gSn);
+                        for (int f = 0; f < 5; f++) b2bL.RecordRawFrame(8203, 6.9f);
+                    }
+                    b2bL.ObserveSample(120, 0, null, bgSn);
+                    Check(b2bL.LastCompleted != null &&
+                          b2bL.LastCompleted.GameName == "VALORANT" &&
+                          b2bL.LastCompleted.Duration.TotalSeconds >= 39.0,
+                        "transient launcher between two games replaces candidate and preserves full 40s Valorant summary");
+                }
+
                 // Item 20: NvApiFanReader.ClearCachedTemps preserves probe attempt/cooldown state; ResetThermalProbe resets it
                 {
                     using (var nv = new NvApiFanReader())
@@ -1753,6 +1780,19 @@ class Checks
                         Check((int)fAtt.GetValue(nv) == 0 && (long)fTicks.GetValue(nv) == 0L && !(bool)fProbed.GetValue(nv),
                             "ResetThermalProbe resets NVAPI probe state for genuine D3->D0 wake");
                     }
+                }
+
+                // Item 23: Startup hotkey conflict warning survives ToggleHotkeyCapture (Change -> ESC) until a valid hotkey registers
+                {
+                    var panelObj = (MiniPanelForm)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(MiniPanelForm));
+                    var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    var fErr = typeof(MiniPanelForm).GetField("_hotkeyError", bf);
+                    panelObj.SetHotkeyStartupConflict();
+                    string initialErr = (string)fErr.GetValue(panelObj);
+                    panelObj.ToggleHotkeyCapture(); // Click "Change"
+                    panelObj.ToggleHotkeyCapture(); // Cancel
+                    Check(!string.IsNullOrEmpty(initialErr) && (string)fErr.GetValue(panelObj) == initialErr,
+                        "startup hotkey conflict warning survives Change/cancel toggle");
                 }
             }
             finally
