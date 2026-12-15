@@ -559,7 +559,7 @@ namespace TempPulse
                         s.HudCustomY = intVal;
                     else if (key == "HudLayout" && int.TryParse(val, out intVal) && intVal >= 0 && intVal <= 1)
                         s.HudLayout = (OverlayLayout)intVal;
-                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
+                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 200)
                         s.HudScalePercent = intVal;
                     else if (key == "HudBgOpacityPercent" && int.TryParse(val, out intVal))
                         s.HudBgOpacityPercent = Math.Max(0, Math.Min(100, intVal));
@@ -980,7 +980,7 @@ namespace TempPulse
             s.HudCorner = HudCorner;
             s.HudCustomX = HudCustomX;
             s.HudCustomY = HudCustomY;
-            s.HudScalePercent = Math.Max(70, Math.Min(160, HudScalePercent));
+            s.HudScalePercent = Math.Max(70, Math.Min(200, HudScalePercent));
             s.HudBgOpacityPercent = Math.Max(0, Math.Min(100, HudBgOpacityPercent));
             s.ShowFps = ShowFps;
             s.ShowFps1Percent = ShowFps1Percent;
@@ -1093,7 +1093,7 @@ namespace TempPulse
                         cur.HudCustomX = intVal;
                     else if (key == "HudCustomY" && int.TryParse(val, out intVal) && intVal >= -16000 && intVal <= 16000)
                         cur.HudCustomY = intVal;
-                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 160)
+                    else if (key == "HudScalePercent" && int.TryParse(val, out intVal) && intVal >= 70 && intVal <= 200)
                         cur.HudScalePercent = intVal;
                     else if (key == "HudBgOpacityPercent" && int.TryParse(val, out intVal))
                         cur.HudBgOpacityPercent = Math.Max(0, Math.Min(100, intVal));

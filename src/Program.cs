@@ -439,7 +439,7 @@ namespace TempPulse
 
             var scaleMenu = new ToolStripMenuItem(UiText.Get("HUD BOYUTU")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(scaleMenu.DropDown);
-            int[] menuScales = { 70, 75, 80, 85, 90, 95, 100, 105, 110, 115, 120, 125, 130, 135, 140, 145, 150, 155, 160 };
+            int[] menuScales = { 70, 75, 80, 85, 90, 95, 100, 110, 120, 125, 135, 150, 160, 175, 190, 200 };
             var scaleItems = new ToolStripMenuItem[menuScales.Length];
             EventHandler scaleClick = (s, e) =>
             {

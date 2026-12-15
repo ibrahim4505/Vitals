@@ -1895,6 +1895,33 @@ class Checks
                         Check((bool)fHalted.GetValue(rt) && (bool)fScan.GetValue(rt),
                             "SetAllowMr11Page0Reset(true) never clears permanent _mr11WriteHalted lock");
                     }
+
+                    // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
+                    string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
+                    try
+                    {
+                        var scSet = new AppSettings { HudScalePercent = 200 };
+                        Check(scSet.SaveTo(tmpScaleIni), "200% HudScalePercent saves cleanly");
+                        var scLoaded = AppSettings.LoadFrom(tmpScaleIni, false, false);
+                        Check(scLoaded.HudScalePercent == 200, "200% HudScalePercent loads back cleanly");
+
+                        var scProf = HudProfile.CaptureFrom("Large", scSet);
+                        var scTarget = new AppSettings();
+                        scProf.ApplyTo(scTarget);
+                        Check(scTarget.HudScalePercent == 200, "200% HudScalePercent applies cleanly from HudProfile");
+
+                        scProf.HudScalePercent = 250;
+                        scProf.ApplyTo(scTarget);
+                        Check(scTarget.HudScalePercent == 200, "HudProfile clamps HudScalePercent above 200 to 200");
+
+                        System.IO.File.WriteAllText(tmpScaleIni, "Version=6\r\nHudScalePercent=205\r\n");
+                        var scBad = AppSettings.LoadFrom(tmpScaleIni, false, false);
+                        Check(scBad.HudScalePercent == 100, "HudScalePercent above 200 is rejected on INI load");
+                    }
+                    finally
+                    {
+                        try { if (System.IO.File.Exists(tmpScaleIni)) System.IO.File.Delete(tmpScaleIni); } catch { }
+                    }
                 }
             }
             finally

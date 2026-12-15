@@ -107,7 +107,7 @@ class VitalsReview {
  static bool Profile(){
   int count=0;foreach(var lang in new[]{"tr-TR","en-US","de-DE","ja-JP"}){
    System.Threading.Thread.CurrentThread.CurrentCulture=new CultureInfo(lang);
-   foreach(int alpha in new[]{0,1,25,75,99,100})foreach(int scale in new[]{70,95,160})foreach(int mask in new[]{0,1,2,3}){
+   foreach(int alpha in new[]{0,1,25,75,99,100})foreach(int scale in new[]{70,95,200})foreach(int mask in new[]{0,1,2,3}){
     var s=new AppSettings{HudBgOpacityPercent=alpha,HudScalePercent=scale,ShowGpuHotSpot=(mask&1)>0,ShowGpuVramTemp=(mask&2)>0};
     var p=HudProfile.CaptureFrom("İğne 🎮 東京",s);string path=Path.GetFullPath("prof.ini");List<HudProfile> list;
     if(!HudProfileStore.SaveAllTo(path,new List<HudProfile>{p})||!HudProfileStore.TryLoadFrom(path,out list)||list.Count!=1)return false;
@@ -158,7 +158,7 @@ class VitalsReview {
     if(empty){set.HudBgOpacityPercent=0;var b=f.RenderFrame(new Size(1366,768),false);int pixels=0;
      for(int y=0;y<b.Height;y++)for(int x=0;x<b.Width;x++)if(b.GetPixel(x,y).A>0)pixels++;
      Detail(layout+" visible pixels="+pixels);if(pixels==0 && OverlayForm.HasVisibleHudContent(set,sn,false))bad++;continue;}
-    foreach(bool en in new[]{true,false})foreach(int p in new[]{0,75,100})foreach(int scale in new[]{70,100,160})foreach(var th in VitalsThemes.All){
+    foreach(bool en in new[]{true,false})foreach(int p in new[]{0,75,100})foreach(int scale in new[]{70,100,200})foreach(var th in VitalsThemes.All){
      UiText.English=en;set.UiTheme=th.Id;set.HudScalePercent=scale;set.HudBgOpacityPercent=p;
      var bm=f.RenderFrame(new Size(1366,768),false);if(bm.Width>1366||bm.Height>768)bad++;count++;
     }
@@ -222,7 +222,7 @@ Detail("extra attempts after wake="+(calls/first-3));return guarded&&calls==firs
   for(int i=0;i<128;i++){
    var lines=new List<string>{"Version=6","HudBgOpacityPercent="+rnd.Next(-1000,1000),"HudScalePercent="+rnd.Next(-1000,1000),"HudOrder=4,4,-1,850,3,2,5,6,1,1","PollIntervalMs="+rnd.Next(-400,4000),"PanelWidth="+rnd.Next(-20,5000)};
    File.WriteAllLines("sample.ini",lines);var s=AppSettings.LoadFrom("sample.ini",false,false);
-   if(s.HudBgOpacityPercent<0||s.HudBgOpacityPercent>100||s.HudScalePercent<70||s.HudScalePercent>160||s.PollIntervalMs<100||s.PollIntervalMs>2000||s.PanelWidth<720||s.PanelWidth>1280||new HashSet<HudSection>(s.HudOrder).Count!=9||s.HudOrder.Count!=9)return false;
+   if(s.HudBgOpacityPercent<0||s.HudBgOpacityPercent>100||s.HudScalePercent<70||s.HudScalePercent>200||s.PollIntervalMs<100||s.PollIntervalMs>2000||s.PanelWidth<720||s.PanelWidth>1280||new HashSet<HudSection>(s.HudOrder).Count!=9||s.HudOrder.Count!=9)return false;
   }return true;
  }
  static bool ReportPrivacy(){

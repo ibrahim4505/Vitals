@@ -293,7 +293,7 @@ namespace TempPulse
         {
             int targetScale = _settings.HudScalePercent;
             if (targetScale < 70) targetScale = 70;
-            if (targetScale > 160) targetScale = 160;
+            if (targetScale > 200) targetScale = 200;
 
             if (_appliedScalePercent == targetScale && _fLabel != null)
                 return;

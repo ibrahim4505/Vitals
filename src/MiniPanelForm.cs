@@ -1012,7 +1012,7 @@ namespace TempPulse
             if (ratio < 0.0) ratio = 0.0;
             if (ratio > 1.0) ratio = 1.0;
 
-            int stepIdx = (int)Math.Round(ratio * 18.0);
+            int stepIdx = (int)Math.Round(ratio * 26.0);
             int nextScale = 70 + stepIdx * 5;
             if (nextScale != _settings.HudScalePercent)
             {
@@ -1649,17 +1649,17 @@ namespace TempPulse
             });
             iy += 38;
 
-            // Granular HUD Scale (70..160%)
-            DrawSectionLabel(g, UiText.Get("HUD boyutu (%70 – %160)"), ix, iy);
+            // Granular HUD Scale (70..200%)
+            DrawSectionLabel(g, UiText.Get("HUD boyutu (%70 – %200)"), ix, iy);
             using (SolidBrush sb = new SolidBrush(Accent))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
                 g.DrawString(UiText.Percent(_settings.HudScalePercent), _fVal, sb, new Rectangle(ix + iw - 60, iy - 2, 60, 16), sf);
             iy += 19;
             DrawHudScaleStepperAndBar(g, ix, iw, iy);
             iy += 32;
-            int[] quickScales = { 75, 85, 95, 100, 115, 135, 150 };
+            int[] quickScales = { 75, 90, 100, 125, 150, 175, 200 };
             int qIdx = Array.IndexOf(quickScales, _settings.HudScalePercent);
-            DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Get("%75"), UiText.Get("%85"), UiText.Get("%95"), UiText.Get("%100"), UiText.Get("%115"), UiText.Get("%135"), UiText.Get("%150") }, qIdx, idx =>
+            DrawChoiceRow(g, ix, iw, iy, new[] { UiText.Percent(75), UiText.Percent(90), UiText.Percent(100), UiText.Percent(125), UiText.Percent(150), UiText.Percent(175), UiText.Percent(200) }, qIdx, idx =>
             {
                 _settings.HudScalePercent = quickScales[idx];
                 _settings.Save();
@@ -2564,9 +2564,9 @@ namespace TempPulse
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
-            DrawStepButton(g, "scale_plus", plusR, "+5", _settings.HudScalePercent < 160, () =>
+            DrawStepButton(g, "scale_plus", plusR, "+5", _settings.HudScalePercent < 200, () =>
             {
-                _settings.HudScalePercent = Math.Min(160, _settings.HudScalePercent + 5);
+                _settings.HudScalePercent = Math.Min(200, _settings.HudScalePercent + 5);
                 _settings.Save();
                 if (_onSettingsChanged != null) _onSettingsChanged();
             });
@@ -2574,7 +2574,7 @@ namespace TempPulse
             PanelDashboardRenderer.FillRoundRect(g, trackR, 7f, BgSub, _draggingScale ? Accent : BorderCol, 1f);
             int innerX = trackR.X + 8;
             int innerW = trackR.Width - 16;
-            double ratio = Math.Max(0.0, Math.Min(1.0, (_settings.HudScalePercent - 70.0) / 90.0));
+            double ratio = Math.Max(0.0, Math.Min(1.0, (_settings.HudScalePercent - 70.0) / 130.0));
             int fillW = Math.Max(6, (int)Math.Round(innerW * ratio));
 
             PanelDashboardRenderer.FillRoundRect(g, new Rectangle(innerX, trackR.Y + 9, innerW, 8), 4f, SegEmpty, Color.Transparent, 0f);
