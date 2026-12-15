@@ -108,6 +108,10 @@ namespace TempPulse
 
         private GameSessionSummary _lastCompleted;
 
+        // PID-keyed process name cache to avoid repeated Process.GetProcessById calls on ignored/background apps
+        private uint _cachedPid;
+        private string _cachedProcName;
+
         public GameSessionSummary LastCompleted
         {
             get { lock (_sync) return _lastCompleted; }
@@ -149,6 +153,58 @@ namespace TempPulse
                 case "epicgameslauncher":
                 case "obs64":
                 case "obs32":
+                case "vlc":
+                case "mpv":
+                case "potplayermini64":
+                case "potplayermini":
+                case "mpc-hc64":
+                case "mpc-hc":
+                case "mpc-be64":
+                case "mpc-be":
+                case "wmplayer":
+                case "microsoft.media.player":
+                case "video.ui":
+                case "kodi":
+                case "plex":
+                case "stremio":
+                case "zoom":
+                case "teams":
+                case "ms-teams":
+                case "slack":
+                case "skype":
+                case "anydesk":
+                case "teamviewer":
+                case "parsec":
+                case "moonlight":
+                case "sunshine":
+                case "nvidia overlay":
+                case "nvcontainer":
+                case "radeonsoftware":
+                case "amdrsserv":
+                case "armourycrate":
+                case "ghelper":
+                case "icue":
+                case "lghub":
+                case "overwolf":
+                case "medal":
+                case "wallpaper64":
+                case "wallpaper32":
+                case "lively":
+                case "powertoys":
+                case "snippingtool":
+                case "screenclippinghost":
+                case "photos":
+                case "mspaint":
+                case "gimp":
+                case "photoshop":
+                case "premiere":
+                case "afterfx":
+                case "resolve":
+                case "capcut":
+                case "blender":
+                case "virtualbox":
+                case "vmware":
+                case "qemu":
                 case "code":
                 case "devenv":
                 case "windowsterminal":
@@ -205,15 +261,25 @@ namespace TempPulse
             if (snap == null) return;
             double nowSec = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
             string procName = null;
-            if (targetPid > 0 && snap.Fps >= 15)
+            if (targetPid > 0 && snap.Fps >= 1)
             {
-                bool samePid;
+                bool needQuery = false;
                 lock (_sync)
                 {
-                    samePid = _active && _activePid == targetPid;
-                    if (samePid) procName = _activeName;
+                    if (_active && _activePid == targetPid)
+                    {
+                        procName = _activeName;
+                    }
+                    else if (_cachedPid == targetPid)
+                    {
+                        procName = _cachedProcName;
+                    }
+                    else if (snap.Fps >= 15)
+                    {
+                        needQuery = true;
+                    }
                 }
-                if (!samePid)
+                if (needQuery)
                 {
                     try
                     {
@@ -221,6 +287,11 @@ namespace TempPulse
                             procName = p.ProcessName;
                     }
                     catch { procName = null; }
+                    lock (_sync)
+                    {
+                        _cachedPid = targetPid;
+                        _cachedProcName = procName;
+                    }
                 }
             }
             ObserveSample(nowSec, targetPid, procName, snap);
@@ -232,15 +303,26 @@ namespace TempPulse
 
             lock (_sync)
             {
-                bool validGameFrame = targetPid > 0 && snap.Fps >= 15 && !string.IsNullOrEmpty(processName) &&
-                                      ((_active && _activePid == targetPid) || !IsIgnoredProcess(processName));
-                if (validGameFrame)
+                // Continuing an already-active game accepts any live frame stream (Fps >= 1);
+                // starting a new session requires Fps >= 15 and a non-ignored process.
+                bool continuingActive = _active && targetPid == _activePid && snap.Fps >= 1;
+                bool canStartNew = !_active && targetPid > 0 && snap.Fps >= 15 &&
+                                   !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
+
+                // If another non-ignored process is focused while a game is active, honor the Alt+Tab grace
+                // period instead of prematurely discarding a short session; only switch once grace expires.
+                if (_active && !continuingActive)
                 {
-                    if (_active && _activePid != targetPid)
+                    if ((nowSec - _lastSeenTimeSec) >= AltTabGraceSeconds)
                     {
                         FinalizeActiveLocked();
+                        canStartNew = targetPid > 0 && snap.Fps >= 15 &&
+                                      !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
                     }
+                }
 
+                if (continuingActive || canStartNew)
+                {
                     if (!_active)
                     {
                         ResetActiveLocked();
@@ -285,14 +367,6 @@ namespace TempPulse
                     {
                         _hasRam = true;
                         if (snap.RamUsedGb > _ramMaxGb) _ramMaxGb = snap.RamUsedGb;
-                    }
-                }
-                else if (_active)
-                {
-                    // Allow short Alt-Tab pauses without splitting the session
-                    if ((nowSec - _lastSeenTimeSec) >= AltTabGraceSeconds)
-                    {
-                        FinalizeActiveLocked();
                     }
                 }
             }

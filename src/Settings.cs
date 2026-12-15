@@ -183,7 +183,8 @@ namespace TempPulse
             if ((modifiers & ~(HotkeyModAlt | HotkeyModControl | HotkeyModShift)) != 0)
                 return false;
 
-            bool isFuncKey = (vk >= 0x70u && vk <= 0x7Bu); // F1..F12
+            // F1..F11 (F12 / 0x7B is reserved by Windows for debugger use per RegisterHotKey docs)
+            bool isFuncKey = (vk >= 0x70u && vk <= 0x7Au);
             bool isAlphaNum = (vk >= 0x30u && vk <= 0x39u) || (vk >= 0x41u && vk <= 0x5Au); // 0..9, A..Z
             bool isNumpad = (vk >= 0x60u && vk <= 0x69u);
             bool isNavSpecial = vk == 0x2Du || vk == 0x24u || vk == 0x23u || vk == 0x21u || vk == 0x22u ||
@@ -642,12 +643,7 @@ namespace TempPulse
                             if (int.TryParse(parts[p].Trim(), out secInt) && secInt >= 0 && secInt <= 8)
                                 s.HudOrder.Add((HudSection)secInt);
                         }
-                        if (!IsValidHudHotkey(s.HudHotkeyModifiers, s.HudHotkeyKey))
-                {
-                    s.HudHotkeyModifiers = DefaultHudHotkeyModifiers;
-                    s.HudHotkeyKey = DefaultHudHotkeyKey;
-                }
-                s.NormalizeHudOrder();
+                        s.NormalizeHudOrder();
                     }
                 }
                 if (!IsValidHudHotkey(s.HudHotkeyModifiers, s.HudHotkeyKey))

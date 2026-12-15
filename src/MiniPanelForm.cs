@@ -410,7 +410,7 @@ namespace TempPulse
 
                 if (!AppSettings.IsValidHudHotkey(mods, vk))
                 {
-                    _hotkeyError = UiText.Get("Geçersiz tuş (Alt/Ctrl + tuş veya F1–F12)");
+                    _hotkeyError = UiText.Get("Geçersiz tuş (Alt/Ctrl + tuş veya F1–F11)");
                     Invalidate();
                     return true;
                 }
@@ -424,6 +424,11 @@ namespace TempPulse
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        public void SetHotkeyStartupConflict()
+        {
+            _hotkeyError = UiText.Get("Başlangıçta kısayol çakıştı — başka tuş seçin");
         }
 
         private static string FormatHotkeyChangeError(HotkeyChangeResult res)

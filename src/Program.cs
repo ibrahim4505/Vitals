@@ -163,6 +163,8 @@ namespace TempPulse
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr changeInfo);
 
+        public bool IsRegistered { get { return _registered; } }
+
         public HotkeyWindow(Action onHotkey, Action onWakeApp, uint modifiers, uint vk)
         {
             _onHotkey = onHotkey;
@@ -338,6 +340,8 @@ namespace TempPulse
                 () => { if (!_exiting) _panel.ShowAndActivate(); },
                 _settings.HudHotkeyModifiers,
                 _settings.HudHotkeyKey);
+            if (!_hotkeyWindow.IsRegistered)
+                _panel.SetHotkeyStartupConflict();
 
             _trayHighest = new TraySlot(_contextMenu, () => { if (!_exiting) _panel.TogglePopup(); });
             _trayCpu = new TraySlot(_contextMenu, () => { if (!_exiting) _panel.TogglePopup(); });

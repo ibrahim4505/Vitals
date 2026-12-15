@@ -1542,11 +1542,111 @@ class Checks
                     System.IO.File.WriteAllText(tmpLegacyIni, "Version=6\r\nTrayStyle=5\r\n");
                     var v6Logo = AppSettings.LoadFrom(tmpLegacyIni, false, false);
                     Check(v6Logo.TrayStyle == TrayIconStyle.LogoOnly, "v6 TrayStyle=5 stays LogoOnly");
+
+                    // INI key order independence: HudOrder between HudHotkeyModifiers=0 and HudHotkeyKey=F6 must NOT turn F6 into Alt+F6
+                    System.IO.File.WriteAllText(tmpLegacyIni, "Version=6\r\nHudHotkeyModifiers=0\r\nHudOrder=0,1,2,3,4,5,6,7,8\r\nHudHotkeyKey=117\r\n");
+                    var ordHk = AppSettings.LoadFrom(tmpLegacyIni, false, false);
+                    Check(ordHk.HudHotkeyModifiers == 0u && ordHk.HudHotkeyKey == 117u, "INI line ordering preserves F6 hotkey without injecting Alt");
                 }
                 finally
                 {
                     try { if (System.IO.File.Exists(tmpLegacyIni)) System.IO.File.Delete(tmpLegacyIni); } catch { }
                 }
+
+                // v0.8.3 maintenance regressions (Astra audit items 1-12)
+                // 1) F12 (0x7B) rejected per Microsoft RegisterHotKey docs; F11 (0x7A) accepted
+                Check(!AppSettings.IsValidHudHotkey(0, 0x7Bu) && !AppSettings.IsValidHudHotkey(AppSettings.HotkeyModAlt, 0x7Bu), "F12 hotkey rejected as Windows debugger-reserved");
+                Check(AppSettings.IsValidHudHotkey(0, 0x7Au), "F11 hotkey remains valid");
+
+                // 2) VLC @ 60 FPS is ignored and never recorded as a game session
+                {
+                    var vlcTr = new GameSessionTracker();
+                    var vlcSn = new SystemSnapshot { Fps = 60, FrameTimeMs = 16.6f };
+                    for (int s = 0; s <= 40; s++)
+                    {
+                        vlcTr.ObserveSample(s, 4242, "vlc", vlcSn);
+                        for (int f = 0; f < 5; f++) vlcTr.RecordRawFrame(4242, 16.6f);
+                    }
+                    vlcSn.Fps = -1;
+                    vlcTr.ObserveSample(80, 0, null, vlcSn);
+                    Check(vlcTr.LastCompleted == null, "VLC 60 FPS video playback is ignored as non-game");
+                }
+
+                // 3) 20s CS2 -> 5s VLC/other app -> 20s CS2 preserves full 40s session (Alt+Tab grace honored)
+                {
+                    var altTr = new GameSessionTracker();
+                    var gSn = new SystemSnapshot { Fps = 120, FrameTimeMs = 8.3f };
+                    for (int s = 0; s <= 20; s++)
+                    {
+                        altTr.ObserveSample(s, 5001, "cs2", gSn);
+                        for (int f = 0; f < 5; f++) altTr.RecordRawFrame(5001, 8.3f);
+                    }
+                    // Brief switch to another high-FPS window (even unknown non-ignored PID) for 5s
+                    for (int s = 21; s <= 25; s++)
+                        altTr.ObserveSample(s, 5002, "SomeOverlayTool", gSn);
+                    // Return to CS2 for 20 more seconds
+                    for (int s = 26; s <= 46; s++)
+                    {
+                        altTr.ObserveSample(s, 5001, "cs2", gSn);
+                        for (int f = 0; f < 5; f++) altTr.RecordRawFrame(5001, 8.3f);
+                    }
+                    gSn.Fps = -1;
+                    altTr.ObserveSample(85, 0, null, gSn);
+                    Check(altTr.LastCompleted != null && altTr.LastCompleted.GameName == "CS2" && altTr.LastCompleted.Duration.TotalSeconds >= 39.0,
+                        "brief app switch mid-game preserves full CS2 session across Alt+Tab");
+                }
+
+                // 4) Active game dropping below 15 FPS (12 FPS for 31s) continues session instead of ending early
+                {
+                    var lowTr = new GameSessionTracker();
+                    var sn = new SystemSnapshot { Fps = 60, FrameTimeMs = 16.6f };
+                    for (int s = 0; s <= 35; s++)
+                    {
+                        lowTr.ObserveSample(s, 6001, "cyberpunk2077", sn);
+                        for (int f = 0; f < 5; f++) lowTr.RecordRawFrame(6001, 16.6f);
+                    }
+                    sn.Fps = 12; sn.FrameTimeMs = 83.3f;
+                    for (int s = 36; s <= 66; s++)
+                    {
+                        lowTr.ObserveSample(s, 6001, "cyberpunk2077", sn);
+                        for (int f = 0; f < 5; f++) lowTr.RecordRawFrame(6001, 83.3f);
+                    }
+                    Check(lowTr.LastCompleted == null, "active game at 12 FPS does not prematurely finalize");
+                    sn.Fps = -1;
+                    lowTr.ObserveSample(105, 0, null, sn);
+                    Check(lowTr.LastCompleted != null && lowTr.LastCompleted.Duration.TotalSeconds >= 65.0,
+                        "active game includes low-FPS segments in total session duration");
+                }
+
+                // 5) Duplicate identical GPU models in HWiNFO are rejected as ambiguous; Desktop vs Laptop distinguished
+                Check(NativeSensorEngine.ResolveUniqueHwInfoGpuSensorIndex("GeForce RTX 4070",
+                    new[] { "GPU [#0]: NVIDIA GeForce RTX 4070", "GPU [#1]: NVIDIA GeForce RTX 4070" }) == -1,
+                    "duplicate identical GPU models in HWiNFO return ambiguous (-1)");
+                Check(NativeSensorEngine.ResolveUniqueHwInfoGpuSensorIndex("GeForce RTX 4070",
+                    new[] { "GPU [#0]: AMD Radeon(TM) Graphics", "GPU [#1]: NVIDIA GeForce RTX 4070" }) == 1,
+                    "unique GPU model in multi-GPU HWiNFO resolves exact section index");
+                Check(!NativeSensorEngine.HwInfoGpuSectionMatches("GeForce RTX 5070", "GPU [#0]: NVIDIA GeForce RTX 5070 Laptop GPU"),
+                    "Desktop RTX 5070 does not match RTX 5070 Laptop GPU");
+
+                // 6) Empty HUD guard when only unsupported VRAM temp is toggled on awake GPU
+                {
+                    var onlyVt = new AppSettings();
+                    onlyVt.ApplyHudPreset(0);
+                    onlyVt.ShowFps = false;
+                    onlyVt.ShowGpuVramTemp = true;
+                    var awakeNoVt = new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "RTX 3060") };
+                    awakeNoVt.Gpu.UpdateTemp(45f, "");
+                    awakeNoVt.GpuVramTempAvailable = false;
+                    Check(!OverlayForm.HasVisibleHudContent(onlyVt, awakeNoVt, false), "empty HUD suppressed when only unsupported VRAM temp is selected on awake GPU");
+                    Check(OverlayForm.HasVisibleHudContent(onlyVt, awakeNoVt, true), "MoveMode keeps HUD visible for positioning");
+                    var sleepSnap = new SystemSnapshot(); // Gpu.Available == false (D3 sleep)
+                    Check(OverlayForm.HasVisibleHudContent(onlyVt, sleepSnap, false), "sleeping GPU shows placeholder HUD when VRAM temp toggled");
+                }
+
+                // 7) NVIDIA D0 idle vs D3 sleep extra temp query gate
+                Check(NativeSensorEngine.ShouldQueryNvidiaExtraTemps(false, 0), "D0 awake/idle GPU allows Hot Spot & VRAM temp query");
+                Check(!NativeSensorEngine.ShouldQueryNvidiaExtraTemps(true, 0), "D3 sleeping GPU blocks Hot Spot & VRAM temp query (zero wakeups)");
+                Check(!NativeSensorEngine.ShouldQueryNvidiaExtraTemps(false, 43), "errored GPU blocks extra temp query");
             }
             finally
             {

@@ -85,6 +85,8 @@ namespace TempPulse
         private int _hotSpotBit = -1;
         private int _vramBit = -1;
         private bool _thermalProbed;
+        private int _thermalProbeAttempts;
+        private long _lastThermalProbeTicks;
         private long _lastThermalTicks;
         private bool _cachedHasHotSpot;
         private float _cachedHotSpotC;
@@ -356,14 +358,26 @@ namespace TempPulse
             {
                 if (!_thermalProbed)
                 {
-                    _thermalProbed = true;
                     ResolveNvidiaThermalChannels(gpuName, out _hotSpotBit, out _vramBit);
-                    uint mask = 0;
-                    if (_hotSpotBit >= 0 && ProbeSingleThermalBit(_hotSpotBit))
-                        mask |= (1u << _hotSpotBit);
-                    if (_vramBit >= 0 && ProbeSingleThermalBit(_vramBit))
-                        mask |= (1u << _vramBit);
-                    _thermalMask = mask;
+                    if (_hotSpotBit < 0 && _vramBit < 0)
+                    {
+                        _thermalProbed = true;
+                        _thermalMask = 0;
+                    }
+                    else if (_lastThermalProbeTicks == 0 || (now - _lastThermalProbeTicks) >= Stopwatch.Frequency * 5L)
+                    {
+                        _lastThermalProbeTicks = now;
+                        _thermalProbeAttempts++;
+                        uint mask = 0;
+                        if (_hotSpotBit >= 0 && ProbeSingleThermalBit(_hotSpotBit))
+                            mask |= (1u << _hotSpotBit);
+                        if (_vramBit >= 0 && ProbeSingleThermalBit(_vramBit))
+                            mask |= (1u << _vramBit);
+                        _thermalMask = mask;
+                        // Lock in once a channel succeeds or after 3 failed attempts across D0 transitions
+                        if (mask != 0 || _thermalProbeAttempts >= 3)
+                            _thermalProbed = true;
+                    }
                 }
 
                 if (_thermalMask == 0)
@@ -416,6 +430,13 @@ namespace TempPulse
             _cachedHotSpotC = 0f;
             _cachedHasVramTemp = false;
             _cachedVramTempC = 0f;
+            if (_thermalMask == 0)
+            {
+                // Allow re-probing on D3 -> D0 wake if an earlier probe failed during a transient sleep/reset
+                _thermalProbed = false;
+                _thermalProbeAttempts = 0;
+                _lastThermalProbeTicks = 0;
+            }
         }
 
         private bool ProbeSingleThermalBit(int bit)

@@ -338,9 +338,24 @@ namespace TempPulse
             }
         }
 
+        internal static bool HasVisibleHudContent(AppSettings s, SystemSnapshot snap, bool moveMode)
+        {
+            if (s == null || snap == null) return false;
+            if (s.ShowFps || s.ShowFps1Percent || s.ShowFrametimeGraph || s.ShowFrametimeMs ||
+                s.ShowGpuTemp || s.ShowGpuLoad || s.ShowGpuClock || s.ShowGpuWatt || s.ShowGpuFan || s.ShowGpuName ||
+                s.ShowCpuTemp || s.ShowCpuLoad || s.ShowCpuClock || s.ShowCpuWatt || s.ShowCpuFan || s.ShowCpuName ||
+                s.ShowVram || s.ShowVramClock || s.ShowRam || s.ShowRamTemp || s.ShowPchTemp || s.ShowDeviceName)
+                return true;
+
+            bool gpuAwake = snap.Gpu != null && snap.Gpu.Available;
+            if (s.ShowGpuHotSpot && (snap.GpuHotSpotAvailable || !gpuAwake || moveMode)) return true;
+            if (s.ShowGpuVramTemp && (snap.GpuVramTempAvailable || !gpuAwake || moveMode)) return true;
+            return false;
+        }
+
         public void SetOverlayVisible(bool visible)
         {
-            if (visible)
+            if (visible && HasVisibleHudContent(_settings, _engine.Snapshot, _moveMode))
             {
                 if (!Visible)
                 {
@@ -355,7 +370,7 @@ namespace TempPulse
             }
             else
             {
-                if (_moveMode)
+                if (_moveMode && !visible)
                 {
                     SetMoveMode(false);
                 }
@@ -377,7 +392,7 @@ namespace TempPulse
 
         public void RefreshData()
         {
-            if (!_settings.OverlayEnabled)
+            if (!_settings.OverlayEnabled || !HasVisibleHudContent(_settings, _engine.Snapshot, _moveMode))
             {
                 if (Visible) Hide();
                 return;
@@ -889,8 +904,8 @@ namespace TempPulse
                                 bool hsLive = snap.Gpu.Available && snap.GpuHotSpotAvailable;
                                 string hst = hsLive ? string.Format("{0:0}°", snap.GpuHotSpotC) : "--";
                                 Color hsc = hsLive ? GetVividTempColor(snap.GpuHotSpotC, warn + 10) : LabelColor;
-                                x = InlineToken(g, "HS", _fTinyBold, LabelColor, x, ty + S(2), S(2), draw);
-                                x = InlineFixedLeftToken(g, hst, _fSubBold, hsc, x, ty + S0(1), S(30), S(5), draw);
+                                x = InlineToken(g, "HS", _fLabel, LabelColor, x, ty + S0(1), S(3), draw);
+                                x = InlineFixedLeftToken(g, hst, _fVal, hsc, x, ty, S(34), S(5), draw);
                             }
                             if (_settings.ShowGpuLoad)
                             {
