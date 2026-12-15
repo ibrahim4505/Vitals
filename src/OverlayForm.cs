@@ -1164,7 +1164,9 @@ namespace TempPulse
                        (_settings.ShowCpuClock ? S(70) : 0) +
                        (_settings.ShowCpuWatt ? S(48) : 0) + S(9);
 
+            bool boxShowHs = _settings.ShowGpuHotSpot && (snap.GpuHotSpotAvailable || !snap.Gpu.Available || _moveMode);
             if (hasGpuRow) needW = Math.Max(needW, gpuW);
+            if (boxShowHs) needW = Math.Max(needW, S(162));
             if (hasCpuRow) needW = Math.Max(needW, cpuW);
             w = needW;
 
@@ -1193,7 +1195,7 @@ namespace TempPulse
                             bool hasBaseGpu = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
                             if (!hasBaseGpu && !showHs) break;
                             if (hasBaseGpu) y += S(21);
-                            if (showHs) y += S(18);
+                            if (showHs) y += S(21);
                             prevWasPerf = false;
                             break;
                         }
@@ -1363,11 +1365,11 @@ namespace TempPulse
                             if (showHs)
                             {
                                 bool hsLive = snap.Gpu.Available && snap.GpuHotSpotAvailable;
-                                DrawShadowText(g, "GPU HOTSPOT", _fTinyBold, LabelColor, S(12), y + S(1));
+                                DrawShadowText(g, "HOT SPOT", _fLabel, LabelColor, S(9), y + S0(1));
                                 string subVal = hsLive ? string.Format("{0:0}°C", snap.GpuHotSpotC) : "--";
                                 Color hsCol = hsLive ? GetVividTempColor(snap.GpuHotSpotC, warn + 10) : LabelColor;
-                                DrawRightShadowText(g, subVal, _fSubBold, hsCol, w - S(9) - S(64), y, S(64), S(18));
-                                y += S(18);
+                                DrawRightShadowText(g, subVal, _fVal, hsCol, w - S(9) - S(42), y, S(42), S(24));
+                                y += S(21);
                             }
                             prevWasPerf = false;
                             break;
