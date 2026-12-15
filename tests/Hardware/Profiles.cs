@@ -19,7 +19,7 @@ internal static partial class HardwareReplay
                 Cpu = 63, Gpu = -1, CpuFan = 0, GpuFan = 0, FanSource = "ASUS ACPI", AsusAvailable = true,
                 RamType = "DDR5", Modules = 2, RamGb = 15.3f, Speed = 4800, Dimms = new[] { 49, 44 },
                 VramGb = 4, UsedTenths = 0, Bus = "ok", Pch = "non-intel", Disks = new[] { 38, 36 },
-                Measured = 7, Missing = 0, Sleeping = 3 },
+                Measured = 7, Missing = 0, Sleeping = 4 },
             new Profile { Model = "ASUS TUF Gaming A16 FA617NSR", CpuName = "AMD Ryzen 7 7435HS",
                 GpuSource = ReportGpu.ADL2 | ReportGpu.Counters,
                 Cpu = 65, Gpu = 52, CpuFan = 2900, GpuFan = 2400, FanSource = "ASUS ACPI", AsusAvailable = true,
@@ -29,7 +29,7 @@ internal static partial class HardwareReplay
             new Profile { Model = "ASUS TUF Gaming F15 FX506HM", Cpu = 34, Gpu = -1,
                 CpuFan = 3200, GpuFan = 3100, FanSource = "ASUS ACPI", RamType = "DDR4", Dimms = new int[0],
                 Bus = "no-readable-dimm", Pch = "ok", Disks = new[] { 25, 39 },
-                Measured = 7, Missing = 1, Sleeping = 3 },
+                Measured = 7, Missing = 1, Sleeping = 4 },
             // ACPI was available, but the report did not identify the active fan source.
             new Profile { Model = "ASUS TUF Gaming F16 FX608JH", Cpu = 49, Gpu = 39,
                 CpuFan = 2700, GpuFan = 2900, AsusAvailable = true,

@@ -418,7 +418,7 @@ class Checks
                 return report.Substring(report.IndexOf(heading, StringComparison.Ordinal));
             };
             string text = notes();
-            Check(text.Contains("Okunan 5  |  Okunamayan 2  |  Tahmini 1  |  Uykuda 3"), "standard report counts");
+            Check(text.Contains("Okunan 5  |  Okunamayan 2  |  Tahmini 1  |  Uykuda 4"), "standard report counts");
             Check(text.Contains("RAM / PCH") && text.Contains("yönetici olarak") && text.Contains("tahmin etti"), "grouped access advice");
             Check(text.Contains("uykuda") && !text.Contains("PRIVATE"), "sleep is informational");
             s.IsAdmin = s.PawnIoActive = s.CpuPowerFromPawnIo = true;
@@ -427,7 +427,7 @@ class Checks
             info.Smbus = "no-readable-dimm"; info.Pch = "ok";
             s.PchTempAvailable = true;
             text = notes();
-            Check(text.Contains("Okunan 7  |  Okunamayan 1  |  Tahmini 0  |  Uykuda 3"), "admin report counts");
+            Check(text.Contains("Okunan 7  |  Okunamayan 1  |  Tahmini 0  |  Uykuda 4"), "admin report counts");
             Check(text.Contains("sensör olmayabilir") && !text.Contains("reddedildi"), "RAM absence is not certain");
             UiText.English = true;
             Check(notes().Contains("may lack a sensor") && notes().Contains("No action needed"), "English diagnosis");
@@ -1266,6 +1266,7 @@ class Checks
             string gpuExtraRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML }, "--");
             Check(gpuExtraRep.Contains("GPU Hot Spot") && gpuExtraRep.Contains("78.5 °C, NVAPI"), "HardwareReport shows GPU Hot Spot with source");
             Check(gpuExtraRep.Contains("GPU VRAM") && gpuExtraRep.Contains("74.0 °C, NVML"), "HardwareReport shows GPU VRAM temp with source");
+            Check(gpuExtraRep.Contains("Okunan 3") || gpuExtraRep.Contains("Measured 3"), "HardwareReport counts GPU Hot Spot and VRAM temp in measured sensor totals");
             gpuExtraSnap.Gpu.SetUnavailable("Uyku modunda");
             string gpuSleepRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML, PowerState = 4 }, "--");
             Check(gpuSleepRep.Contains("GPU Hot Spot") && !gpuSleepRep.Contains("78.5 °C") && !gpuSleepRep.Contains("74.0 °C, NVML"), "HardwareReport shows SLEEPING for Hot Spot and omits stale temps while GPU is sleeping");

@@ -224,14 +224,14 @@ namespace TempPulse
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
             if (asleep)
             {
-                row("GPU Hot Spot", "SLEEPING");
+                sensor("GPU Hot Spot", "SLEEPING");
             }
             else if (!blocked && s.GpuHotSpotAvailable)
             {
                 string hsDetail = string.IsNullOrEmpty(s.GpuHotSpotSource)
                     ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C", s.GpuHotSpotC)
                     : string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C, {1}", s.GpuHotSpotC, s.GpuHotSpotSource);
-                row("GPU Hot Spot", "OK (" + hsDetail + ")");
+                sensor("GPU Hot Spot", "OK (" + hsDetail + ")");
             }
             else
             {
@@ -242,7 +242,7 @@ namespace TempPulse
                 string vtDetail = string.IsNullOrEmpty(s.GpuVramTempSource)
                     ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C", s.GpuVramTempC)
                     : string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C, {1}", s.GpuVramTempC, s.GpuVramTempSource);
-                row(en ? "GPU VRAM temperature" : "GPU VRAM sıcaklığı", "OK (" + vtDetail + ")");
+                sensor(en ? "GPU VRAM temperature" : "GPU VRAM sıcaklığı", "OK (" + vtDetail + ")");
             }
             sensor(en ? "GPU power" : "GPU gücü", asleep ? "SLEEPING" : State(!blocked && s.GpuPowerAvailable));
             sensor("VRAM", asleep ? "SLEEPING" : State(!blocked && s.VramAvailable, !blocked && s.VramAvailable ?
@@ -280,8 +280,15 @@ namespace TempPulse
                 cpu.IndexOf("Ryzen", StringComparison.OrdinalIgnoreCase) >= 0;
             bool skipPch = amd && info.Pch == "non-intel" && (!s.PchTempAvailable || s.IsBoardTemperature);
             if (skipPch) row(en ? "PCH temperature" : "PCH sıcaklığı", en ? "N/A (AMD platform)" : "N/A (AMD platformu)");
-            else sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(s.PchTempAvailable && !s.IsBoardTemperature,
-                (s.PchTempAvailable && !s.IsBoardTemperature ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
+            else
+            {
+                bool pchOk = s.PchTempAvailable && !s.IsBoardTemperature;
+                string pchTempPrefix = (pchOk && s.PchTempC > 0f)
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0} °C, ", s.PchTempC)
+                    : "";
+                sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(pchOk,
+                    pchTempPrefix + (pchOk ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
+            }
             if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
             bool cpuFanOk = s.CpuFanAvailable && NativeSensorEngine.ValidFanRpm(s.CpuFanRpm);
             sensor("CPU fan", State(cpuFanOk, cpuFanOk ? s.CpuFanRpm + " RPM" : null));

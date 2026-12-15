@@ -646,16 +646,18 @@ namespace TempPulse
                         }
                         else
                         {
-                            rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2},mr1=0x{2:X2},mr11=0x{3:X2}{4}",
-                                addr, mr0, mr1, mr11, resetNote != null ? ("," + resetNote) : "");
+                            if (IsDdr5)
+                                rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2},mr1=0x{2:X2},mr11=0x{3:X2}{4}",
+                                    addr, mr0, mr1, mr11, resetNote != null ? ("," + resetNote) : "");
                             return false;
                         }
                     }
                     else
                     {
-                        rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2}{2}{3}", addr, mr0,
-                            readSecond ? string.Format(",mr1=0x{0:X2}", mr1) : "",
-                            hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
+                        if (IsDdr5)
+                            rejectNote = string.Format("0x{0:X2}:mr0=0x{1:X2}{2}{3}", addr, mr0,
+                                readSecond ? string.Format(",mr1=0x{0:X2}", mr1) : "",
+                                hasMr11 ? string.Format(",mr11=0x{0:X2}", mr11) : "");
                         return false;
                     }
                 }
