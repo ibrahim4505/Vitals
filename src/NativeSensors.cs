@@ -1511,6 +1511,42 @@ namespace TempPulse
             }
         }
 
+        internal static bool IsHwInfoLimitOrNonReadingLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return true;
+            return label.IndexOf("Limit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Target", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Threshold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Throttle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Distance", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Critical", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Warning", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Shutdown", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Offset", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Margin", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static bool IsHwInfoCpuPowerLabel(string label)
+        {
+            if (IsHwInfoLimitOrNonReadingLabel(label)) return false;
+            // Reject GPU / memory / battery / board power labels (e.g. "GPU PPT")
+            if (label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("VRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("DRAM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("DIMM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("DDR", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("Battery", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("Charge", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                label.IndexOf("PCIe", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+
+            return label.IndexOf("CPU Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.IndexOf("CPU PPT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   label.Equals("PPT", StringComparison.OrdinalIgnoreCase);
+        }
+
         private bool TryReadHwInfoCpuPower(out float watts)
         {
             watts = 0f;
@@ -1554,10 +1590,7 @@ namespace TempPulse
                         if (len < 0) len = 128;
                         string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
 
-                        if (label.IndexOf("CPU Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("Package Power", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            label.IndexOf("PPT", StringComparison.OrdinalIgnoreCase) >= 0)
+                        if (IsHwInfoCpuPowerLabel(label))
                         {
                             double val = acc.ReadDouble(baseOff + 284);
                             if (val > 0.5 && val < 500.0)
@@ -3204,6 +3237,8 @@ namespace TempPulse
                                     if (len < 0) len = 128;
                                     string label = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, len);
 
+                                    if (IsHwInfoLimitOrNonReadingLabel(label)) continue;
+
                                     if (!foundHs && (label.IndexOf("GPU Hot Spot", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                                      label.IndexOf("GPU Hotspot", StringComparison.OrdinalIgnoreCase) >= 0))
                                     {
@@ -3883,6 +3918,7 @@ namespace TempPulse
                 int len = Array.IndexOf<byte>(buffer, 0);
                 if (len < 0) len = 128;
                 string label = Encoding.ASCII.GetString(buffer, 0, len);
+                if (IsHwInfoLimitOrNonReadingLabel(label)) continue;
                 double val = type == 1 ? SharedCelsius(acc, baseOff) : acc.ReadDouble(baseOff + 284);
                 if (type == 1 && !hasTemp &&
                     (label.IndexOf("GPU Temperature", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -4706,6 +4742,80 @@ namespace TempPulse
             return false;
         }
 
+        private static bool IsGenericDriveVendorWord(string word)
+        {
+            switch (word.ToUpperInvariant())
+            {
+                case "SAMSUNG": case "KINGSTON": case "CRUCIAL": case "WESTERN": case "DIGITAL":
+                case "WD": case "WDC": case "SANDISK": case "MICRON": case "INTEL": case "CORSAIR":
+                case "SABRENT": case "SEAGATE": case "TOSHIBA": case "KIOXIA": case "HYNIX":
+                case "SK": case "ADATA": case "LEXAR": case "PATRIOT": case "TRANSCEND":
+                case "TEAM": case "TEAMGROUP": case "GIGABYTE": case "ASUS": case "MSI": case "PNY":
+                case "NVME": case "SATA": case "SSD": case "HDD": case "DRIVE": case "DISK":
+                case "PRO": case "EVO": case "PLUS": case "ULTRA": case "BLACK": case "BLUE":
+                case "GREEN": case "RED": case "GOLD": case "GEN3": case "GEN4": case "GEN5":
+                case "PCIE": case "SOLID": case "STATE":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        internal static int MatchHwInfoDiskSensorIndex(string driveModel, string[] sectionNames)
+        {
+            if (string.IsNullOrEmpty(driveModel) || sectionNames == null || sectionNames.Length == 0)
+                return -1;
+
+            string model = driveModel.Trim();
+            string[] words = model.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
+            string keyToken = "";
+            bool keyHasDigit = false;
+            for (int w = 0; w < words.Length; w++)
+            {
+                string tok = words[w];
+                if (tok.Length < 3 || IsGenericDriveVendorWord(tok)) continue;
+                bool hasDigit = false;
+                for (int c = 0; c < tok.Length; c++)
+                    if (char.IsDigit(tok[c])) { hasDigit = true; break; }
+                // Prefer distinctive model identifiers containing digits (e.g., "980", "SN850X", "CT1000E100SSD8")
+                if ((hasDigit && !keyHasDigit) || (hasDigit == keyHasDigit && tok.Length > keyToken.Length))
+                {
+                    keyToken = tok;
+                    keyHasDigit = hasDigit;
+                }
+            }
+
+            int matchedSensorIdx = -1;
+            int bestScore = 0;
+            for (int s = 0; s < sectionNames.Length; s++)
+            {
+                string sName = sectionNames[s] ?? "";
+                int score = 0;
+                if (sName.IndexOf(model, StringComparison.OrdinalIgnoreCase) >= 0)
+                    score = 2;
+                else if (keyToken.Length >= 3 && sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0)
+                    score = 1;
+
+                if (score > bestScore) { bestScore = score; matchedSensorIdx = s; }
+                else if (score > 0 && score == bestScore) matchedSensorIdx = -1; // ambiguous disk
+            }
+            return matchedSensorIdx;
+        }
+
+        internal static int ClassifyHwInfoDiskTempPriority(string label)
+        {
+            if (IsHwInfoLimitOrNonReadingLabel(label)) return 0;
+            string u = label.ToUpperInvariant();
+            bool isSecondary = u.Contains("TEMPERATURE 2") || u.Contains("TEMPERATURE 3") || u.Contains("TEMPERATURE 4") ||
+                               u.Contains("TEMP 2") || u.Contains("TEMP 3") || u.Contains("TEMP 4") ||
+                               u.Contains("CONTROLLER") || u.Contains("ASIC") || u.Contains("NAND") ||
+                               u.Contains("AUX") || u.Contains("SENSOR 2") || u.Contains("SENSOR 3");
+            if (isSecondary) return 1;
+            if (u.Contains("DRIVE TEMPERATURE") || u.Contains("COMPOSITE") || u.Contains("TEMPERATURE 1") || u.Contains("TEMPERATURE"))
+                return 2;
+            return 1;
+        }
+
         private bool TryReadHwInfoDriveTemp(string driveModel, out float tempC)
         {
             tempC = 0f;
@@ -4727,36 +4837,20 @@ namespace TempPulse
                         !FitsHwInfo(acc.Capacity, offReadings, szReading, numReadings))
                         return false;
 
-                    // Extract distinctive model keyword (e.g., "CT1000E100SSD8", "NM610", "980")
-                    string[] words = driveModel.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
-                    string keyToken = "";
-                    for (int w = 0; w < words.Length; w++)
-                    {
-                        if (words[w].Length > keyToken.Length &&
-                            !words[w].Equals("NVMe", StringComparison.OrdinalIgnoreCase) &&
-                            !words[w].Equals("SSD", StringComparison.OrdinalIgnoreCase))
-                            keyToken = words[w];
-                    }
-                    if (keyToken.Length < 4) return false;
-
-                    int matchedSensorIdx = -1;
-                    string model = driveModel.Trim();
-                    int bestScore = 0;
+                    string[] sectionNames = new string[numSensors];
                     for (uint s = 0; s < numSensors; s++)
                     {
                         long sOff = offSensors + (long)s * szSensor;
                         acc.ReadArray(sOff + 8, _hwInfoNameBuf, 0, 128);
                         int slen = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
                         if (slen < 0) slen = 128;
-                        string sName = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, slen);
-                        int score = sName.IndexOf(model, StringComparison.OrdinalIgnoreCase) >= 0 ? 2 :
-                            (sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0);
-                        if (score > bestScore) { bestScore = score; matchedSensorIdx = (int)s; }
-                        else if (score > 0 && score == bestScore) matchedSensorIdx = -1; // ambiguous disk
-
+                        sectionNames[s] = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, slen);
                     }
+                    int matchedSensorIdx = MatchHwInfoDiskSensorIndex(driveModel, sectionNames);
                     if (matchedSensorIdx < 0) return false;
 
+                    int bestPriority = 0;
+                    float bestTemp = 0f;
                     for (uint i = 0; i < numReadings; i++)
                     {
                         long baseOff = offReadings + (long)i * szReading;
@@ -4765,12 +4859,25 @@ namespace TempPulse
                         uint sensorIdx = acc.ReadUInt32(baseOff + 4);
                         if ((int)sensorIdx != matchedSensorIdx) continue;
 
+                        acc.ReadArray(baseOff + 12, _hwInfoNameBuf, 0, 128);
+                        int rlen = Array.IndexOf<byte>(_hwInfoNameBuf, 0);
+                        if (rlen < 0) rlen = 128;
+                        string rLabel = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, rlen);
+                        int prio = ClassifyHwInfoDiskTempPriority(rLabel);
+                        if (prio <= bestPriority) continue;
+
                         double val = SharedCelsius(acc, baseOff);
                         if (!double.IsNaN(val) && !double.IsInfinity(val) && val > 5.0 && val < 115.0)
                         {
-                            tempC = (float)val;
-                            return true;
+                            bestPriority = prio;
+                            bestTemp = (float)val;
+                            if (bestPriority >= 2) break; // Primary drive temperature found
                         }
+                    }
+                    if (bestPriority > 0)
+                    {
+                        tempC = bestTemp;
+                        return true;
                     }
                 }
             }

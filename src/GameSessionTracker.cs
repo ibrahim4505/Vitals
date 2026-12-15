@@ -83,6 +83,7 @@ namespace TempPulse
         private double _ftSumMs;
 
         private bool _active;
+        private bool _inAltTab;
         private uint _activePid;
         private string _activeName = "";
         private double _activePlaySec;
@@ -313,6 +314,7 @@ namespace TempPulse
                 // period instead of prematurely discarding a short session; only switch once grace expires.
                 if (_active && !continuingActive)
                 {
+                    _inAltTab = true;
                     if ((nowSec - _lastSeenTimeSec) >= AltTabGraceSeconds)
                     {
                         FinalizeActiveLocked();
@@ -327,6 +329,7 @@ namespace TempPulse
                     {
                         ResetActiveLocked();
                         _active = true;
+                        _inAltTab = false;
                         _activePid = targetPid;
                         _activeName = CleanGameName(processName);
                         _lastSampleTimeSec = nowSec;
@@ -334,9 +337,17 @@ namespace TempPulse
                     }
                     else
                     {
-                        double dt = nowSec - _lastSampleTimeSec;
-                        if (dt > 0.0 && dt <= 2.5)
-                            _activePlaySec += dt;
+                        if (_inAltTab)
+                        {
+                            // Returning from Alt+Tab: do not count the unfocused gap as active play time
+                            _inAltTab = false;
+                        }
+                        else
+                        {
+                            double dt = nowSec - _lastSampleTimeSec;
+                            if (dt > 0.0 && dt <= 2.5)
+                                _activePlaySec += dt;
+                        }
                         _lastSampleTimeSec = nowSec;
                         _lastSeenTimeSec = nowSec;
                     }

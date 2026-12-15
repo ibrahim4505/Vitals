@@ -1647,6 +1647,71 @@ class Checks
                 Check(NativeSensorEngine.ShouldQueryNvidiaExtraTemps(false, 0), "D0 awake/idle GPU allows Hot Spot & VRAM temp query");
                 Check(!NativeSensorEngine.ShouldQueryNvidiaExtraTemps(true, 0), "D3 sleeping GPU blocks Hot Spot & VRAM temp query (zero wakeups)");
                 Check(!NativeSensorEngine.ShouldQueryNvidiaExtraTemps(false, 43), "errored GPU blocks extra temp query");
+
+                // 8) Astra extra audit items 13-16 & 18
+                // Item 13: GPU PPT never accepted as CPU power
+                Check(!NativeSensorEngine.IsHwInfoCpuPowerLabel("GPU PPT") && !NativeSensorEngine.IsHwInfoCpuPowerLabel("GPU Package Power"),
+                    "HWiNFO GPU PPT / GPU power rejected as CPU power");
+                Check(NativeSensorEngine.IsHwInfoCpuPowerLabel("CPU Package Power") && NativeSensorEngine.IsHwInfoCpuPowerLabel("CPU PPT") && NativeSensorEngine.IsHwInfoCpuPowerLabel("PPT"),
+                    "HWiNFO genuine CPU Package Power / PPT accepted");
+
+                // Item 14: Temperature & power limits rejected as real readings
+                Check(NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("GPU Temperature Limit") &&
+                      NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("GPU Power Limit") &&
+                      NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("GPU Hot Spot Temperature Limit") &&
+                      NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("CPU Package Power Limit") &&
+                      !NativeSensorEngine.IsHwInfoCpuPowerLabel("CPU Package Power Limit"),
+                    "HWiNFO Limit/Threshold labels rejected across CPU and GPU readers");
+                Check(!NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("GPU Temperature") &&
+                      !NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("GPU Hot Spot Temperature") &&
+                      !NativeSensorEngine.IsHwInfoLimitOrNonReadingLabel("Drive Temperature"),
+                    "HWiNFO live temperature labels accepted");
+
+                // Item 15: Same-brand different SSDs (Samsung 980 PRO vs Samsung 870 EVO) never cross-match
+                Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex("Samsung 980 PRO",
+                    new[] { "S.M.A.R.T.: Samsung SSD 870 EVO 1TB" }) == -1,
+                    "Samsung 980 PRO does not cross-match Samsung 870 EVO by vendor word alone");
+                Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex("Samsung 980 PRO",
+                    new[] { "S.M.A.R.T.: Samsung SSD 870 EVO 1TB", "S.M.A.R.T.: Samsung SSD 980 PRO 1TB" }) == 1,
+                    "Samsung 980 PRO matches exact 980 PRO section");
+
+                // Item 16: Primary SSD temperature outranks secondary Drive Temperature 2/3
+                Check(NativeSensorEngine.ClassifyHwInfoDiskTempPriority("Drive Temperature") >
+                      NativeSensorEngine.ClassifyHwInfoDiskTempPriority("Drive Temperature 2"),
+                    "primary Drive Temperature outranks Drive Temperature 2");
+                Check(NativeSensorEngine.ClassifyHwInfoDiskTempPriority("Drive Warning Temperature") == 0,
+                    "Drive Warning Temperature limit excluded from SSD temp");
+
+                // Item 18: Repeated 1s Alt+Tab toggles do NOT inflate active session duration (20s + 10*(1s game + 1s AltTab) = 30s, not 40s)
+                {
+                    var gapTr = new GameSessionTracker();
+                    var gSn = new SystemSnapshot { Fps = 100, FrameTimeMs = 10.0f };
+                    var bgSn = new SystemSnapshot { Fps = -1, FrameTimeMs = 0f };
+                    double tSec = 0.0;
+                    for (int s = 0; s <= 20; s++)
+                    {
+                        gapTr.ObserveSample(tSec, 7001, "valorant", gSn);
+                        for (int f = 0; f < 5; f++) gapTr.RecordRawFrame(7001, 10.0f);
+                        tSec += 1.0;
+                    }
+                    // 10 cycles of: 1s Alt-Tab + 2 samples (1s active span) in game -> +10s active play, 0s Alt-Tab counted
+                    for (int k = 0; k < 10; k++)
+                    {
+                        gapTr.ObserveSample(tSec, 0, null, bgSn);
+                        tSec += 1.0;
+                        gapTr.ObserveSample(tSec, 7001, "valorant", gSn); // return from Alt-Tab (anchor only)
+                        for (int f = 0; f < 5; f++) gapTr.RecordRawFrame(7001, 10.0f);
+                        tSec += 1.0;
+                        gapTr.ObserveSample(tSec, 7001, "valorant", gSn); // +1.0s real active play
+                        for (int f = 0; f < 5; f++) gapTr.RecordRawFrame(7001, 10.0f);
+                        tSec += 1.0;
+                    }
+                    gapTr.ObserveSample(tSec + 35.0, 0, null, bgSn);
+                    Check(gapTr.LastCompleted != null &&
+                          gapTr.LastCompleted.Duration.TotalSeconds >= 29.5 &&
+                          gapTr.LastCompleted.Duration.TotalSeconds <= 30.5,
+                        "Alt+Tab gaps do not inflate active game session duration (30s exact, not 40s)");
+                }
             }
             finally
             {
