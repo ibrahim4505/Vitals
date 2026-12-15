@@ -142,7 +142,7 @@ namespace TempPulse
         {
             TrayMode = TrayDisplayMode.Highest;
             UiTheme = UiThemeId.Obsidian;
-            TrayStyle = TrayIconStyle.Precision;
+            TrayStyle = TrayIconStyle.CleanDigit;
             PanelUi = PanelUiStyle.VitalsStudio;
             PanelWidth = 880;
             PanelHeight = 582;

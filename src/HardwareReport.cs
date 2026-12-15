@@ -222,12 +222,20 @@ namespace TempPulse
                 row(en ? "GPU init" : "GPU başlatma", info.GpuDiag);
             if (blocked) row(en ? "GPU status" : "GPU durumu", "ERROR (Windows " + s.GpuProblemLabel + ")");
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
-            if (!blocked && !asleep && s.GpuHotSpotAvailable)
+            if (asleep)
+            {
+                row("GPU Hot Spot", "SLEEPING");
+            }
+            else if (!blocked && s.GpuHotSpotAvailable)
             {
                 string hsDetail = string.IsNullOrEmpty(s.GpuHotSpotSource)
                     ? string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C", s.GpuHotSpotC)
                     : string.Format(CultureInfo.InvariantCulture, "{0:0.0} °C, {1}", s.GpuHotSpotC, s.GpuHotSpotSource);
                 row("GPU Hot Spot", "OK (" + hsDetail + ")");
+            }
+            else
+            {
+                row("GPU Hot Spot", "N/A");
             }
             if (!blocked && !asleep && s.GpuVramTempAvailable)
             {

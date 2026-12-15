@@ -1268,7 +1268,7 @@ class Checks
             Check(gpuExtraRep.Contains("GPU VRAM") && gpuExtraRep.Contains("74.0 °C, NVML"), "HardwareReport shows GPU VRAM temp with source");
             gpuExtraSnap.Gpu.SetUnavailable("Uyku modunda");
             string gpuSleepRep = HardwareReport.Format(gpuExtraSnap, new ReportState { Sources = ReportGpu.NVML, PowerState = 4 }, "--");
-            Check(!gpuSleepRep.Contains("GPU Hot Spot") && !gpuSleepRep.Contains("74.0 °C, NVML"), "HardwareReport omits Hot Spot and VRAM temp while GPU is sleeping");
+            Check(gpuSleepRep.Contains("GPU Hot Spot") && !gpuSleepRep.Contains("78.5 °C") && !gpuSleepRep.Contains("74.0 °C, NVML"), "HardwareReport shows SLEEPING for Hot Spot and omits stale temps while GPU is sleeping");
 
             // Step 2B: GPU Hot Spot & VRAM Temp UI + HUD toggles & zero-waste layout regression tests
             var defS = new AppSettings();

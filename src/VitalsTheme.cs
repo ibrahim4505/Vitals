@@ -20,16 +20,12 @@ namespace TempPulse
 
     public enum TrayIconStyle
     {
-        Precision = 0,
-        GlassPill = 1,
-        TelemetryBar = 2,
-        CornerBracket = 3,
-        ArcGauge = 4,
-        SplitTag = 5,
-        CrispOutline = 6,
-        MinimalText = 7,
-        VerticalMeter = 8,
-        SolidBadge = 9
+        CleanDigit = 0,
+        GlassCapsule = 1,
+        RingGauge = 2,
+        SolidPill = 3,
+        LevelBar = 4,
+        LogoOnly = 5
     }
 
     public enum PanelUiStyle
@@ -121,16 +117,12 @@ namespace TempPulse
 
         public static readonly string[] TrayStyleNames =
         {
-            "PRECISION",
-            "KAPSÜL",
-            "ALT BAR",
-            "KÖŞE HUD",
-            "KADRAN",
-            "ETİKETLİ",
-            "ÇERÇEVE",
             "SAF SAYI",
-            "DİKEY BAR",
-            "DOLU KUTU"
+            "CAM KAPSÜL",
+            "HALKA KADRAN",
+            "RENKLİ ROZET",
+            "SEVİYE BAR",
+            "VITALS LOGO"
         };
 
         public static readonly string[] PanelUiNames =

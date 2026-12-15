@@ -44,6 +44,7 @@ namespace TempPulse
         private const int SM_CXSMICON = 49;
 
         private readonly int _iconSize;
+        private readonly Bitmap _hiResCanvas;
         private readonly Bitmap _canvas;
         private IntPtr _currentHIcon = IntPtr.Zero;
         private Icon _currentIcon;
@@ -58,7 +59,11 @@ namespace TempPulse
         private int _lastTheme;
         private int _lastFillBucket = -1;
         private bool _lastCritical;
+        private bool _lastTaskbarLight;
         private bool _disposed;
+
+        private static long _lastLightCheckTicks;
+        private static bool _cachedTaskbarLight;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
@@ -77,9 +82,36 @@ namespace TempPulse
             return 32;
         }
 
+        internal static bool IsWindowsTaskbarLight()
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_lastLightCheckTicks != 0 && (now - _lastLightCheckTicks) < System.Diagnostics.Stopwatch.Frequency * 5)
+                return _cachedTaskbarLight;
+            _lastLightCheckTicks = now;
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("SystemUsesLightTheme");
+                        if (val is int)
+                        {
+                            _cachedTaskbarLight = ((int)val) == 1;
+                            return _cachedTaskbarLight;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return _cachedTaskbarLight;
+        }
+
         public TrayIconRenderer()
         {
             _iconSize = QueryNativeTrayIconSize();
+            _hiResCanvas = new Bitmap(_iconSize * 2, _iconSize * 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             _canvas = new Bitmap(_iconSize, _iconSize, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         }
 
@@ -112,6 +144,7 @@ namespace TempPulse
             int accArgb = accentColor.ToArgb();
             int styleInt = (int)style;
             int themeInt = (int)theme.Id;
+            bool tbLight = IsWindowsTaskbarLight();
 
             if (_currentIcon != null &&
                 _lastText == text &&
@@ -121,7 +154,8 @@ namespace TempPulse
                 _lastStyle == styleInt &&
                 _lastTheme == themeInt &&
                 _lastFillBucket == fillBucket &&
-                _lastCritical == isCritical)
+                _lastCritical == isCritical &&
+                _lastTaskbarLight == tbLight)
             {
                 changed = false;
                 return _currentIcon;
@@ -136,11 +170,21 @@ namespace TempPulse
             _lastTheme = themeInt;
             _lastFillBucket = fillBucket;
             _lastCritical = isCritical;
+            _lastTaskbarLight = tbLight;
 
+            // Render at 2x supersampled resolution with full AntiAlias, then bicubic downsample to exact native SM_CXSMICON size
+            using (Graphics hg = Graphics.FromImage(_hiResCanvas))
+            {
+                hg.Clear(Color.Transparent);
+                RenderToCanvas(hg, _hiResCanvas.Width, style, theme, text, sensorTag, valueColor, accentColor, fillRatio, isCritical, tbLight);
+            }
             using (Graphics g = Graphics.FromImage(_canvas))
             {
                 g.Clear(Color.Transparent);
-                RenderToCanvas(g, _iconSize, style, theme, text, sensorTag, valueColor, accentColor, fillRatio, isCritical);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(_hiResCanvas, 0, 0, _iconSize, _iconSize);
             }
 
             IntPtr newHIcon = _canvas.GetHicon();
@@ -173,7 +217,7 @@ namespace TempPulse
         }
 
         /// <summary>
-        /// Draws a crisp preview of any of the 10 tray styles directly onto a UI Graphics surface.
+        /// Draws a crisp 2x-supersampled preview of any tray style directly onto a UI Graphics surface.
         /// </summary>
         public static void DrawPreview(
             Graphics g,
@@ -186,13 +230,13 @@ namespace TempPulse
             float fillRatio)
         {
             if (theme == null) theme = VitalsThemes.Get(UiThemeId.Obsidian);
-            int sz = Math.Max(24, Math.Min(48, Math.Max(destRect.Width, destRect.Height)));
+            int sz = Math.Max(48, Math.Min(96, Math.Max(destRect.Width, destRect.Height) * 2));
             using (Bitmap bmp = new Bitmap(sz, sz, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             {
                 using (Graphics bg = Graphics.FromImage(bmp))
                 {
                     bg.Clear(Color.Transparent);
-                    RenderToCanvas(bg, sz, style, theme, text, sensorTag, theme.TrayText, accentColor, fillRatio, false);
+                    RenderToCanvas(bg, sz, style, theme, text, sensorTag, theme.TrayText, accentColor, fillRatio, false, theme.IsLight);
                 }
                 InterpolationMode prevInterp = g.InterpolationMode;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -204,7 +248,15 @@ namespace TempPulse
         private static Color GetContrastText(Color bg)
         {
             double lum = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) / 255.0;
-            return lum > 0.56 ? Color.FromArgb(255, 14, 16, 22) : Color.White;
+            return lum > 0.56 ? Color.FromArgb(255, 15, 23, 42) : Color.White;
+        }
+
+        private static Color ShiftLightness(Color c, int delta)
+        {
+            int r = Math.Max(0, Math.Min(255, c.R + delta));
+            int g = Math.Max(0, Math.Min(255, c.G + delta));
+            int b = Math.Max(0, Math.Min(255, c.B + delta));
+            return Color.FromArgb(c.A, r, g, b);
         }
 
         private static GraphicsPath CreateRoundedRect(float x, float y, float w, float h, float r)
@@ -226,7 +278,7 @@ namespace TempPulse
 
         private static void DrawCenteredText(Graphics g, string text, float fontSizePx, Color color, RectangleF rect)
         {
-            if (fontSizePx < 7.5f) fontSizePx = 7.5f;
+            if (fontSizePx < 8f) fontSizePx = 8f;
             using (Font f = new Font("Segoe UI", fontSizePx, FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush b = new SolidBrush(color))
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
@@ -248,268 +300,155 @@ namespace TempPulse
             Color valueColor,
             Color accentColor,
             float fillRatio,
-            bool isCritical)
+            bool isCritical,
+            bool taskbarIsLight)
         {
-            float s = sz / 32f;
-            bool compact = sz <= 18;
-            g.TextRenderingHint = compact ? TextRenderingHint.SingleBitPerPixelGridFit : TextRenderingHint.AntiAliasGridFit;
+            float s = sz / 64f;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            Color bgColor = isCritical ? Color.FromArgb(255, 178, 28, 34) : theme.TrayBg;
-            Color borderColor = isCritical ? TempPalette.Critical : theme.TrayBorder;
+            Color bgTop = isCritical ? Color.FromArgb(255, 210, 38, 62) : ShiftLightness(theme.TrayBg, theme.IsLight ? 6 : 12);
+            Color bgBot = isCritical ? Color.FromArgb(255, 148, 20, 38) : ShiftLightness(theme.TrayBg, theme.IsLight ? -8 : -4);
             Color effAccent = isCritical ? Color.White : accentColor;
             Color effText = isCritical ? Color.White : valueColor;
 
-            // Crisp native font sizing: larger & cleaner than Consolas on 16/20/24/32 px trays
-            float fMain = (text.Length >= 3 ? 14.5f : 20.5f) * s;
-            float fMed = (text.Length >= 3 ? 13.5f : 19.0f) * s;
-            float fSmall = (text.Length >= 3 ? 12.0f : 16.5f) * s;
-            float borderW = Math.Max(1f, (float)Math.Round(1.25f * s));
-            float inset = Math.Max(0.5f, (float)Math.Floor(1f * s));
-            float boxSpan = sz - inset * 2f;
+            float fBig = (text.Length >= 3 ? 32f : 43f) * s;
+            float fMed = (text.Length >= 3 ? 28f : 38f) * s;
+            float fRing = (text.Length >= 3 ? 24f : 32f) * s;
+            float pad = 2f * s;
+            float span = sz - pad * 2f;
 
             switch (style)
             {
-                case TrayIconStyle.GlassPill:
+                case TrayIconStyle.LogoOnly:
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(3.5f, 8f * s);
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
+                        // Pure Vitals geometric V mark — zero digits, ultra-clean taskbar footprint
+                        float logoPad = 5f * s;
+                        RectangleF logoR = new RectangleF(logoPad, logoPad, sz - logoPad * 2f, sz - logoPad * 2f);
+                        if (isCritical)
                         {
-                            using (SolidBrush bg = new SolidBrush(bgColor))
+                            using (GraphicsPath gp = CreateRoundedRect(pad, pad, span, span, 14f * s))
+                            using (SolidBrush cb = new SolidBrush(Color.FromArgb(215, 225, 29, 72)))
+                                g.FillPath(cb, gp);
+                        }
+                        VitalsBranding.DrawVLogo(g, logoR);
+                        break;
+                    }
+
+                case TrayIconStyle.GlassCapsule:
+                    {
+                        float rad = 16f * s;
+                        RectangleF r = new RectangleF(pad, pad, span, span);
+                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, rad))
+                        {
+                            using (LinearGradientBrush bg = new LinearGradientBrush(r, bgTop, bgBot, LinearGradientMode.Vertical))
                                 g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(borderColor, borderW))
+                            using (Pen bp = new Pen(Color.FromArgb(theme.IsLight ? 110 : 75, 255, 255, 255), 2f * s))
                                 g.DrawPath(bp, gp);
                         }
-                        float pillW = Math.Max(6f, (float)Math.Round(14f * s));
-                        float pillH = Math.Max(2f, (float)Math.Round(2.6f * s));
-                        float pillX = (sz - pillW) * 0.5f;
-                        float pillY = sz - inset - pillH - Math.Max(1.5f, 2f * s);
-                        using (GraphicsPath pp = CreateRoundedRect(pillX, pillY, pillW, pillH, pillH * 0.5f))
-                        using (SolidBrush pill = new SolidBrush(effAccent))
-                            g.FillPath(pill, pp);
-                        DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, 0f, sz, pillY));
+                        // Soft glowing status pill dot at bottom center
+                        float dotW = 18f * s;
+                        float dotH = 5.5f * s;
+                        float dotY = sz - pad - dotH - 4.5f * s;
+                        using (GraphicsPath dp = CreateRoundedRect((sz - dotW) * 0.5f, dotY, dotW, dotH, dotH * 0.5f))
+                        using (SolidBrush db = new SolidBrush(effAccent))
+                            g.FillPath(db, dp);
+
+                        DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, 1f * s, sz, dotY - 1f * s));
                         break;
                     }
 
-                case TrayIconStyle.TelemetryBar:
+                case TrayIconStyle.RingGauge:
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(2.5f, 4.5f * s);
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
+                        // Modern circular activity ring with round caps
+                        RectangleF outer = new RectangleF(pad, pad, span, span);
+                        using (LinearGradientBrush bg = new LinearGradientBrush(outer, bgTop, bgBot, LinearGradientMode.Vertical))
+                            g.FillEllipse(bg, outer);
+
+                        float ringW = 6.2f * s;
+                        float ringIn = pad + ringW * 0.65f;
+                        RectangleF arcR = new RectangleF(ringIn, ringIn, sz - ringIn * 2f, sz - ringIn * 2f);
+                        using (Pen track = new Pen(Color.FromArgb(theme.IsLight ? 60 : 85, theme.TextMuted), ringW))
                         {
-                            using (SolidBrush bg = new SolidBrush(bgColor))
-                                g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(borderColor, borderW))
-                                g.DrawPath(bp, gp);
+                            track.StartCap = LineCap.Round;
+                            track.EndCap = LineCap.Round;
+                            g.DrawArc(track, arcR, 135f, 270f);
                         }
-                        g.SmoothingMode = SmoothingMode.None;
-                        int pad = Math.Max(2, (int)Math.Round(3f * s));
-                        int barH = Math.Max(2, (int)Math.Round(4f * s));
-                        int barY = sz - pad - barH;
-                        int barTrackW = sz - pad * 2;
-                        using (SolidBrush tr = new SolidBrush(theme.SegEmpty))
-                            g.FillRectangle(tr, pad, barY, barTrackW, barH);
-                        int barW = Math.Max(2, (int)Math.Round(barTrackW * fillRatio));
-                        using (SolidBrush fl = new SolidBrush(effAccent))
-                            g.FillRectangle(fl, pad, barY, barW, barH);
-
-                        DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, 0f, sz, barY));
-                        break;
-                    }
-
-                case TrayIconStyle.CornerBracket:
-                    {
-                        g.SmoothingMode = SmoothingMode.None;
-                        int bPad = Math.Max(1, (int)Math.Round(2f * s));
-                        Color darkBack = isCritical ? Color.FromArgb(245, 165, 24, 30) : Color.FromArgb(240, bgColor.R, bgColor.G, bgColor.B);
-                        using (SolidBrush bg = new SolidBrush(darkBack))
-                            g.FillRectangle(bg, bPad, bPad, sz - bPad * 2, sz - bPad * 2);
-
-                        int arm = Math.Max(4, (int)Math.Round(7f * s));
-                        int thick = Math.Max(1, (int)Math.Round(2f * s));
-                        using (SolidBrush cb = new SolidBrush(effAccent))
-                        {
-                            // Top-left
-                            g.FillRectangle(cb, 0, 0, arm, thick); g.FillRectangle(cb, 0, 0, thick, arm);
-                            // Top-right
-                            g.FillRectangle(cb, sz - arm, 0, arm, thick); g.FillRectangle(cb, sz - thick, 0, thick, arm);
-                            // Bottom-left
-                            g.FillRectangle(cb, 0, sz - thick, arm, thick); g.FillRectangle(cb, 0, sz - arm, thick, arm);
-                            // Bottom-right
-                            g.FillRectangle(cb, sz - arm, sz - thick, arm, thick); g.FillRectangle(cb, sz - thick, sz - arm, thick, arm);
-                        }
-                        DrawCenteredText(g, text, fMain, effText, new RectangleF(0f, 0f, sz, sz));
-                        break;
-                    }
-
-                case TrayIconStyle.ArcGauge:
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        using (SolidBrush bg = new SolidBrush(bgColor))
-                            g.FillEllipse(bg, inset, inset, boxSpan, boxSpan);
-
-                        float penW = Math.Max(1.8f, 2.8f * s);
-                        float arcIn = inset + penW * 0.7f;
-                        RectangleF arcR = new RectangleF(arcIn, arcIn, sz - arcIn * 2f, sz - arcIn * 2f);
-                        using (Pen trackPen = new Pen(theme.SegEmpty, penW))
-                        {
-                            trackPen.StartCap = LineCap.Round;
-                            trackPen.EndCap = LineCap.Round;
-                            g.DrawArc(trackPen, arcR, 135f, 270f);
-                        }
-                        float sweep = Math.Max(20f, 270f * fillRatio);
-                        using (Pen valPen = new Pen(effAccent, penW))
+                        float sweep = Math.Max(24f, 270f * fillRatio);
+                        using (Pen valPen = new Pen(effAccent, ringW))
                         {
                             valPen.StartCap = LineCap.Round;
                             valPen.EndCap = LineCap.Round;
                             g.DrawArc(valPen, arcR, 135f, sweep);
                         }
-                        DrawCenteredText(g, text, fSmall, effText, new RectangleF(0f, 0.5f * s, sz, sz));
+                        DrawCenteredText(g, text, fRing, effText, new RectangleF(0f, 1f * s, sz, sz));
                         break;
                     }
 
-                case TrayIconStyle.SplitTag:
+                case TrayIconStyle.SolidPill:
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(2f, 4f * s);
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
+                        // Smooth gradient rounded tile with crisp high-contrast number
+                        Color baseCol = isCritical ? TempPalette.Critical : accentColor;
+                        Color topCol = ShiftLightness(baseCol, 22);
+                        Color botCol = ShiftLightness(baseCol, -22);
+                        RectangleF r = new RectangleF(pad, pad, span, span);
+                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, 15f * s))
                         {
-                            using (SolidBrush bg = new SolidBrush(bgColor))
+                            using (LinearGradientBrush bg = new LinearGradientBrush(r, topCol, botCol, LinearGradientMode.Vertical))
                                 g.FillPath(bg, gp);
+                            using (Pen gloss = new Pen(Color.FromArgb(65, 255, 255, 255), 2f * s))
+                                g.DrawPath(gloss, gp);
                         }
-                        g.SmoothingMode = SmoothingMode.None;
-                        if (compact)
-                        {
-                            // At 16px, 3-char micro labels blur; render a sharp top accent header strip + full-size number
-                            int bandH = Math.Max(3, (int)Math.Round(5f * s));
-                            using (SolidBrush topB = new SolidBrush(effAccent))
-                                g.FillRectangle(topB, (int)inset + 1, (int)inset + 1, sz - ((int)inset + 1) * 2, bandH);
-                            DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, bandH, sz, sz - bandH));
-                        }
-                        else
-                        {
-                            int bandH = (int)Math.Round(10f * s);
-                            using (SolidBrush topB = new SolidBrush(effAccent))
-                                g.FillRectangle(topB, (int)inset + 1, (int)inset + 1, sz - ((int)inset + 1) * 2, bandH);
-                            Color tagTxtCol = GetContrastText(effAccent);
-                            DrawCenteredText(g, sensorTag, 8.8f * s, tagTxtCol, new RectangleF(0f, inset, sz, bandH + 1f));
-                            DrawCenteredText(g, text, fSmall * 1.06f, effText, new RectangleF(0f, inset + bandH, sz, sz - inset - bandH));
-                        }
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
-                        using (Pen bp = new Pen(borderColor, borderW))
-                            g.DrawPath(bp, gp);
+                        Color invTxt = GetContrastText(baseCol);
+                        DrawCenteredText(g, text, fMed * 1.04f, invTxt, new RectangleF(0f, 0f, sz, sz));
                         break;
                     }
 
-                case TrayIconStyle.CrispOutline:
+                case TrayIconStyle.LevelBar:
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(2.5f, 5f * s);
-                        Color coreBg = isCritical ? Color.FromArgb(255, 178, 28, 34) : Color.FromArgb(255, 10, 12, 17);
-                        float ringW = Math.Max(1.4f, 2.2f * s);
-                        float rIn = Math.Max(1f, ringW * 0.5f);
-                        using (GraphicsPath gp = CreateRoundedRect(rIn, rIn, sz - rIn * 2f, sz - rIn * 2f, rad))
+                        // Sleek dark card with a rounded vertical telemetry bar on the left
+                        float rad = 13f * s;
+                        RectangleF r = new RectangleF(pad, pad, span, span);
+                        using (GraphicsPath gp = CreateRoundedRect(r.X, r.Y, r.Width, r.Height, rad))
                         {
-                            using (SolidBrush bg = new SolidBrush(coreBg))
+                            using (LinearGradientBrush bg = new LinearGradientBrush(r, bgTop, bgBot, LinearGradientMode.Vertical))
                                 g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(effAccent, ringW))
+                            using (Pen bp = new Pen(Color.FromArgb(90, theme.TrayBorder), 2f * s))
                                 g.DrawPath(bp, gp);
                         }
-                        Color txtCol = isCritical ? Color.White : Color.FromArgb(255, 246, 248, 252);
-                        DrawCenteredText(g, text, fMed, txtCol, new RectangleF(0f, 0f, sz, sz));
+                        float bx = pad + 6.5f * s;
+                        float by = pad + 7.5f * s;
+                        float bw = 6.5f * s;
+                        float bh = span - 15f * s;
+                        using (GraphicsPath tp = CreateRoundedRect(bx, by, bw, bh, bw * 0.5f))
+                        using (SolidBrush tb = new SolidBrush(theme.SegEmpty))
+                            g.FillPath(tb, tp);
+                        float fh = Math.Max(bw, bh * fillRatio);
+                        using (GraphicsPath fp = CreateRoundedRect(bx, by + bh - fh, bw, fh, bw * 0.5f))
+                        using (SolidBrush fb = new SolidBrush(effAccent))
+                            g.FillPath(fb, fp);
+
+                        float tx = bx + bw + 2f * s;
+                        DrawCenteredText(g, text, fRing * 1.05f, effText, new RectangleF(tx, 0f, sz - tx - pad, sz));
                         break;
                     }
 
-                case TrayIconStyle.MinimalText:
-                    {
-                        g.SmoothingMode = SmoothingMode.None;
-                        float fs = (text.Length >= 3 ? 15.0f : 22.0f) * s;
-                        int ulH = Math.Max(2, (int)Math.Round(3f * s));
-                        int ulY = sz - ulH;
-                        RectangleF r = new RectangleF(0f, 0f, sz, ulY);
-                        // Clean 1px contrast shadow for legibility on both dark and light taskbars
-                        Color halo = theme.IsLight ? Color.FromArgb(235, 248, 250, 252) : Color.FromArgb(235, 6, 8, 12);
-                        DrawCenteredText(g, text, fs, halo, new RectangleF(r.X - 1f, r.Y, r.Width, r.Height));
-                        DrawCenteredText(g, text, fs, halo, new RectangleF(r.X + 1f, r.Y, r.Width, r.Height));
-                        DrawCenteredText(g, text, fs, halo, new RectangleF(r.X, r.Y - 1f, r.Width, r.Height));
-                        DrawCenteredText(g, text, fs, halo, new RectangleF(r.X, r.Y + 1f, r.Width, r.Height));
-                        Color pureVal = isCritical ? TempPalette.Critical : (theme.IsLight ? theme.TextPrimary : Color.White);
-                        DrawCenteredText(g, text, fs, pureVal, r);
-
-                        int ulPad = Math.Max(1, (int)Math.Round(3f * s));
-                        using (SolidBrush ul = new SolidBrush(isCritical ? TempPalette.Critical : accentColor))
-                            g.FillRectangle(ul, ulPad, ulY, sz - ulPad * 2, ulH);
-                        break;
-                    }
-
-                case TrayIconStyle.VerticalMeter:
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(2.5f, 4.5f * s);
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
-                        {
-                            using (SolidBrush bg = new SolidBrush(bgColor))
-                                g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(borderColor, borderW))
-                                g.DrawPath(bp, gp);
-                        }
-                        g.SmoothingMode = SmoothingMode.None;
-                        int pad = Math.Max(2, (int)Math.Round(3f * s));
-                        int barW = Math.Max(2, (int)Math.Round(4f * s));
-                        int trackH = sz - pad * 2;
-                        using (SolidBrush tr = new SolidBrush(theme.SegEmpty))
-                            g.FillRectangle(tr, pad, pad, barW, trackH);
-                        int fillH = Math.Max(2, (int)Math.Round(trackH * fillRatio));
-                        using (SolidBrush fl = new SolidBrush(effAccent))
-                            g.FillRectangle(fl, pad, pad + trackH - fillH, barW, fillH);
-
-                        float textX = pad + barW + 1f;
-                        DrawCenteredText(g, text, fSmall, effText, new RectangleF(textX, 0f, sz - textX - 1f, sz));
-                        break;
-                    }
-
-                case TrayIconStyle.SolidBadge:
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(3f, 6f * s);
-                        Color tileFill = isCritical ? TempPalette.Critical : accentColor;
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
-                        {
-                            using (SolidBrush bg = new SolidBrush(tileFill))
-                                g.FillPath(bg, gp);
-                            using (Pen bp = new Pen(Color.FromArgb(72, 0, 0, 0), borderW))
-                                g.DrawPath(bp, gp);
-                        }
-                        Color invTxt = GetContrastText(tileFill);
-                        DrawCenteredText(g, text, fMain, invTxt, new RectangleF(0f, 0f, sz, sz));
-                        break;
-                    }
-
-                case TrayIconStyle.Precision:
+                case TrayIconStyle.CleanDigit:
                 default:
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float rad = Math.Max(2.5f, 5f * s);
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
-                        {
-                            using (SolidBrush bg = new SolidBrush(bgColor))
-                                g.FillPath(bg, gp);
-                        }
-                        int stripH = Math.Max(2, (int)Math.Round(3.5f * s));
-                        int stripPad = Math.Max(2, (int)Math.Round(3f * s));
-                        g.SmoothingMode = SmoothingMode.None;
-                        using (SolidBrush stripBrush = new SolidBrush(effAccent))
-                            g.FillRectangle(stripBrush, stripPad, (int)Math.Ceiling(inset) + 1, sz - stripPad * 2, stripH);
+                        // Borderless native-feeling digit that adapts to Windows light/dark taskbar + slim bottom accent bar
+                        float barH = 6.5f * s;
+                        float barY = sz - barH - 2f * s;
+                        float barW = sz - 10f * s;
+                        Color digitCol = isCritical
+                            ? TempPalette.Critical
+                            : (taskbarIsLight ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252));
 
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        using (GraphicsPath gp = CreateRoundedRect(inset, inset, boxSpan, boxSpan, rad))
-                        using (Pen borderPen = new Pen(borderColor, borderW))
-                            g.DrawPath(borderPen, gp);
-
-                        float topUsed = inset + stripH + 1f;
-                        DrawCenteredText(g, text, fMed, effText, new RectangleF(0f, topUsed, sz, sz - topUsed));
+                        DrawCenteredText(g, text, fBig, digitCol, new RectangleF(0f, -1f * s, sz, barY + 2f * s));
+                        using (GraphicsPath bp = CreateRoundedRect(5f * s, barY, barW, barH, barH * 0.5f))
+                        using (SolidBrush ul = new SolidBrush(isCritical ? TempPalette.Critical : accentColor))
+                            g.FillPath(ul, bp);
                         break;
                     }
             }
@@ -531,6 +470,7 @@ namespace TempPulse
                 DestroyIcon(_currentHIcon);
                 _currentHIcon = IntPtr.Zero;
             }
+            _hiResCanvas.Dispose();
             _canvas.Dispose();
         }
     }

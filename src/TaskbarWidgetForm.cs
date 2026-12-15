@@ -30,8 +30,8 @@ namespace TempPulse
         private int _surfaceH;
         private readonly Bitmap _measureBmp = new Bitmap(1, 1);
 
-        private readonly Font _fLbl = new Font("Consolas", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        private readonly Font _fVal = new Font("Consolas", 13.0f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fLbl = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        private readonly Font _fVal = new Font("Segoe UI", 13.0f, FontStyle.Bold, GraphicsUnit.Pixel);
 
         private bool _dragging;
         private bool _dragMoved;
@@ -48,10 +48,10 @@ namespace TempPulse
         private Color DividerColor { get { return ActiveTheme.TaskbarDivider; } }
         private Color AccentOrange { get { return ActiveTheme.Accent; } }
         private Color LabelColor { get { return ActiveTheme.TaskbarLabel; } }
-        private Color CpuAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 2, 132, 199) : Color.FromArgb(255, 0, 212, 255); } }
-        private Color GpuAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 5, 150, 105) : Color.FromArgb(255, 0, 255, 136); } }
-        private Color RamAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 124, 58, 237) : Color.FromArgb(255, 179, 136, 255); } }
-        private Color FpsAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 180, 118, 8) : Color.FromArgb(255, 255, 224, 0); } }
+        private Color CpuAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 2, 132, 199) : Color.FromArgb(255, 56, 189, 248); } }
+        private Color GpuAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 5, 150, 105) : Color.FromArgb(255, 52, 211, 153); } }
+        private Color RamAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 124, 58, 237) : Color.FromArgb(255, 167, 139, 250); } }
+        private Color FpsAccent { get { return ActiveTheme.IsLight ? Color.FromArgb(255, 180, 118, 8) : Color.FromArgb(255, 251, 191, 36); } }
 
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         private const uint SWP_NOSIZE = 0x0001;
@@ -168,23 +168,50 @@ namespace TempPulse
             Rectangle trayRect, notifyRect;
             GetTaskbarBounds(out trayRect, out notifyRect);
 
-            int targetH = Math.Max(26, Math.Min(36, trayRect.Height - 6));
+            int targetH = Math.Max(28, Math.Min(36, trayRect.Height - 6));
             int targetW = MeasureWidth();
 
             EnsureSurface(targetW, targetH);
             using (Graphics g = Graphics.FromImage(_surface))
             {
                 g.CompositingMode = CompositingMode.SourceOver;
-                g.SmoothingMode = SmoothingMode.None;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.Clear(Color.Transparent);
 
-                using (SolidBrush bg = new SolidBrush(BgTaskbar))
-                    g.FillRectangle(bg, 0, 0, targetW, targetH);
-                using (SolidBrush acc = new SolidBrush(AccentOrange))
-                    g.FillRectangle(acc, 0, 0, 3, targetH);
-                using (Pen bp = new Pen(BorderColor, 1f))
-                    g.DrawRectangle(bp, 0, 0, targetW - 1, targetH - 1);
+                // Modern glass capsule surface with subtle depth gradient & crisp top highlight
+                float rad = Math.Min(9f, (targetH - 2f) * 0.34f);
+                RectangleF pillR = new RectangleF(0.5f, 0.5f, targetW - 1f, targetH - 1f);
+                Color bgBase = BgTaskbar;
+                int topShift = ActiveTheme.IsLight ? 8 : 10;
+                int botShift = ActiveTheme.IsLight ? -6 : -4;
+                Color bgTop = Color.FromArgb(bgBase.A,
+                    Math.Max(0, Math.Min(255, bgBase.R + topShift)),
+                    Math.Max(0, Math.Min(255, bgBase.G + topShift)),
+                    Math.Max(0, Math.Min(255, bgBase.B + topShift)));
+                Color bgBot = Color.FromArgb(bgBase.A,
+                    Math.Max(0, Math.Min(255, bgBase.R + botShift)),
+                    Math.Max(0, Math.Min(255, bgBase.G + botShift)),
+                    Math.Max(0, Math.Min(255, bgBase.B + botShift)));
+
+                using (GraphicsPath gp = CreatePillPath(pillR.X, pillR.Y, pillR.Width, pillR.Height, rad))
+                {
+                    using (LinearGradientBrush bg = new LinearGradientBrush(pillR, bgTop, bgBot, LinearGradientMode.Vertical))
+                        g.FillPath(bg, gp);
+                    using (Pen bp = new Pen(BorderColor, 1f))
+                        g.DrawPath(bp, gp);
+                }
+
+                // Subtle top specular line for native Windows 11 Mica/Acrylic depth
+                using (Pen gloss = new Pen(Color.FromArgb(ActiveTheme.IsLight ? 140 : 42, 255, 255, 255), 1f))
+                    g.DrawLine(gloss, rad, 1.5f, targetW - rad, 1.5f);
+
+                // Signature mini Vitals V mark on the left + subtle separator
+                float logoSz = Math.Min(15f, targetH - 12f);
+                VitalsBranding.DrawVLogo(g, new RectangleF(8f, (targetH - logoSz) * 0.5f, logoSz, logoSz));
+                using (Pen sep = new Pen(DividerColor, 1f))
+                    g.DrawLine(sep, 28f, 7f, 28f, targetH - 7f);
 
                 LayoutMetrics(g, targetH, true);
             }
@@ -316,13 +343,23 @@ namespace TempPulse
             }
         }
 
+        private static GraphicsPath CreatePillPath(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath gp = new GraphicsPath();
+            float d = Math.Min(r * 2f, Math.Min(w, h));
+            gp.AddArc(x, y, d, d, 180, 90);
+            gp.AddArc(x + w - d, y, d, d, 270, 90);
+            gp.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            gp.AddArc(x, y + h - d, d, d, 90, 90);
+            gp.CloseFigure();
+            return gp;
+        }
+
         private int LayoutMetrics(Graphics g, int height, bool draw)
         {
             var snap = _engine.Snapshot;
             int warn = _settings.WarnThresholdC;
-            int x = 10;
-            int yLbl = (height - 12) / 2 + 1;
-            int yVal = (height - 15) / 2;
+            int x = 35;
             bool hasItem = false;
 
             UiThemePalette th = ActiveTheme;
@@ -332,78 +369,113 @@ namespace TempPulse
                 float t = _engine.GetPrimaryTemperature(TrayDisplayMode.Highest, out lbl);
                 string txt = t >= 0f ? string.Format("{0:0}°", t) : "--";
                 Color col = t >= 0f ? th.GetTempColor(t, warn) : LabelColor;
-                x = DrawChip(g, lbl, AccentOrange, txt, col, x, yLbl, yVal, height, 30, ref hasItem, draw);
+                float ratio = t >= 0f ? Math.Max(0f, Math.Min(1f, (t - 25f) / Math.Max(25f, warn - 25f))) : 0f;
+                x = DrawChip(g, lbl, AccentOrange, txt, col, ratio, x, height, 28, ref hasItem, draw);
             }
 
             if (_settings.TrayShowCpu)
             {
                 string txt = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
                 Color col = snap.Cpu.Available ? th.GetTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
-                x = DrawChip(g, "CPU", CpuAccent, txt, col, x, yLbl, yVal, height, 30, ref hasItem, draw);
+                float ratio = snap.Cpu.Available ? Math.Max(0f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(25f, warn - 25f))) : 0f;
+                x = DrawChip(g, "CPU", CpuAccent, txt, col, ratio, x, height, 28, ref hasItem, draw);
             }
 
             if (_settings.TrayShowGpu)
             {
                 string txt = snap.Gpu.Available ? string.Format("{0:0}°", snap.Gpu.CurrentC) : "--";
                 Color col = snap.Gpu.Available ? th.GetTempColor(snap.Gpu.CurrentC, warn) : LabelColor;
-                x = DrawChip(g, "GPU", GpuAccent, txt, col, x, yLbl, yVal, height, 30, ref hasItem, draw);
+                float ratio = snap.Gpu.Available ? Math.Max(0f, Math.Min(1f, (snap.Gpu.CurrentC - 25f) / Math.Max(25f, warn - 25f))) : 0f;
+                x = DrawChip(g, "GPU", GpuAccent, txt, col, ratio, x, height, 28, ref hasItem, draw);
             }
 
             if (_settings.TrayShowRam)
             {
                 string txt = snap.RamTotalGb > 0.1f ? string.Format(UiText.Get("%{0:0}"), snap.RamPercent) : "--";
                 Color col = snap.RamPercent >= 90f ? th.StatusCritical : (snap.RamPercent >= 75f ? th.StatusWarm : th.TextPrimary);
-                x = DrawChip(g, "RAM", RamAccent, txt, col, x, yLbl, yVal, height, 34, ref hasItem, draw);
+                float ratio = snap.RamTotalGb > 0.1f ? Math.Max(0f, Math.Min(1f, snap.RamPercent / 100f)) : 0f;
+                x = DrawChip(g, "RAM", RamAccent, txt, col, ratio, x, height, 32, ref hasItem, draw);
             }
 
             if (_settings.TrayShowFps)
             {
                 string txt = snap.Fps >= 0 ? snap.Fps.ToString() : "--";
                 Color col = snap.Fps >= 60 ? th.StatusCool : (snap.Fps >= 30 ? th.StatusWarm : (snap.Fps >= 0 ? th.StatusCritical : LabelColor));
-                x = DrawChip(g, "FPS", FpsAccent, txt, col, x, yLbl, yVal, height, 32, ref hasItem, draw);
+                float ratio = snap.Fps >= 0 ? Math.Max(0f, Math.Min(1f, snap.Fps / 144f)) : 0f;
+                x = DrawChip(g, "FPS", FpsAccent, txt, col, ratio, x, height, 30, ref hasItem, draw);
             }
 
             if (!hasItem)
             {
                 string txt = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
                 Color col = snap.Cpu.Available ? th.GetTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
-                x = DrawChip(g, "CPU", CpuAccent, txt, col, x, yLbl, yVal, height, 30, ref hasItem, draw);
+                float ratio = snap.Cpu.Available ? Math.Max(0f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(25f, warn - 25f))) : 0f;
+                x = DrawChip(g, "CPU", CpuAccent, txt, col, ratio, x, height, 28, ref hasItem, draw);
             }
 
-            return Math.Max(72, x + 6);
+            return Math.Max(94, x + 8);
         }
 
         private int DrawChip(
-            Graphics g, string label, Color lblColor, string value, Color valColor,
-            int x, int yLbl, int yVal, int height, int fixedValW, ref bool hasItem, bool draw)
+            Graphics g, string label, Color accentCol, string value, Color valColor, float fillRatio,
+            int x, int height, int fixedValW, ref bool hasItem, bool draw)
         {
             if (hasItem)
             {
                 if (draw)
                 {
                     using (Pen p = new Pen(DividerColor, 1f))
-                        g.DrawLine(p, x + 2, 6, x + 2, height - 6);
+                        g.DrawLine(p, x + 3, 7, x + 3, height - 7);
                 }
-                x += 9;
+                x += 11;
             }
+
+            int chipStartX = x;
+            // Live colored status dot
+            float dotSz = 5f;
+            float dotY = (height - 4f - dotSz) * 0.5f;
+            if (draw)
+            {
+                using (SolidBrush db = new SolidBrush(accentCol))
+                    g.FillEllipse(db, x, dotY, dotSz, dotSz);
+            }
+            x += 8;
 
             SizeF lblSz = g.MeasureString(label, _fLbl, 120, _typographic);
             int lw = (int)Math.Ceiling(lblSz.Width);
+            float yLbl = (height - 4f - lblSz.Height) * 0.5f + 0.5f;
             if (draw)
             {
-                using (SolidBrush lb = new SolidBrush(lblColor))
+                using (SolidBrush lb = new SolidBrush(LabelColor))
                     g.DrawString(label, _fLbl, lb, x, yLbl, _typographic);
             }
-            x += lw + 4;
+            x += lw + 5;
 
             SizeF valSz = g.MeasureString(value, _fVal, 120, _typographic);
             int vw = Math.Max(fixedValW, (int)Math.Ceiling(valSz.Width));
+            float yVal = (height - 4f - valSz.Height) * 0.5f - 0.5f;
             if (draw)
             {
                 using (SolidBrush vb = new SolidBrush(valColor))
                     g.DrawString(value, _fVal, vb, x, yVal, _typographic);
             }
             x += vw + 2;
+
+            // Signature ultra-slim live telemetry micro-bar along the bottom of each chip
+            if (draw)
+            {
+                int barW = Math.Max(16, x - chipStartX - 2);
+                int barY = height - 4;
+                using (SolidBrush tr = new SolidBrush(Color.FromArgb(ActiveTheme.IsLight ? 55 : 70, ActiveTheme.TextMuted)))
+                    g.FillRectangle(tr, chipStartX, barY, barW, 2);
+                if (fillRatio > 0.01f)
+                {
+                    int fw = Math.Max(3, (int)Math.Round(barW * fillRatio));
+                    using (SolidBrush fl = new SolidBrush(accentCol))
+                        g.FillRectangle(fl, chipStartX, barY, fw, 2);
+                }
+            }
+
             hasItem = true;
             return x;
         }

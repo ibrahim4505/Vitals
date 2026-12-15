@@ -654,7 +654,7 @@ namespace TempPulse
             }
             menu.Items.Add(uiThemeMenu);
 
-            var trayStyleMenu = new ToolStripMenuItem(UiText.Get("TEPSİ GÖRÜNÜMÜ (10)")) { Padding = new Padding(0, 3, 0, 3) };
+            var trayStyleMenu = new ToolStripMenuItem(UiText.Get("TEPSİ GÖRÜNÜMÜ (6)")) { Padding = new Padding(0, 3, 0, 3) };
             ApplySharpMenuCorners(trayStyleMenu.DropDown);
             var trayStyleItems = new ToolStripMenuItem[VitalsThemes.TrayStyleNames.Length];
             for (int i = 0; i < VitalsThemes.TrayStyleNames.Length; i++)

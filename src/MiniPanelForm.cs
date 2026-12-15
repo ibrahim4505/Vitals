@@ -1858,21 +1858,24 @@ namespace TempPulse
             }
             y += c1H + gap;
 
-            // CARD 2: TEPSİ İKONU GÖRÜNÜMÜ (10 STİL — CANLI ÖNİZLEME)
-            int c2H = 48 + tileRows * 40;
+            // CARD 2: TEPSİ İKONU GÖRÜNÜMÜ (6 ÖZGÜN STİL — CANLI ÖNİZLEME)
+            int trayCols = tileColumns >= 3 ? 3 : 2;
+            int trayRows = (VitalsThemes.TrayStyleNames.Length + trayCols - 1) / trayCols;
+            int trayColW = (iw + tGap) / trayCols - tGap;
+            int c2H = 48 + trayRows * 40;
             Rectangle c2 = new Rectangle(x, y, fullW, c2H);
             PanelDashboardRenderer.FillRoundRect(g, c2, 12f, BgCard, BorderCol, 1f);
             iy = c2.Y + 14;
-            DrawSectionLabel(g, UiText.Get("Tepsi simgesi (10 stil)"), ix, iy);
+            DrawSectionLabel(g, UiText.Get("Tepsi simgesi (6 stil)"), ix, iy);
             iy += 22;
-            for (int r = 0; r < tileRows; r++)
+            for (int r = 0; r < trayRows; r++)
             {
-                for (int c = 0; c < tileColumns; c++)
+                for (int c = 0; c < trayCols; c++)
                 {
-                    int idx = r * tileColumns + c;
-                    if (idx >= 10) break;
-                    int bx = ix + c * (tColW + tGap);
-                    int bw = c == tileColumns - 1 ? ix + iw - bx : tColW;
+                    int idx = r * trayCols + c;
+                    if (idx >= VitalsThemes.TrayStyleNames.Length) break;
+                    int bx = ix + c * (trayColW + tGap);
+                    int bw = c == trayCols - 1 ? ix + iw - bx : trayColW;
                     DrawTrayStyleTile(g, new Rectangle(bx, iy + r * 40, bw, 34), (TrayIconStyle)idx);
                 }
             }
