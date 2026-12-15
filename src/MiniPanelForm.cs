@@ -1708,7 +1708,7 @@ namespace TempPulse
             for (int i = 0; i < count; i++)
             {
                 HudSection sec = _settings.HudOrder[i];
-                int rowCount = (sec == HudSection.Gpu) ? 4 : (sec == HudSection.Cpu ? 3 : (sec == HudSection.Perf ? 2 : 1));
+                int rowCount = (sec == HudSection.Gpu || sec == HudSection.Cpu) ? 3 : ((sec == HudSection.Perf || sec == HudSection.Vram) ? 2 : 1);
                 string secTitle = GetHudSectionTitle(sec);
                 int boxH = 30 + 8 + rowCount * 32 + 6;
                 Rectangle secBox = new Rectangle(ix, iy, iw, boxH);
@@ -1742,10 +1742,7 @@ namespace TempPulse
                         ty += 32;
                         DrawHudTile(g, "hud_ghotspot", new Rectangle(secCol1X, ty, secColW, 28), UiText.Get("HOT SPOT (°C)"), _settings.ShowGpuHotSpot,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuHotSpot = !_settings.ShowGpuHotSpot; }));
-                        DrawHudTile(g, "hud_gvramt", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("VRAM SICAKLIĞI"), _settings.ShowGpuVramTemp,
-                            () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuVramTemp = !_settings.ShowGpuVramTemp; }));
-                        ty += 32;
-                        DrawHudTile(g, "hud_gname", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("GPU ADI"), _settings.ShowGpuName,
+                        DrawHudTile(g, "hud_gname", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("GPU ADI"), _settings.ShowGpuName,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuName = !_settings.ShowGpuName; }));
                         break;
 
@@ -1779,6 +1776,9 @@ namespace TempPulse
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowVram = !_settings.ShowVram; }));
                         DrawHudTile(g, "hud_vramclk", new Rectangle(secCol2X, ty, secColW, 28), UiText.Get("VRAM MHz"), _settings.ShowVramClock,
                             () => ToggleHudSectionMetric(sec, () => { _settings.ShowVramClock = !_settings.ShowVramClock; }));
+                        ty += 32;
+                        DrawHudTile(g, "hud_gvramt", new Rectangle(secCol1X, ty, secFullW, 28), UiText.Get("VRAM SICAKLIĞI"), _settings.ShowGpuVramTemp,
+                            () => ToggleHudSectionMetric(sec, () => { _settings.ShowGpuVramTemp = !_settings.ShowGpuVramTemp; }));
                         break;
 
                     case HudSection.Ram:

@@ -1498,6 +1498,28 @@ class Checks
                 // 4) Normal success updates settings
                 var rOk = TempPulseAppContext.ApplyHudHotkeyChange(hkSet, origMods, origKey, (m, k) => true, () => true);
                 Check(rOk == HotkeyChangeResult.Success && hkSet.HudHotkeyModifiers == origMods && hkSet.HudHotkeyKey == origKey, "hotkey change succeeds when register and save succeed");
+
+                // VRAM temp belongs to HudSection.Vram (not HudSection.Gpu)
+                var vramSecSet = new AppSettings();
+                vramSecSet.ApplyHudPreset(0);
+                vramSecSet.ShowGpuVramTemp = true;
+                Check(vramSecSet.IsSectionActive(HudSection.Vram), "ShowGpuVramTemp activates HudSection.Vram");
+                Check(!vramSecSet.IsSectionActive(HudSection.Gpu), "ShowGpuVramTemp alone does not activate HudSection.Gpu");
+
+                // Native DPI tray icon renderer renders all 10 styles cleanly
+                int nativeTraySz = TrayIconRenderer.QueryNativeTrayIconSize();
+                Check(nativeTraySz >= 16 && nativeTraySz <= 64, "native tray icon size within valid DPI bounds");
+                using (var trRender = new TrayIconRenderer())
+                {
+                    bool allStylesOk = true;
+                    foreach (TrayIconStyle st in Enum.GetValues(typeof(TrayIconStyle)))
+                    {
+                        bool ch;
+                        var ic = trRender.RenderMetricIfChanged("64", "GPU", Color.White, TempPalette.Cool, 0.64f, false, st, VitalsThemes.Get(UiThemeId.Obsidian), out ch);
+                        if (ic == null) { allStylesOk = false; break; }
+                    }
+                    Check(allStylesOk, "TrayIconRenderer renders all 10 styles cleanly at native DPI size");
+                }
             }
             finally
             {

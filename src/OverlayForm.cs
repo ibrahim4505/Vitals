@@ -73,15 +73,15 @@ namespace TempPulse
             return Color.FromArgb(alpha, themeColor.R, themeColor.G, themeColor.B);
         }
 
-        // 100% solid (255 alpha) maximum-vibrance foreground colors
+        // 100% solid (255 alpha) refined high-legibility HUD foreground colors
         private Color LabelColor { get { return ActiveTheme.HudLabel; } }
         private Color ValueColor { get { return ActiveTheme.HudValue; } }
-        private static readonly Color VividGreen = Color.FromArgb(255, 0, 255, 140);
-        private static readonly Color VividYellow = Color.FromArgb(255, 255, 230, 0);
-        private static readonly Color VividOrange = Color.FromArgb(255, 255, 145, 0);
-        private static readonly Color VividRed = Color.FromArgb(255, 255, 59, 59);
-        private static readonly Color WattColor = Color.FromArgb(255, 255, 218, 0);
-        private static readonly Color FanColor = Color.FromArgb(255, 130, 225, 255);
+        private static readonly Color VividGreen = Color.FromArgb(255, 52, 211, 153);   // #34D399 Emerald
+        private static readonly Color VividYellow = Color.FromArgb(255, 250, 204, 21);  // #FACC15 Amber-Gold
+        private static readonly Color VividOrange = Color.FromArgb(255, 251, 146, 60);  // #FB923C Signal Orange
+        private static readonly Color VividRed = Color.FromArgb(255, 244, 63, 94);      // #F43F5E Crisp Crimson
+        private static readonly Color WattColor = Color.FromArgb(255, 251, 191, 36);    // #FBBF24 Warm Power Gold
+        private static readonly Color FanColor = Color.FromArgb(255, 56, 189, 248);     // #38BDF8 Sky Cyan
         private Color ShadowColor { get { return ActiveTheme.HudShadow; } }
         private readonly StringFormat _leftFormat;
         private readonly StringFormat _rightFormat;
@@ -868,9 +868,9 @@ namespace TempPulse
 
                     case HudSection.Gpu:
                         {
-                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
-                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
-                            bool hasGpuMetrics = _settings.ShowGpuTemp || showHs || showVt || _settings.ShowGpuLoad ||
+                            // Show immediately as "--" while GPU is sleeping (Optimus D3) or in MoveMode; hide only when GPU is awake and sensor is unsupported
+                            bool showHs = _settings.ShowGpuHotSpot && (snap.GpuHotSpotAvailable || !snap.Gpu.Available || _moveMode);
+                            bool hasGpuMetrics = _settings.ShowGpuTemp || showHs || _settings.ShowGpuLoad ||
                                                  _settings.ShowGpuClock || _settings.ShowGpuWatt;
                             if (!hasGpuMetrics && !_settings.ShowGpuName) break;
 
@@ -886,13 +886,11 @@ namespace TempPulse
                             }
                             if (showHs)
                             {
+                                bool hsLive = snap.Gpu.Available && snap.GpuHotSpotAvailable;
+                                string hst = hsLive ? string.Format("{0:0}°", snap.GpuHotSpotC) : "--";
+                                Color hsc = hsLive ? GetVividTempColor(snap.GpuHotSpotC, warn + 10) : LabelColor;
                                 x = InlineToken(g, "HS", _fTinyBold, LabelColor, x, ty + S(2), S(2), draw);
-                                x = InlineFixedLeftToken(g, string.Format("{0:0}°", snap.GpuHotSpotC), _fSubBold, GetVividTempColor(snap.GpuHotSpotC, warn + 10), x, ty + S0(1), S(30), S(5), draw);
-                            }
-                            if (showVt)
-                            {
-                                x = InlineToken(g, "VT", _fTinyBold, LabelColor, x, ty + S(2), S(2), draw);
-                                x = InlineFixedLeftToken(g, string.Format("{0:0}°", snap.GpuVramTempC), _fSubBold, GetVividTempColor(snap.GpuVramTempC, warn + 10), x, ty + S0(1), S(30), S(5), draw);
+                                x = InlineFixedLeftToken(g, hst, _fSubBold, hsc, x, ty + S0(1), S(30), S(5), draw);
                             }
                             if (_settings.ShowGpuLoad)
                             {
@@ -984,10 +982,18 @@ namespace TempPulse
 
                     case HudSection.Vram:
                         {
-                            if (!_settings.ShowVram && !_settings.ShowVramClock) break;
+                            bool showVt = _settings.ShowGpuVramTemp && (snap.GpuVramTempAvailable || !snap.Gpu.Available || _moveMode);
+                            if (!_settings.ShowVram && !_settings.ShowVramClock && !showVt) break;
 
                             if (hasSection) x = StripDivider(g, x + S(2), draw);
                             x = InlineToken(g, "VRAM", _fLabel, LabelColor, x, ty + S0(1), S(5), draw);
+                            if (showVt)
+                            {
+                                bool vtLive = snap.Gpu.Available && snap.GpuVramTempAvailable;
+                                string vt = vtLive ? string.Format("{0:0}°", snap.GpuVramTempC) : "--";
+                                Color vtc = vtLive ? GetVividTempColor(snap.GpuVramTempC, warn + 10) : LabelColor;
+                                x = InlineFixedLeftToken(g, vt, _fVal, vtc, x, ty, S(34), (_settings.ShowVram || _settings.ShowVramClock) ? S(5) : S(4), draw);
+                            }
                             if (_settings.ShowVram)
                             {
                                 string vr = snap.VramAvailable
@@ -1091,12 +1097,19 @@ namespace TempPulse
             else if (_settings.ShowFrametimeMs)
                 needW = Math.Max(needW, S(156));
 
-            if (_settings.ShowVram && _settings.ShowVramClock)
+            bool boxShowVt = _settings.ShowGpuVramTemp && (snap.GpuVramTempAvailable || !snap.Gpu.Available || _moveMode);
+            if (_settings.ShowVram && _settings.ShowVramClock && boxShowVt)
+                needW = Math.Max(needW, S(286));
+            else if (_settings.ShowVram && (_settings.ShowVramClock || boxShowVt))
                 needW = Math.Max(needW, S(240));
             else if (_settings.ShowVram)
                 needW = Math.Max(needW, S(206));
+            else if (_settings.ShowVramClock && boxShowVt)
+                needW = Math.Max(needW, S(188));
             else if (_settings.ShowVramClock)
                 needW = Math.Max(needW, S(146));
+            else if (boxShowVt)
+                needW = Math.Max(needW, S(132));
 
             if (_settings.ShowRamTemp && snap.MultipleRamTemps)
                 needW = Math.Max(needW, S(_settings.ShowRam ? 258 : 148));
@@ -1161,19 +1174,25 @@ namespace TempPulse
                         break;
                     case HudSection.Gpu:
                         {
-                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
-                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
+                            bool showHs = _settings.ShowGpuHotSpot && (snap.GpuHotSpotAvailable || !snap.Gpu.Available || _moveMode);
                             bool hasBaseGpu = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
-                            if (!hasBaseGpu && !showHs && !showVt) break;
+                            if (!hasBaseGpu && !showHs) break;
                             if (hasBaseGpu) y += S(21);
-                            if (showHs || showVt) y += S(18);
+                            if (showHs) y += S(18);
+                            prevWasPerf = false;
+                            break;
+                        }
+                    case HudSection.Vram:
+                        {
+                            bool showVt = _settings.ShowGpuVramTemp && (snap.GpuVramTempAvailable || !snap.Gpu.Available || _moveMode);
+                            if (!_settings.ShowVram && !_settings.ShowVramClock && !showVt) break;
+                            y += S(21);
                             prevWasPerf = false;
                             break;
                         }
                     case HudSection.GpuFan:
                     case HudSection.Cpu:
                     case HudSection.CpuFan:
-                    case HudSection.Vram:
                     case HudSection.Ram:
                     case HudSection.Pch:
                         y += S(21);
@@ -1286,10 +1305,9 @@ namespace TempPulse
 
                     case HudSection.Gpu:
                         {
-                            bool showHs = _settings.ShowGpuHotSpot && snap.GpuHotSpotAvailable && snap.Gpu.Available;
-                            bool showVt = _settings.ShowGpuVramTemp && snap.GpuVramTempAvailable && snap.Gpu.Available;
+                            bool showHs = _settings.ShowGpuHotSpot && (snap.GpuHotSpotAvailable || !snap.Gpu.Available || _moveMode);
                             bool hasBaseGpu = _settings.ShowGpuTemp || _settings.ShowGpuLoad || _settings.ShowGpuClock || _settings.ShowGpuWatt || _settings.ShowGpuName;
-                            if (!hasBaseGpu && !showHs && !showVt) break;
+                            if (!hasBaseGpu && !showHs) break;
 
                             if (hasBaseGpu)
                             {
@@ -1327,16 +1345,13 @@ namespace TempPulse
                                 y += S(21);
                             }
 
-                            if (showHs || showVt)
+                            if (showHs)
                             {
-                                string subLbl = (showHs && showVt) ? "HOTSPOT / VRAM"
-                                    : (showHs ? "GPU HOTSPOT" : "GPU VRAM T");
-                                DrawShadowText(g, subLbl, _fTinyBold, LabelColor, S(12), y + S(1));
-                                string subVal = (showHs && showVt)
-                                    ? string.Format("{0:0}° / {1:0}°C", snap.GpuHotSpotC, snap.GpuVramTempC)
-                                    : (showHs ? string.Format("{0:0}°C", snap.GpuHotSpotC) : string.Format("{0:0}°C", snap.GpuVramTempC));
-                                float peakT = Math.Max(showHs ? snap.GpuHotSpotC : 0f, showVt ? snap.GpuVramTempC : 0f);
-                                DrawRightShadowText(g, subVal, _fSubBold, GetVividTempColor(peakT, warn + 10), w - S(9) - S(96), y, S(96), S(18));
+                                bool hsLive = snap.Gpu.Available && snap.GpuHotSpotAvailable;
+                                DrawShadowText(g, "GPU HOTSPOT", _fTinyBold, LabelColor, S(12), y + S(1));
+                                string subVal = hsLive ? string.Format("{0:0}°C", snap.GpuHotSpotC) : "--";
+                                Color hsCol = hsLive ? GetVividTempColor(snap.GpuHotSpotC, warn + 10) : LabelColor;
+                                DrawRightShadowText(g, subVal, _fSubBold, hsCol, w - S(9) - S(64), y, S(64), S(18));
                                 y += S(18);
                             }
                             prevWasPerf = false;
@@ -1403,6 +1418,9 @@ namespace TempPulse
 
                     case HudSection.Vram:
                         {
+                            bool showVt = _settings.ShowGpuVramTemp && (snap.GpuVramTempAvailable || !snap.Gpu.Available || _moveMode);
+                            if (!_settings.ShowVram && !_settings.ShowVramClock && !showVt) break;
+
                             DrawShadowText(g, "VRAM", _fLabel, LabelColor, S(9), y + S0(1));
                             int rx = w - S(9);
 
@@ -1419,10 +1437,22 @@ namespace TempPulse
                                     ? SystemSnapshot.MemoryText(snap.VramUsedGb, snap.VramTotalGb)
                                     : "--";
                                 Color vramCol = snap.VramRatioAvailable ? GetMemoryUsageColor(snap.VramPercent) : LabelColor;
-                                if (_settings.ShowVramClock)
+                                if (_settings.ShowVramClock || showVt)
+                                {
                                     DrawRightShadowText(g, vramText, _fSubBold, vramCol, rx - S(102), y + S0(1), S(102), S(24));
+                                    rx -= S(106);
+                                }
                                 else
+                                {
                                     DrawRightShadowText(g, vramText, _fSubBold, vramCol, S(56), y + S0(1), w - S(65), S(24));
+                                }
+                            }
+                            if (showVt)
+                            {
+                                bool vtLive = snap.Gpu.Available && snap.GpuVramTempAvailable;
+                                string vtText = vtLive ? string.Format("{0:0}°C", snap.GpuVramTempC) : "--";
+                                Color vtCol = vtLive ? GetVividTempColor(snap.GpuVramTempC, warn + 10) : LabelColor;
+                                DrawRightShadowText(g, vtText, _fVal, vtCol, rx - S(42), y, S(42), S(24));
                             }
                             y += S(21);
                             prevWasPerf = false;

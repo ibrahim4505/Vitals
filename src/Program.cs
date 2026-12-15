@@ -287,10 +287,10 @@ namespace TempPulse
         private readonly ManualResetEventSlim _stopEvent = new ManualResetEventSlim(false);
         private readonly Thread _pollThread;
 
-        private static readonly Color TrayAccentCpu = Color.FromArgb(255, 0, 212, 255);
-        private static readonly Color TrayAccentGpu = Color.FromArgb(255, 0, 255, 136);
-        private static readonly Color TrayAccentRam = Color.FromArgb(255, 179, 136, 255);
-        private static readonly Color TrayAccentFps = Color.FromArgb(255, 255, 224, 0);
+        private static readonly Color TrayAccentCpu = Color.FromArgb(255, 56, 189, 248);  // #38BDF8 Sky Blue
+        private static readonly Color TrayAccentGpu = Color.FromArgb(255, 52, 211, 153);  // #34D399 Emerald
+        private static readonly Color TrayAccentRam = Color.FromArgb(255, 167, 139, 250); // #A78BFA Soft Violet
+        private static readonly Color TrayAccentFps = Color.FromArgb(255, 251, 191, 36);  // #FBBF24 Warm Amber
 
         private DateTime _lastAlertUtc = DateTime.MinValue;
         private int _tickCount;

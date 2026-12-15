@@ -282,7 +282,7 @@ namespace TempPulse
                 case HudSection.Perf:
                     return ShowFps || ShowFps1Percent || ShowFrametimeGraph || ShowFrametimeMs;
                 case HudSection.Gpu:
-                    return ShowGpuTemp || ShowGpuHotSpot || ShowGpuVramTemp || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuName;
+                    return ShowGpuTemp || ShowGpuHotSpot || ShowGpuLoad || ShowGpuClock || ShowGpuWatt || ShowGpuName;
                 case HudSection.GpuFan:
                     return ShowGpuFan;
                 case HudSection.Cpu:
@@ -290,7 +290,7 @@ namespace TempPulse
                 case HudSection.CpuFan:
                     return ShowCpuFan;
                 case HudSection.Vram:
-                    return ShowVram || ShowVramClock;
+                    return ShowVram || ShowVramClock || ShowGpuVramTemp;
                 case HudSection.Ram:
                     return ShowRam || ShowRamTemp;
                 case HudSection.Pch:
