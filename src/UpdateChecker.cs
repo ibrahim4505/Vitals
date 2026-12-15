@@ -54,7 +54,7 @@ namespace TempPulse
     /// </summary>
     internal sealed class UpdateChecker
     {
-        internal const string CurrentVersion = "0.8.1";
+        internal const string CurrentVersion = "0.8.2";
         private const string LatestWebUrl = "https://github.com/ibrahim4505/Vitals/releases/latest";
         private const string AllowedDownloadPrefix = "https://github.com/ibrahim4505/Vitals/releases/download/";
         private const string ReleasesPageFallback = "https://github.com/ibrahim4505/Vitals/releases";
