@@ -96,6 +96,7 @@ namespace TempPulse
         public bool StartMinimized { get; set; }
         public bool CloseToTray { get; set; }
         public bool SkipAdminPrompt { get; set; }
+        public bool AllowDdr5Mr11Reset { get; set; }
 
         // Granular HUD metric visibility toggles (Default: ONLY FPS on fresh start)
         public bool ShowFps { get; set; }
@@ -171,6 +172,7 @@ namespace TempPulse
             StartMinimized = false;
             CloseToTray = true;
             SkipAdminPrompt = false;
+            AllowDdr5Mr11Reset = false;
 
             // Fresh start: ONLY FPS enabled by default
             HudOrder = new List<HudSection>(9);
@@ -585,6 +587,8 @@ namespace TempPulse
                         s.CloseToTray = boolVal;
                     else if (key == "SkipAdminPrompt" && bool.TryParse(val, out boolVal))
                         s.SkipAdminPrompt = boolVal;
+                    else if (key == "AllowDdr5Mr11Reset" && bool.TryParse(val, out boolVal))
+                        s.AllowDdr5Mr11Reset = boolVal;
                     else if (key == "ShowFps" && bool.TryParse(val, out boolVal))
                         s.ShowFps = boolVal;
                     else if (key == "ShowFps1Percent" && bool.TryParse(val, out boolVal))
@@ -747,6 +751,7 @@ namespace TempPulse
                     "StartMinimized=" + StartMinimized + Environment.NewLine +
                     "CloseToTray=" + CloseToTray + Environment.NewLine +
                     "SkipAdminPrompt=" + SkipAdminPrompt + Environment.NewLine +
+                    "AllowDdr5Mr11Reset=" + AllowDdr5Mr11Reset + Environment.NewLine +
                     "ShowFps=" + ShowFps + Environment.NewLine +
                     "ShowFps1Percent=" + ShowFps1Percent + Environment.NewLine +
                     "ShowFrametimeGraph=" + ShowFrametimeGraph + Environment.NewLine +

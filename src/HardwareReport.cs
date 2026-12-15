@@ -142,13 +142,15 @@ namespace TempPulse
 
         private static string Model(string value)
         {
-            if (string.IsNullOrWhiteSpace(value) || value.Length > 128 ||
-                value.IndexOfAny(new char[] { '\\', '/', '@', '\r', '\n', '\t', '\0' }) >= 0 ||
-                value.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return "--";
-            if (value.IndexOf("serial", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                value.IndexOf("S/N", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                value.Contains(":") || value.Split('.').Length >= 4) return "--";
-            return value.Trim();
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 128) return "--";
+            // AMD Ryzen 7040/8040/AI brand strings contain "w/ Radeon ..."; normalize before path-separator rejection.
+            string clean = value.Trim().Replace(" w/ ", " with ").Replace(" W/ ", " with ");
+            if (clean.IndexOfAny(new char[] { '\\', '/', '@', '\r', '\n', '\t', '\0' }) >= 0 ||
+                clean.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return "--";
+            if (clean.IndexOf("serial", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                clean.IndexOf("S/N", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                clean.Contains(":") || clean.Split('.').Length >= 4) return "--";
+            return clean;
         }
 
         private static string State(bool ok, string detail = null)
@@ -440,7 +442,15 @@ namespace TempPulse
                         : "Yönetici yetkisine rağmen erişim reddedildi. PawnIO durumunu kontrol et.")
                     : (en ? "Access denied. Try running Vitals as administrator."
                         : "Erişim reddedildi. Vitals’ı yönetici olarak çalıştırmayı dene."));
-            if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2")) note("RAM", ThermalHint(info.Smbus, en));
+            bool mr11PageNonZero = ramMissing && !string.IsNullOrEmpty(info.SmbusDetail) &&
+                info.SmbusDetail.IndexOf("mr11=0x0", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                info.SmbusDetail.IndexOf("mr11=0x00", StringComparison.OrdinalIgnoreCase) < 0 &&
+                info.SmbusDetail.IndexOf("mr11-", StringComparison.OrdinalIgnoreCase) < 0;
+            if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2"))
+                note("RAM", mr11PageNonZero ?
+                    (en ? "DDR5 module appears to be on a non-zero page. You can try enabling DDR5 RAM sensor wake-up (MR11) in App Settings."
+                        : "DDR5 modülü sayfa 0 dışında görünüyor. Uygulama Ayarları → DDR5 RAM sensör uyandırma (MR11) seçeneğini açarak deneyebilirsin.")
+                    : ThermalHint(info.Smbus, en));
             int diagRamDetected = Math.Max(info.Slots, s.RamDetectedCount);
             int diagRamValid = s.RamTempAvailable ? (s.RamValidCount > 0 ? s.RamValidCount : diagRamDetected) : 0;
             int diagRamExpected = Math.Max(info.Modules, diagRamDetected);

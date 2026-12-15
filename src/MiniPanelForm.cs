@@ -2025,7 +2025,7 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18);
+            int c5H = 460 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18);
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
             iy = c5.Y + 14;
@@ -2121,6 +2121,15 @@ namespace TempPulse
             {
                 AppSettings.DiagnosticsEnabled = !AppSettings.DiagnosticsEnabled;
                 _settings.Save();
+                Invalidate();
+            });
+            iy += 32;
+            DrawToggleRow(g, "set_ddr5_mr11", ix, iw, UiText.Get("DDR5 RAM sensör uyandırma (MR11)"), _settings.AllowDdr5Mr11Reset, iy, () =>
+            {
+                _settings.AllowDdr5Mr11Reset = !_settings.AllowDdr5Mr11Reset;
+                _settings.Save();
+                if (_engine != null) _engine.SetAllowDdr5Mr11Reset(_settings.AllowDdr5Mr11Reset);
+                if (_onSettingsChanged != null) _onSettingsChanged();
                 Invalidate();
             });
 

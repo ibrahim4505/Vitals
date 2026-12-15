@@ -306,6 +306,7 @@ namespace TempPulse
             { "Yönetici / ETW FPS", "Admin / ETW FPS" },
             { "Evet, çalıştır", "Run as admin" },
             { "Yerel hata kaydı", "Local error log" },
+            { "DDR5 RAM sensör uyandırma (MR11)", "DDR5 RAM sensor wake-up (MR11)" },
             { "Yönetici değilse açılışta uyarı göster", "Show a startup warning without admin rights" },
             { "Yük", "Load" },
             { "\"{0}\" HUD profilini silmek istediğinize emin misiniz?", "Delete HUD profile \"{0}\"?" },

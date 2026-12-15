@@ -398,6 +398,19 @@ namespace TempPulse
             _mr11TriedMask = 0;
         }
 
+        // Live toggle from App Settings: never clears _mr11WriteHalted or StickyWriteError.
+        internal void SetAllowMr11Page0Reset(bool allow)
+        {
+            AllowMr11Page0Reset = allow;
+            if (allow && !_mr11WriteHalted && IsDdr5 && _slots.Count == 0)
+            {
+                _scanComplete = false;
+                _emptyScans = 0;
+                _retryBusAt = 0;
+                _mr11TriedMask = 0;
+            }
+        }
+
         // Reuse this poll's samples, never issue extra SMBus requests for the UI.
         internal void CopyTemperatures(RamSamples samples)
         {

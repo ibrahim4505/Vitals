@@ -1832,6 +1832,70 @@ class Checks
                     Check(repTr.Contains("Anakart") && repTr.Contains("OK (52 °C, SuperIO-MB)") && repTr.Contains("desteklenen bir Intel PCH sıcaklık sensörü sunmuyor"),
                         "PCH module-error-50 and motherboard temp render cleanly in Turkish");
                 }
+
+                // HP OMEN 17-db0xxx: AMD "w/ Radeon" CPU name normalization + optional AllowDdr5Mr11Reset setting & safety halt preservation
+                {
+                    var omenSnap = new SystemSnapshot
+                    {
+                        Cpu = new SensorMetric("cpu", "CPU", "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics") { Available = true, CurrentC = 50.5f },
+                        Gpu = new SensorMetric("gpu", "GPU", "GeForce RTX 4060 Laptop GPU") { Available = true, CurrentC = 41f },
+                        RamType = "DDR5",
+                        RamTempAvailable = false,
+                        IsAdmin = true
+                    };
+                    var omenInfo = new ReportState
+                    {
+                        Model = "HP OMEN Gaming Laptop 17-db0xxx",
+                        Smbus = "no-readable-dimm",
+                        SmbusDetail = "0x50:mr0=0x00,mr1=0x00,mr11=0x07",
+                        Pch = "non-intel"
+                    };
+                    UiText.English = true;
+                    string omenEn = HardwareReport.Format(omenSnap, omenInfo, "11 (build 26300)");
+                    Check(omenEn.Contains("AMD Ryzen 7 8845HS with Radeon 780M Graphics"),
+                        "AMD Ryzen w/ Radeon CPU name is preserved instead of masked to --");
+                    Check(omenEn.Contains("DDR5 RAM sensor wake-up (MR11)"),
+                        "MR11 non-zero page diagnostic suggests opt-in MR11 wake-up setting (EN)");
+                    UiText.English = false;
+                    string omenTr = HardwareReport.Format(omenSnap, omenInfo, "11 (build 26300)");
+                    Check(omenTr.Contains("DDR5 RAM sensör uyandırma (MR11)"),
+                        "MR11 non-zero page diagnostic suggests opt-in MR11 wake-up setting (TR)");
+
+                    // Path injection with "w/" still rejected
+                    omenSnap.Cpu.Name = "AMD w/ /etc/passwd";
+                    string badCpu = HardwareReport.Format(omenSnap, omenInfo, "11 (build 26300)");
+                    Check(badCpu.Contains("CPU                    --"),
+                        "slash path after w/ is still masked to --");
+
+                    // AllowDdr5Mr11Reset defaults to false and persists across SaveTo/LoadFrom
+                    var defSet = new AppSettings();
+                    Check(!defSet.AllowDdr5Mr11Reset, "AllowDdr5Mr11Reset defaults to false");
+                    string tmpMr11Ini = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_mr11_" + Guid.NewGuid().ToString("N") + ".ini");
+                    try
+                    {
+                        defSet.AllowDdr5Mr11Reset = true;
+                        Check(defSet.SaveTo(tmpMr11Ini), "AllowDdr5Mr11Reset saves cleanly");
+                        var loadedMr11 = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(loadedMr11.AllowDdr5Mr11Reset, "AllowDdr5Mr11Reset loads back as true");
+                    }
+                    finally
+                    {
+                        try { if (System.IO.File.Exists(tmpMr11Ini)) System.IO.File.Delete(tmpMr11Ini); } catch { }
+                    }
+
+                    // Live toggle never clears permanent _mr11WriteHalted safety lock
+                    using (var rt = new PawnIoRamTemp(true, 2, false))
+                    {
+                        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                        var fHalted = typeof(PawnIoRamTemp).GetField("_mr11WriteHalted", bf);
+                        var fScan = typeof(PawnIoRamTemp).GetField("_scanComplete", bf);
+                        fHalted.SetValue(rt, true);
+                        fScan.SetValue(rt, true);
+                        rt.SetAllowMr11Page0Reset(true);
+                        Check((bool)fHalted.GetValue(rt) && (bool)fScan.GetValue(rt),
+                            "SetAllowMr11Page0Reset(true) never clears permanent _mr11WriteHalted lock");
+                    }
+                }
             }
             finally
             {
