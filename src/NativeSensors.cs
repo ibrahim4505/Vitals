@@ -1172,6 +1172,8 @@ namespace TempPulse
                 info.Asus = _asusFanReader.IsAvailable;
                 if (_universalFan != null) info.LenovoStatus = _universalFan.LenovoStatus;
                 if (_laptopEcFan != null) info.MsiStatus = _laptopEcFan.MsiStatus;
+                if (_superIoFan != null && _superIoFan.IsActive && !string.IsNullOrEmpty(_superIoFan.DetectedChipName))
+                    info.SuperIoChip = _superIoFan.DetectedChipName;
                 if (_nvmlInitialized || _nvmlWasActive) info.Sources = ReportGpu.NVML;
                 return HardwareReport.Format(Snapshot, info, windows);
             }

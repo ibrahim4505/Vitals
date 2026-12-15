@@ -1795,6 +1795,43 @@ class Checks
                     Check(!string.IsNullOrEmpty(initialErr) && (string)fErr.GetValue(panelObj) == initialErr,
                         "startup hotkey conflict warning survives Change/cancel toggle");
                 }
+
+                // Desktop Super I/O & HardwareReport polish (BIOSTAR B650MT IT8613E + Gigabyte H510M PCH error 50)
+                {
+                    int[] ord8613 = PawnIoSuperIoFan.GetItePreferredOrder(0x8613);
+                    int[] ord8689 = PawnIoSuperIoFan.GetItePreferredOrder(0x8689);
+                    Check(ord8613 != null && ord8613.Length == 4 && ord8613[0] == 1,
+                        "IT8613E skips unwired Fan 1 (0x0D) and starts at Fan 2 (0x0E)");
+                    Check(ord8689 != null && ord8689.Length == 5 && ord8689[0] == 0,
+                        "other ITE chips keep default Fan 1 (0x0D) primary channel");
+
+                    var mbSnap = new SystemSnapshot
+                    {
+                        Cpu = new SensorMetric("cpu", "CPU", "11th Gen Intel Core i5-11400") { Available = true, CurrentC = 49f },
+                        Gpu = new SensorMetric("gpu", "GPU", "GeForce RTX 3060") { Available = true, CurrentC = 43f },
+                        PchTempAvailable = true,
+                        IsBoardTemperature = true,
+                        PchTempC = 52f,
+                        IsAdmin = true
+                    };
+                    var mbInfo = new ReportState
+                    {
+                        Model = "Gigabyte H510M K V2",
+                        ChipSource = "SuperIO-MB",
+                        Pch = "module-error-50",
+                        SuperIoChip = "ITE IT8613"
+                    };
+                    UiText.English = true;
+                    string repEn = HardwareReport.Format(mbSnap, mbInfo, "11 (build 26300)");
+                    Check(repEn.Contains("OK (52 °C, SuperIO-MB)") && repEn.Contains("Super I/O") && repEn.Contains("ITE IT8613"),
+                        "report includes motherboard temperature and Super I/O chip name (EN)");
+                    Check(repEn.Contains("does not expose a supported Intel PCH thermal sensor") && !repEn.Contains("driver and module versions"),
+                        "PCH module-error-50 shows chipset/BIOS unsupported hint instead of driver version error (EN)");
+                    UiText.English = false;
+                    string repTr = HardwareReport.Format(mbSnap, mbInfo, "11 (build 26300)");
+                    Check(repTr.Contains("Anakart") && repTr.Contains("OK (52 °C, SuperIO-MB)") && repTr.Contains("desteklenen bir Intel PCH sıcaklık sensörü sunmuyor"),
+                        "PCH module-error-50 and motherboard temp render cleanly in Turkish");
+                }
             }
             finally
             {

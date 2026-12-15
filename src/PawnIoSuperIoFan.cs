@@ -531,9 +531,17 @@ namespace TempPulse
 
             _iteLoRegs = new byte[] { 0x0D, 0x0E, 0x0F, 0x80, 0x82 };
             _iteHiRegs = new byte[] { 0x18, 0x19, 0x1A, 0x81, 0x83 };
-            _preferredOrder = new int[] { 0, 1, 2, 3, 4 };
+            _preferredOrder = GetItePreferredOrder(chipId);
             DetectedChipName = string.Format("ITE IT{0:X4}", chipId);
             return true;
+        }
+
+        // IT8613E silicon does not wire Fan 1 (0x0D/0x18); its tachometer channels start at Fan 2 (0x0E/0x19).
+        internal static int[] GetItePreferredOrder(ushort chipId)
+        {
+            if (chipId == 0x8613)
+                return new int[] { 1, 2, 3, 4 };
+            return new int[] { 0, 1, 2, 3, 4 };
         }
 
         private static bool IsInvalidRuntimeBase(ushort address)

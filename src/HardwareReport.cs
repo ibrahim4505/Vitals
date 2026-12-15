@@ -17,7 +17,7 @@ namespace TempPulse
         public int Modules, Slots, PowerState;
         public bool Asus;
         public PawnService Service;
-        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag, SmbusDetail;
+        public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag, SmbusDetail, SuperIoChip;
         public ReportGpu Sources;
     }
 
@@ -289,7 +289,13 @@ namespace TempPulse
                 sensor(en ? "PCH temperature" : "PCH sıcaklığı", State(pchOk,
                     pchTempPrefix + (pchOk ? info.ChipSource + ", " : "") + "pch=" + (info.Pch ?? "--")));
             }
-            if (s.IsBoardTemperature && s.PchTempAvailable) sensor(en ? "Motherboard" : "Anakart", State(true, info.ChipSource));
+            if (s.IsBoardTemperature && s.PchTempAvailable)
+            {
+                string mbTempPrefix = s.PchTempC > 0f
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0} °C, ", s.PchTempC)
+                    : "";
+                sensor(en ? "Motherboard" : "Anakart", State(true, mbTempPrefix + (info.ChipSource ?? "--")));
+            }
             bool cpuFanOk = s.CpuFanAvailable && NativeSensorEngine.ValidFanRpm(s.CpuFanRpm);
             sensor("CPU fan", State(cpuFanOk, cpuFanOk ? s.CpuFanRpm + " RPM" : null));
             bool gpuRpmOk = NativeSensorEngine.ValidFanRpm(s.GpuFanRpm);
@@ -304,6 +310,7 @@ namespace TempPulse
                 "  GPU=" + (gpuFanOk ? info.GpuFanSource ?? "--" : "--"));
             if (info.LenovoStatus != null) row("Lenovo WMI", info.LenovoStatus);
             if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);
+            if (!string.IsNullOrEmpty(info.SuperIoChip)) row("Super I/O", info.SuperIoChip);
             if (s.Drives != null)
                 for (int i = 0; i < s.Drives.Count; i++)
                 {
@@ -445,6 +452,9 @@ namespace TempPulse
                 note("PCH", info.Pch == "module-error-433" ?
                     (en ? "Windows could not find the device requested by the PCH module. Sensor support or firmware access may be limited."
                         : "Windows, PCH modülünün istediği aygıtı bulamadı. Sensör desteği veya donanım yazılımı erişimi sınırlı olabilir.")
+                    : info.Pch == "module-error-50" ?
+                    (en ? "This chipset or BIOS does not expose a supported Intel PCH thermal sensor."
+                        : "Bu yonga seti veya BIOS desteklenen bir Intel PCH sıcaklık sensörü sunmuyor.")
                     : ThermalHint(info.Pch, en));
             if (!skipPch && s.PchTempAvailable && s.IsBoardTemperature)
                 note(en ? "Motherboard" : "Anakart", en ? "The displayed value is the motherboard temperature. PCH temperature is unavailable."
