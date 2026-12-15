@@ -1520,6 +1520,33 @@ class Checks
                     }
                     Check(allStylesOk, "TrayIconRenderer renders all 10 styles cleanly at native DPI size");
                 }
+
+                // Legacy Version=5 TrayStyle (0..9) migration -> Version=6 (0..5) real disk roundtrip
+                string tmpLegacyIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals-legacy-tray-" + Guid.NewGuid().ToString("N") + ".ini");
+                try
+                {
+                    // Legacy SplitTag (5) must migrate to StackedTag (2), NOT LogoOnly (5)
+                    System.IO.File.WriteAllText(tmpLegacyIni, "Version=5\r\nTrayStyle=5\r\n");
+                    var mig5 = AppSettings.LoadFrom(tmpLegacyIni, false, true);
+                    Check(mig5.TrayStyle == TrayIconStyle.StackedTag, "legacy v5 TrayStyle=5 (SplitTag) migrates to StackedTag");
+                    // Reloading upgraded v6 file preserves StackedTag
+                    var mig5Reload = AppSettings.LoadFrom(tmpLegacyIni, false, false);
+                    Check(mig5Reload.TrayStyle == TrayIconStyle.StackedTag, "upgraded v6 settings.ini preserves migrated StackedTag");
+
+                    // Legacy SolidBadge (9) migrates to PureColor (1) instead of silently resetting to default
+                    System.IO.File.WriteAllText(tmpLegacyIni, "Version=5\r\nTrayStyle=9\r\n");
+                    var mig9 = AppSettings.LoadFrom(tmpLegacyIni, false, false);
+                    Check(mig9.TrayStyle == TrayIconStyle.PureColor, "legacy v5 TrayStyle=9 (SolidBadge) migrates to PureColor");
+
+                    // Native v6 LogoOnly (5) stays LogoOnly (5)
+                    System.IO.File.WriteAllText(tmpLegacyIni, "Version=6\r\nTrayStyle=5\r\n");
+                    var v6Logo = AppSettings.LoadFrom(tmpLegacyIni, false, false);
+                    Check(v6Logo.TrayStyle == TrayIconStyle.LogoOnly, "v6 TrayStyle=5 stays LogoOnly");
+                }
+                finally
+                {
+                    try { if (System.IO.File.Exists(tmpLegacyIni)) System.IO.File.Delete(tmpLegacyIni); } catch { }
+                }
             }
             finally
             {

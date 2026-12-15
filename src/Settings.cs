@@ -437,29 +437,56 @@ namespace TempPulse
             catch { } // Diagnostics must also work with a read-only profile.
         }
 
+        internal static TrayIconStyle MigrateLegacyTrayStyle(int legacyStyle)
+        {
+            switch (legacyStyle)
+            {
+                case 4: return TrayIconStyle.OpenArc;    // Legacy ArcGauge -> OpenArc
+                case 5: return TrayIconStyle.StackedTag; // Legacy SplitTag -> StackedTag
+                case 3:                                  // Legacy CornerBracket -> PureColor
+                case 6:                                  // Legacy CrispOutline -> PureColor
+                case 9: return TrayIconStyle.PureColor;  // Legacy SolidBadge -> PureColor
+                case 1:                                  // Legacy GlassPill -> DotNumber
+                case 8: return TrayIconStyle.DotNumber;  // Legacy VerticalMeter -> DotNumber
+                case 0:                                  // Legacy Precision -> CleanDigit
+                case 2:                                  // Legacy TelemetryBar -> CleanDigit
+                case 7:                                  // Legacy MinimalText -> CleanDigit
+                default: return TrayIconStyle.CleanDigit;
+            }
+        }
+
         public static AppSettings Load()
+        {
+            string sourcePath = SettingsPath;
+            bool migratedFromLegacy = false;
+            if (!File.Exists(sourcePath))
+            {
+                if (File.Exists(LegacySettingsPath))
+                {
+                    sourcePath = LegacySettingsPath;
+                    migratedFromLegacy = true;
+                }
+                else
+                {
+                    var fresh = new AppSettings();
+                    fresh.English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "tr";
+                    fresh.Save();
+                    return fresh;
+                }
+            }
+            return LoadFrom(sourcePath, migratedFromLegacy, true);
+        }
+
+        internal static AppSettings LoadFrom(string sourcePath, bool migratedFromLegacy, bool saveOnUpgrade)
         {
             var s = new AppSettings();
             int version = 1;
             bool hasMultiTrayKeys = false;
+            int rawTrayStyle = -1;
             try
             {
-                string sourcePath = SettingsPath;
-                bool migratedFromLegacy = false;
-                if (!File.Exists(sourcePath))
-                {
-                    if (File.Exists(LegacySettingsPath))
-                    {
-                        sourcePath = LegacySettingsPath;
-                        migratedFromLegacy = true;
-                    }
-                    else
-                    {
-                        s.English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "tr";
-                        s.Save();
-                        return s;
-                    }
-                }
+                if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+                    return s;
 
                 foreach (string rawLine in File.ReadAllLines(sourcePath))
                 {
@@ -482,8 +509,8 @@ namespace TempPulse
                         s.English = string.Equals(val, "en", StringComparison.OrdinalIgnoreCase);
                     else if (key == "UiTheme" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.All.Length)
                         s.UiTheme = (UiThemeId)intVal;
-                    else if (key == "TrayStyle" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.TrayStyleNames.Length)
-                        s.TrayStyle = (TrayIconStyle)intVal;
+                    else if (key == "TrayStyle" && int.TryParse(val, out intVal))
+                        rawTrayStyle = intVal;
                     else if (key == "PanelUi" && int.TryParse(val, out intVal) && intVal >= 0 && intVal < VitalsThemes.PanelUiNames.Length)
                         s.PanelUi = (PanelUiStyle)intVal;
                     else if (key == "PanelWidth" && int.TryParse(val, out intVal) && intVal >= 720 && intVal <= 1280)
@@ -654,8 +681,19 @@ namespace TempPulse
                     if (s.PanelWidth < 880) s.PanelWidth = 880;
                     needsSave = true;
                 }
+                if (version < 6)
+                {
+                    if (rawTrayStyle >= 0)
+                        s.TrayStyle = MigrateLegacyTrayStyle(rawTrayStyle);
+                    needsSave = true;
+                }
+                else if (rawTrayStyle >= 0 && rawTrayStyle < VitalsThemes.TrayStyleNames.Length)
+                {
+                    s.TrayStyle = (TrayIconStyle)rawTrayStyle;
+                }
                 s.EnsureAtLeastOneHudMetric();
-                if (needsSave) s.Save();
+                if (needsSave && saveOnUpgrade)
+                    s.SaveTo(migratedFromLegacy ? SettingsPath : sourcePath);
             }
             catch (Exception ex)
             {
@@ -681,7 +719,7 @@ namespace TempPulse
                     Directory.CreateDirectory(dir);
 
                 string content =
-                    "Version=5" + Environment.NewLine +
+                    "Version=6" + Environment.NewLine +
                     "Diagnostics=" + DiagnosticsEnabled + Environment.NewLine +
                     "Language=" + (English ? "en" : "tr") + Environment.NewLine +
                     "UiTheme=" + (int)UiTheme + Environment.NewLine +
