@@ -111,7 +111,8 @@ namespace TempPulse
         public TrayIconRenderer()
         {
             _iconSize = QueryNativeTrayIconSize();
-            _hiResCanvas = new Bitmap(_iconSize * 2, _iconSize * 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            int hiRes = Math.Max(64, _iconSize * 4);
+            _hiResCanvas = new Bitmap(hiRes, hiRes, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             _canvas = new Bitmap(_iconSize, _iconSize, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         }
 
@@ -317,10 +318,10 @@ namespace TempPulse
                 : (taskbarIsLight ? ShiftLightness(accentColor, -55) : accentColor);
             Color effAccent = isCritical ? TempPalette.Critical : accentColor;
 
-            float fHuge = (text.Length >= 3 ? 39f : 56f) * s;
-            float fBig = (text.Length >= 3 ? 34f : 46f) * s;
-            float fMed = (text.Length >= 3 ? 31f : 42f) * s;
-            float fArc = (text.Length >= 3 ? 26f : 36f) * s;
+            float fHuge = (text.Length >= 3 ? 35f : 48f) * s;
+            float fBig = (text.Length >= 3 ? 33f : 44f) * s;
+            float fMed = (text.Length >= 3 ? 29f : 38f) * s;
+            float fArc = (text.Length >= 3 ? 24f : 32f) * s;
             float pad = 2f * s;
             float span = sz - pad * 2f;
 
@@ -328,8 +329,8 @@ namespace TempPulse
             {
                 case TrayIconStyle.LogoOnly:
                     {
-                        // Pure Vitals geometric V mark — maximized cleanly with strict aspect-ratio preservation
-                        float logoPad = 1.5f * s;
+                        // Pure Vitals geometric V mark — clean balanced scale with strict aspect ratio
+                        float logoPad = 2.5f * s;
                         RectangleF logoR = new RectangleF(logoPad, logoPad, sz - logoPad * 2f, sz - logoPad * 2f);
                         if (isCritical)
                         {
@@ -343,45 +344,45 @@ namespace TempPulse
 
                 case TrayIconStyle.PureColor:
                     {
-                        // 100% borderless, boxless large vivid colored number + crisp minimal degree ring
+                        // 100% borderless vivid colored number + crisp balanced degree ring with safe margins
                         bool showDeg = text != "--" && sensorTag != "RAM" && sensorTag != "FPS";
                         RectangleF txtR = showDeg
-                            ? new RectangleF(-4.5f * s, 0.5f * s, sz, sz)
-                            : new RectangleF(0f, 0.5f * s, sz, sz);
+                            ? new RectangleF(-3.5f * s, 2f * s, sz, sz - 2f * s)
+                            : new RectangleF(0f, 1f * s, sz, sz - 2f * s);
                         DrawCenteredText(g, text, fHuge, vividInk, txtR);
                         if (showDeg)
                         {
-                            float dSz = 9.5f * s;
-                            using (Pen dp = new Pen(vividInk, 3.4f * s))
-                                g.DrawEllipse(dp, sz - dSz - 1.5f * s, 4.5f * s, dSz, dSz);
+                            float dSz = 8.0f * s;
+                            using (Pen dp = new Pen(vividInk, 2.8f * s))
+                                g.DrawEllipse(dp, sz - dSz - 3.0f * s, 9.5f * s, dSz, dSz);
                         }
                         break;
                     }
 
                 case TrayIconStyle.StackedTag:
                     {
-                        // 100% borderless, boxless stacked colored sensor label (CPU/GPU/RAM/FPS) over large native digit
+                        // 100% borderless stacked colored sensor label over balanced native digit (zero clipping)
                         string shortTag = sensorTag.Length > 3 ? sensorTag.Substring(0, 3) : sensorTag;
-                        DrawCenteredText(g, shortTag, 21.0f * s, vividInk, new RectangleF(0f, -1f * s, sz, 22f * s));
-                        DrawCenteredText(g, text, fMed, nativeInk, new RectangleF(0f, 19f * s, sz, sz - 18f * s));
+                        DrawCenteredText(g, shortTag, 18.0f * s, vividInk, new RectangleF(0f, 3f * s, sz, 20f * s));
+                        DrawCenteredText(g, text, fMed, nativeInk, new RectangleF(0f, 22f * s, sz, sz - 24f * s));
                         break;
                     }
 
                 case TrayIconStyle.DotNumber:
                     {
-                        // 100% borderless, boxless large native digit + crisp status dot at top-right
-                        DrawCenteredText(g, text, fHuge * 0.94f, nativeInk, new RectangleF(-2.5f * s, 2f * s, sz, sz));
-                        float dot = 11.5f * s;
+                        // 100% borderless clean native digit + crisp status dot with safe margins
+                        DrawCenteredText(g, text, fHuge * 0.94f, nativeInk, new RectangleF(-2.0f * s, 3f * s, sz, sz - 4f * s));
+                        float dot = 9.5f * s;
                         using (SolidBrush db = new SolidBrush(effAccent))
-                            g.FillEllipse(db, sz - dot - 1.0f * s, 2.0f * s, dot, dot);
+                            g.FillEllipse(db, sz - dot - 3.0f * s, 6.0f * s, dot, dot);
                         break;
                     }
 
                 case TrayIconStyle.OpenArc:
                     {
-                        // 100% transparent background: full-size open radial gauge arc + large centered digit
-                        float ringW = 5.6f * s;
-                        float ringIn = 2.8f * s;
+                        // 100% transparent background: crisp open radial gauge arc with safe margins (zero top/side clipping)
+                        float ringW = 5.0f * s;
+                        float ringIn = 4.5f * s;
                         RectangleF arcR = new RectangleF(ringIn, ringIn, sz - ringIn * 2f, sz - ringIn * 2f);
                         Color trackCol = taskbarIsLight
                             ? Color.FromArgb(68, 15, 23, 42)
