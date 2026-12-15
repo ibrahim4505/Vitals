@@ -31,6 +31,7 @@ namespace TempPulse
         private readonly Func<uint, uint, HotkeyChangeResult> _tryChangeHudHotkey;
         private readonly GameSessionTracker _sessionTracker;
         private bool _capturingHotkey;
+        private bool _hotkeyStartupConflict;
         private string _hotkeyError = "";
         private DateTime _sessionCopiedUntilUtc = DateTime.MinValue;
         private List<HudProfile> _hudProfiles = new List<HudProfile>();
@@ -392,7 +393,7 @@ namespace TempPulse
                 if (keyCode == Keys.Escape)
                 {
                     _capturingHotkey = false;
-                    _hotkeyError = "";
+                    if (!_hotkeyStartupConflict) _hotkeyError = "";
                     Invalidate();
                     return true;
                 }
@@ -419,6 +420,8 @@ namespace TempPulse
                 HotkeyChangeResult res = _tryChangeHudHotkey == null
                     ? HotkeyChangeResult.Success
                     : _tryChangeHudHotkey(mods, vk);
+                if (res == HotkeyChangeResult.Success)
+                    _hotkeyStartupConflict = false;
                 _hotkeyError = FormatHotkeyChangeError(res);
                 Invalidate();
                 return true;
@@ -428,6 +431,7 @@ namespace TempPulse
 
         public void SetHotkeyStartupConflict()
         {
+            _hotkeyStartupConflict = true;
             _hotkeyError = UiText.Get("Başlangıçta kısayol çakıştı — başka tuş seçin");
         }
 
@@ -703,7 +707,7 @@ namespace TempPulse
             _draggingScale = false;
             _draggingOpacity = false;
             _capturingHotkey = false;
-            _hotkeyError = "";
+            if (!_hotkeyStartupConflict) _hotkeyError = "";
             SyncFanAnimTimer();
             Invalidate();
         }
@@ -2869,6 +2873,8 @@ namespace TempPulse
                         HotkeyChangeResult res = _tryChangeHudHotkey == null
                             ? HotkeyChangeResult.Success
                             : _tryChangeHudHotkey(AppSettings.DefaultHudHotkeyModifiers, AppSettings.DefaultHudHotkeyKey);
+                        if (res == HotkeyChangeResult.Success)
+                            _hotkeyStartupConflict = false;
                         _hotkeyError = FormatHotkeyChangeError(res);
                     }
                 });

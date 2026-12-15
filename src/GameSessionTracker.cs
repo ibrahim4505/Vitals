@@ -77,35 +77,172 @@ namespace TempPulse
         private const int MidBucketsEnd = 1400;    // 101..500 ms (1 ms step)
         private const int HistBuckets = 1551;      // 510..2000 ms (10 ms step), index 1550 = 2000 ms
 
+        private sealed class SessionAccum
+        {
+            public readonly int[] FtHist = new int[HistBuckets];
+            public long FtTotalSamples;
+            public double FtSumMs;
+
+            public bool Active;
+            public bool InAltTab;
+            public uint Pid;
+            public string Name = "";
+            public double PlaySec;
+            public double LastSampleTimeSec;
+            public double LastSeenTimeSec;
+
+            public double CpuTempSum;
+            public int CpuTempCount;
+            public float CpuTempMax;
+
+            public double GpuTempSum;
+            public int GpuTempCount;
+            public float GpuTempMax;
+
+            public bool HasGpuHotSpot;
+            public float GpuHotSpotMax;
+
+            public bool HasVram;
+            public float VramMaxGb;
+
+            public bool HasRam;
+            public float RamMaxGb;
+
+            public void Reset()
+            {
+                Active = false;
+                InAltTab = false;
+                Pid = 0;
+                Name = "";
+                PlaySec = 0.0;
+                LastSampleTimeSec = 0.0;
+                LastSeenTimeSec = 0.0;
+                Array.Clear(FtHist, 0, FtHist.Length);
+                FtTotalSamples = 0;
+                FtSumMs = 0.0;
+                CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                GpuTempSum = 0.0; GpuTempCount = 0; GpuTempMax = 0f;
+                HasGpuHotSpot = false; GpuHotSpotMax = 0f;
+                HasVram = false; VramMaxGb = 0f;
+                HasRam = false; RamMaxGb = 0f;
+            }
+
+            public void Start(double nowSec, uint pid, string cleanName)
+            {
+                Reset();
+                Active = true;
+                InAltTab = false;
+                Pid = pid;
+                Name = cleanName;
+                LastSampleTimeSec = nowSec;
+                LastSeenTimeSec = nowSec;
+            }
+
+            public void Observe(double nowSec, SystemSnapshot snap)
+            {
+                if (InAltTab)
+                {
+                    InAltTab = false;
+                }
+                else
+                {
+                    double dt = nowSec - LastSampleTimeSec;
+                    if (dt > 0.0 && dt <= 2.5)
+                        PlaySec += dt;
+                }
+                LastSampleTimeSec = nowSec;
+                LastSeenTimeSec = nowSec;
+
+                if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
+                {
+                    CpuTempSum += snap.Cpu.CurrentC;
+                    CpuTempCount++;
+                    if (snap.Cpu.CurrentC > CpuTempMax) CpuTempMax = snap.Cpu.CurrentC;
+                }
+                if (snap.Gpu != null && snap.Gpu.Available && snap.Gpu.CurrentC > 1f)
+                {
+                    GpuTempSum += snap.Gpu.CurrentC;
+                    GpuTempCount++;
+                    if (snap.Gpu.CurrentC > GpuTempMax) GpuTempMax = snap.Gpu.CurrentC;
+                }
+                if (snap.GpuHotSpotAvailable && snap.GpuHotSpotC > 1f)
+                {
+                    HasGpuHotSpot = true;
+                    if (snap.GpuHotSpotC > GpuHotSpotMax) GpuHotSpotMax = snap.GpuHotSpotC;
+                }
+                if (snap.VramAvailable && snap.VramUsedGb > 0f)
+                {
+                    HasVram = true;
+                    if (snap.VramUsedGb > VramMaxGb) VramMaxGb = snap.VramUsedGb;
+                }
+                if (snap.RamTotalGb > 0.1f && snap.RamUsedGb > 0f)
+                {
+                    HasRam = true;
+                    if (snap.RamUsedGb > RamMaxGb) RamMaxGb = snap.RamUsedGb;
+                }
+            }
+
+            public void RecordFrame(float ms)
+            {
+                if (float.IsNaN(ms) || float.IsInfinity(ms) || ms < MinFrameTimeMs || ms > MaxFrameTimeMs) return;
+                int bucket = MsToBucket(ms);
+                FtHist[bucket]++;
+                FtTotalSamples++;
+                FtSumMs += ms;
+            }
+
+            public float PercentileMs(double percentile)
+            {
+                if (FtTotalSamples < 10) return 0f;
+                long targetRank = (long)Math.Ceiling(FtTotalSamples * percentile);
+                if (targetRank < 1) targetRank = 1;
+                long seen = 0;
+                for (int b = 1; b < HistBuckets; b++)
+                {
+                    seen += FtHist[b];
+                    if (seen >= targetRank)
+                        return BucketToMs(b);
+                }
+                return BucketToMs(HistBuckets - 1);
+            }
+
+            public GameSessionSummary TryBuildSummary()
+            {
+                if (!Active || PlaySec < MinSessionSeconds || FtTotalSamples < 20 || FtSumMs <= 0.1)
+                    return null;
+
+                int avgFps = Math.Max(1, (int)Math.Round(1000.0 / (FtSumMs / FtTotalSamples)));
+                float p99Ms = PercentileMs(0.99);
+                float p999Ms = PercentileMs(0.999);
+                int low1 = p99Ms > 0.1f ? Math.Min(avgFps, Math.Max(1, (int)Math.Round(1000.0 / p99Ms))) : 0;
+                int low01 = p999Ms > 0.1f ? Math.Min(low1 > 0 ? low1 : avgFps, Math.Max(1, (int)Math.Round(1000.0 / p999Ms))) : 0;
+
+                return new GameSessionSummary
+                {
+                    GameName = Name,
+                    Duration = TimeSpan.FromSeconds(PlaySec),
+                    AvgFps = avgFps,
+                    OnePercentLowFps = low1,
+                    PointOnePercentLowFps = low01,
+                    HasCpuTemp = CpuTempCount > 0,
+                    CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount) : 0f,
+                    CpuMaxC = CpuTempMax,
+                    HasGpuTemp = GpuTempCount > 0,
+                    GpuAvgC = GpuTempCount > 0 ? (float)(GpuTempSum / GpuTempCount) : 0f,
+                    GpuMaxC = GpuTempMax,
+                    HasGpuHotSpot = HasGpuHotSpot,
+                    GpuHotSpotMaxC = GpuHotSpotMax,
+                    HasVram = HasVram,
+                    MaxVramGb = VramMaxGb,
+                    HasRam = HasRam,
+                    MaxRamGb = RamMaxGb
+                };
+            }
+        }
+
         private readonly object _sync = new object();
-        private readonly int[] _ftHist = new int[HistBuckets];
-        private long _ftTotalSamples;
-        private double _ftSumMs;
-
-        private bool _active;
-        private bool _inAltTab;
-        private uint _activePid;
-        private string _activeName = "";
-        private double _activePlaySec;
-        private double _lastSampleTimeSec;
-        private double _lastSeenTimeSec;
-
-        private double _cpuTempSum;
-        private int _cpuTempCount;
-        private float _cpuTempMax;
-
-        private double _gpuTempSum;
-        private int _gpuTempCount;
-        private float _gpuTempMax;
-
-        private bool _hasGpuHotSpot;
-        private float _gpuHotSpotMax;
-
-        private bool _hasVram;
-        private float _vramMaxGb;
-
-        private bool _hasRam;
-        private float _ramMaxGb;
+        private SessionAccum _cur = new SessionAccum();
+        private SessionAccum _cand = new SessionAccum();
 
         private GameSessionSummary _lastCompleted;
 
@@ -252,8 +389,10 @@ namespace TempPulse
                 return;
             lock (_sync)
             {
-                if (_active && _activePid == pid)
-                    RecordFrameTimeLocked(rawFrameMs);
+                if (_cur.Active && _cur.Pid == pid)
+                    _cur.RecordFrame(rawFrameMs);
+                else if (_cand.Active && _cand.Pid == pid)
+                    _cand.RecordFrame(rawFrameMs);
             }
         }
 
@@ -267,9 +406,13 @@ namespace TempPulse
                 bool needQuery = false;
                 lock (_sync)
                 {
-                    if (_active && _activePid == targetPid)
+                    if (_cur.Active && _cur.Pid == targetPid)
                     {
-                        procName = _activeName;
+                        procName = _cur.Name;
+                    }
+                    else if (_cand.Active && _cand.Pid == targetPid)
+                    {
+                        procName = _cand.Name;
                     }
                     else if (_cachedPid == targetPid)
                     {
@@ -306,79 +449,61 @@ namespace TempPulse
             {
                 // Continuing an already-active game accepts any live frame stream (Fps >= 1);
                 // starting a new session requires Fps >= 15 and a non-ignored process.
-                bool continuingActive = _active && targetPid == _activePid && snap.Fps >= 1;
-                bool canStartNew = !_active && targetPid > 0 && snap.Fps >= 15 &&
-                                   !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
-
-                // If another non-ignored process is focused while a game is active, honor the Alt+Tab grace
-                // period instead of prematurely discarding a short session; only switch once grace expires.
-                if (_active && !continuingActive)
+                bool continuingCur = _cur.Active && targetPid == _cur.Pid && snap.Fps >= 1;
+                if (continuingCur)
                 {
-                    _inAltTab = true;
-                    if ((nowSec - _lastSeenTimeSec) >= AltTabGraceSeconds)
-                    {
-                        FinalizeActiveLocked();
-                        canStartNew = targetPid > 0 && snap.Fps >= 15 &&
-                                      !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
-                    }
+                    // Returned to active game within Alt+Tab grace: discard any transient candidate
+                    if (_cand.Active) _cand.Reset();
+                    _cur.Observe(nowSec, snap);
+                    return;
                 }
 
-                if (continuingActive || canStartNew)
+                if (_cur.Active)
                 {
-                    if (!_active)
+                    _cur.InAltTab = true;
+
+                    // Track a potential back-to-back second game in _cand so its first 30s are never lost
+                    bool continuingCand = _cand.Active && targetPid == _cand.Pid && snap.Fps >= 1;
+                    bool canStartCand = !_cand.Active && targetPid > 0 && targetPid != _cur.Pid && snap.Fps >= 15 &&
+                                        !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
+                    if (continuingCand)
                     {
-                        ResetActiveLocked();
-                        _active = true;
-                        _inAltTab = false;
-                        _activePid = targetPid;
-                        _activeName = CleanGameName(processName);
-                        _lastSampleTimeSec = nowSec;
-                        _lastSeenTimeSec = nowSec;
+                        _cand.Observe(nowSec, snap);
                     }
-                    else
+                    else if (canStartCand)
                     {
-                        if (_inAltTab)
-                        {
-                            // Returning from Alt+Tab: do not count the unfocused gap as active play time
-                            _inAltTab = false;
-                        }
-                        else
-                        {
-                            double dt = nowSec - _lastSampleTimeSec;
-                            if (dt > 0.0 && dt <= 2.5)
-                                _activePlaySec += dt;
-                        }
-                        _lastSampleTimeSec = nowSec;
-                        _lastSeenTimeSec = nowSec;
+                        _cand.Start(nowSec, targetPid, CleanGameName(processName));
+                        _cand.Observe(nowSec, snap);
+                    }
+                    else if (_cand.Active)
+                    {
+                        _cand.InAltTab = true;
+                        if ((nowSec - _cand.LastSeenTimeSec) >= AltTabGraceSeconds)
+                            _cand.Reset();
                     }
 
-                    if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
+                    // Once the original game's Alt+Tab grace expires, finalize it and promote candidate if active
+                    if ((nowSec - _cur.LastSeenTimeSec) >= AltTabGraceSeconds)
                     {
-                        _cpuTempSum += snap.Cpu.CurrentC;
-                        _cpuTempCount++;
-                        if (snap.Cpu.CurrentC > _cpuTempMax) _cpuTempMax = snap.Cpu.CurrentC;
+                        FinalizeCurrentLocked();
+                        if (_cand.Active)
+                        {
+                            SessionAccum tmp = _cur;
+                            _cur = _cand;
+                            _cand = tmp;
+                            _cand.Reset();
+                        }
                     }
-                    if (snap.Gpu != null && snap.Gpu.Available && snap.Gpu.CurrentC > 1f)
-                    {
-                        _gpuTempSum += snap.Gpu.CurrentC;
-                        _gpuTempCount++;
-                        if (snap.Gpu.CurrentC > _gpuTempMax) _gpuTempMax = snap.Gpu.CurrentC;
-                    }
-                    if (snap.GpuHotSpotAvailable && snap.GpuHotSpotC > 1f)
-                    {
-                        _hasGpuHotSpot = true;
-                        if (snap.GpuHotSpotC > _gpuHotSpotMax) _gpuHotSpotMax = snap.GpuHotSpotC;
-                    }
-                    if (snap.VramAvailable && snap.VramUsedGb > 0f)
-                    {
-                        _hasVram = true;
-                        if (snap.VramUsedGb > _vramMaxGb) _vramMaxGb = snap.VramUsedGb;
-                    }
-                    if (snap.RamTotalGb > 0.1f && snap.RamUsedGb > 0f)
-                    {
-                        _hasRam = true;
-                        if (snap.RamUsedGb > _ramMaxGb) _ramMaxGb = snap.RamUsedGb;
-                    }
+                    return;
+                }
+
+                // No active session: start one if a valid non-ignored game is running at >= 15 FPS
+                bool canStartNew = targetPid > 0 && snap.Fps >= 15 &&
+                                   !string.IsNullOrEmpty(processName) && !IsIgnoredProcess(processName);
+                if (canStartNew)
+                {
+                    _cur.Start(nowSec, targetPid, CleanGameName(processName));
+                    _cur.Observe(nowSec, snap);
                 }
             }
         }
@@ -414,80 +539,12 @@ namespace TempPulse
             return 500.0f + (bucket - MidBucketsEnd) * 10.0f;
         }
 
-        private void RecordFrameTimeLocked(float ms)
+        private void FinalizeCurrentLocked()
         {
-            if (float.IsNaN(ms) || float.IsInfinity(ms) || ms < MinFrameTimeMs || ms > MaxFrameTimeMs) return;
-            int bucket = MsToBucket(ms);
-            _ftHist[bucket]++;
-            _ftTotalSamples++;
-            _ftSumMs += ms;
-        }
-
-        private float PercentileFrameTimeMsLocked(double percentile)
-        {
-            if (_ftTotalSamples < 10) return 0f;
-            long targetRank = (long)Math.Ceiling(_ftTotalSamples * percentile);
-            if (targetRank < 1) targetRank = 1;
-            long seen = 0;
-            for (int b = 1; b < HistBuckets; b++)
-            {
-                seen += _ftHist[b];
-                if (seen >= targetRank)
-                    return BucketToMs(b);
-            }
-            return BucketToMs(HistBuckets - 1);
-        }
-
-        private void FinalizeActiveLocked()
-        {
-            if (_active && _activePlaySec >= MinSessionSeconds && _ftTotalSamples >= 20 && _ftSumMs > 0.1)
-            {
-                int avgFps = Math.Max(1, (int)Math.Round(1000.0 / (_ftSumMs / _ftTotalSamples)));
-                float p99Ms = PercentileFrameTimeMsLocked(0.99);
-                float p999Ms = PercentileFrameTimeMsLocked(0.999);
-                int low1 = p99Ms > 0.1f ? Math.Min(avgFps, Math.Max(1, (int)Math.Round(1000.0 / p99Ms))) : 0;
-                int low01 = p999Ms > 0.1f ? Math.Min(low1 > 0 ? low1 : avgFps, Math.Max(1, (int)Math.Round(1000.0 / p999Ms))) : 0;
-
-                _lastCompleted = new GameSessionSummary
-                {
-                    GameName = _activeName,
-                    Duration = TimeSpan.FromSeconds(_activePlaySec),
-                    AvgFps = avgFps,
-                    OnePercentLowFps = low1,
-                    PointOnePercentLowFps = low01,
-                    HasCpuTemp = _cpuTempCount > 0,
-                    CpuAvgC = _cpuTempCount > 0 ? (float)(_cpuTempSum / _cpuTempCount) : 0f,
-                    CpuMaxC = _cpuTempMax,
-                    HasGpuTemp = _gpuTempCount > 0,
-                    GpuAvgC = _gpuTempCount > 0 ? (float)(_gpuTempSum / _gpuTempCount) : 0f,
-                    GpuMaxC = _gpuTempMax,
-                    HasGpuHotSpot = _hasGpuHotSpot,
-                    GpuHotSpotMaxC = _gpuHotSpotMax,
-                    HasVram = _hasVram,
-                    MaxVramGb = _vramMaxGb,
-                    HasRam = _hasRam,
-                    MaxRamGb = _ramMaxGb
-                };
-            }
-            ResetActiveLocked();
-        }
-
-        private void ResetActiveLocked()
-        {
-            _active = false;
-            _activePid = 0;
-            _activeName = "";
-            _activePlaySec = 0.0;
-            _lastSampleTimeSec = 0.0;
-            _lastSeenTimeSec = 0.0;
-            Array.Clear(_ftHist, 0, _ftHist.Length);
-            _ftTotalSamples = 0;
-            _ftSumMs = 0.0;
-            _cpuTempSum = 0.0; _cpuTempCount = 0; _cpuTempMax = 0f;
-            _gpuTempSum = 0.0; _gpuTempCount = 0; _gpuTempMax = 0f;
-            _hasGpuHotSpot = false; _gpuHotSpotMax = 0f;
-            _hasVram = false; _vramMaxGb = 0f;
-            _hasRam = false; _ramMaxGb = 0f;
+            GameSessionSummary summary = _cur.TryBuildSummary();
+            if (summary != null)
+                _lastCompleted = summary;
+            _cur.Reset();
         }
     }
 }

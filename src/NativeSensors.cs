@@ -2517,7 +2517,7 @@ namespace TempPulse
             Snapshot.GpuHotSpotAvailable = Snapshot.GpuVramTempAvailable = false;
             Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
             Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
-            if (_nvApiFan != null) _nvApiFan.ClearCachedTemps();
+            if (_nvApiFan != null) _nvApiFan.ResetThermalProbe();
             _cachedFbHasHs = _cachedFbHasVramT = false;
             _cachedFbHsC = _cachedFbVramTC = 0f;
             _cachedFbHsSource = _cachedFbVramTSource = "";

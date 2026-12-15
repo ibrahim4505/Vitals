@@ -430,9 +430,14 @@ namespace TempPulse
             _cachedHotSpotC = 0f;
             _cachedHasVramTemp = false;
             _cachedVramTempC = 0f;
+        }
+
+        public void ResetThermalProbe()
+        {
+            ClearCachedTemps();
             if (_thermalMask == 0)
             {
-                // Allow re-probing on D3 -> D0 wake if an earlier probe failed during a transient sleep/reset
+                // Allow re-probing on genuine D3 -> D0 wake or driver reset
                 _thermalProbed = false;
                 _thermalProbeAttempts = 0;
                 _lastThermalProbeTicks = 0;

@@ -1712,6 +1712,48 @@ class Checks
                           gapTr.LastCompleted.Duration.TotalSeconds <= 30.5,
                         "Alt+Tab gaps do not inflate active game session duration (30s exact, not 40s)");
                 }
+
+                // Item 21: Back-to-back games (35s CS2 -> 40s Valorant -> exit) preserves Valorant's full 40s session
+                {
+                    var b2b = new GameSessionTracker();
+                    var gSn = new SystemSnapshot { Fps = 144, FrameTimeMs = 6.9f };
+                    var bgSn = new SystemSnapshot { Fps = -1, FrameTimeMs = 0f };
+                    for (int s = 0; s <= 35; s++)
+                    {
+                        b2b.ObserveSample(s, 8101, "cs2", gSn);
+                        for (int f = 0; f < 5; f++) b2b.RecordRawFrame(8101, 6.9f);
+                    }
+                    for (int s = 36; s <= 76; s++)
+                    {
+                        b2b.ObserveSample(s, 8102, "VALORANT-Win64-Shipping", gSn);
+                        for (int f = 0; f < 5; f++) b2b.RecordRawFrame(8102, 6.9f);
+                    }
+                    b2b.ObserveSample(115, 0, null, bgSn);
+                    Check(b2b.LastCompleted != null &&
+                          b2b.LastCompleted.GameName == "VALORANT" &&
+                          b2b.LastCompleted.Duration.TotalSeconds >= 39.0,
+                        "back-to-back games promote candidate session and preserve full 40s Valorant summary");
+                }
+
+                // Item 20: NvApiFanReader.ClearCachedTemps preserves probe attempt/cooldown state; ResetThermalProbe resets it
+                {
+                    using (var nv = new NvApiFanReader())
+                    {
+                        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                        var fAtt = typeof(NvApiFanReader).GetField("_thermalProbeAttempts", bf);
+                        var fTicks = typeof(NvApiFanReader).GetField("_lastThermalProbeTicks", bf);
+                        var fProbed = typeof(NvApiFanReader).GetField("_thermalProbed", bf);
+                        fAtt.SetValue(nv, 2);
+                        fTicks.SetValue(nv, 123456L);
+                        fProbed.SetValue(nv, true);
+                        nv.ClearCachedTemps();
+                        Check((int)fAtt.GetValue(nv) == 2 && (long)fTicks.GetValue(nv) == 123456L && (bool)fProbed.GetValue(nv),
+                            "ClearCachedTemps preserves NVAPI thermal probe retry count and cooldown");
+                        nv.ResetThermalProbe();
+                        Check((int)fAtt.GetValue(nv) == 0 && (long)fTicks.GetValue(nv) == 0L && !(bool)fProbed.GetValue(nv),
+                            "ResetThermalProbe resets NVAPI probe state for genuine D3->D0 wake");
+                    }
+                }
             }
             finally
             {
