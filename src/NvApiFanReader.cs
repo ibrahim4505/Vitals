@@ -16,6 +16,7 @@ namespace TempPulse
         private const uint NVAPI_ID_GET_TACH_READING = 0x5F608315u;
         private const uint NVAPI_ID_CLIENT_FAN_COOLERS_GET_STATUS = 0x35AED5E8u;
         private const uint NVAPI_ID_THERMAL_GET_SENSORS = 0x65FE3AADu;
+        private const uint NVAPI_ID_GPU_GET_BUS_ID = 0x1BE0B8E5u;
 
         private const int MAX_FAN_COOLERS_STATUS_ITEMS = 32;
         private const int MAX_THERMAL_SENSORS = 40;
@@ -31,6 +32,9 @@ namespace TempPulse
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int NvAPI_GPU_ClientFanCoolersGetStatusDelegate(IntPtr gpuHandle, ref NvFanCoolersStatus status);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int NvAPI_GPU_GetBusIdDelegate(IntPtr gpuHandle, out uint busId);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int NvAPI_GPU_ThermalGetSensorsDelegate(IntPtr gpuHandle, ref NvThermalSensors sensors);
@@ -104,8 +108,11 @@ namespace TempPulse
         public bool IsActive { get { return _gpuHandle != IntPtr.Zero && _supported && !_disposed; } }
         public bool IsThermalActive { get { return _gpuHandle != IntPtr.Zero && _getThermalSensors != null && !_disposed; } }
 
-        public NvApiFanReader()
+        private readonly int _expectedPciBusId;
+
+        public NvApiFanReader(int expectedPciBusId = -1)
         {
+            _expectedPciBusId = expectedPciBusId;
             _coolerStatus = new NvFanCoolersStatus
             {
                 Version = (uint)(Marshal.SizeOf(typeof(NvFanCoolersStatus)) | (1 << 16)),
@@ -121,6 +128,18 @@ namespace TempPulse
             };
 
             TryInitialize();
+        }
+
+        internal static int SelectMatchingGpuIndex(int count, int expectedPciBusId, Func<int, int?> getBusId)
+        {
+            if (count <= 0) return -1;
+            if (count == 1 || expectedPciBusId < 0 || getBusId == null) return 0;
+            for (int i = 0; i < count; i++)
+            {
+                int? bus = getBusId(i);
+                if (bus.HasValue && bus.Value == expectedPciBusId) return i;
+            }
+            return -1;
         }
 
         private void TryInitialize()
@@ -143,7 +162,20 @@ namespace TempPulse
                 if (enumGpus(handles, out count) != 0 || count <= 0 || handles[0] == IntPtr.Zero)
                     return;
 
-                _gpuHandle = handles[0];
+                IntPtr pGetBusId = NvAPI_QueryInterface(NVAPI_ID_GPU_GET_BUS_ID);
+                NvAPI_GPU_GetBusIdDelegate getBusIdDel = pGetBusId != IntPtr.Zero
+                    ? (NvAPI_GPU_GetBusIdDelegate)Marshal.GetDelegateForFunctionPointer(pGetBusId, typeof(NvAPI_GPU_GetBusIdDelegate))
+                    : null;
+                int matchedIdx = SelectMatchingGpuIndex(count, _expectedPciBusId, idx =>
+                {
+                    if (getBusIdDel == null || handles[idx] == IntPtr.Zero) return null;
+                    uint b;
+                    return getBusIdDel(handles[idx], out b) == 0 ? (int?)b : null;
+                });
+                if (matchedIdx < 0 || handles[matchedIdx] == IntPtr.Zero)
+                    return;
+
+                _gpuHandle = handles[matchedIdx];
 
                 IntPtr pStat = NvAPI_QueryInterface(NVAPI_ID_CLIENT_FAN_COOLERS_GET_STATUS);
                 if (pStat != IntPtr.Zero)

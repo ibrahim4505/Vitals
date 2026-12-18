@@ -226,7 +226,12 @@ namespace TempPulse
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));
             if (asleep)
             {
-                sensor("GPU Hot Spot", "SLEEPING");
+                int hsBit = 0, vtBit = -1;
+                if (s.Gpu != null && !string.IsNullOrEmpty(s.Gpu.Name))
+                    NvApiFanReader.ResolveNvidiaThermalChannels(s.Gpu.Name, out hsBit, out vtBit);
+                // RTX 50 series (Blackwell: hsBit=-1, vtBit=2) does not expose Hot Spot via NVAPI
+                if (hsBit < 0 && vtBit == 2) row("GPU Hot Spot", "N/A");
+                else sensor("GPU Hot Spot", "SLEEPING");
             }
             else if (!blocked && s.GpuHotSpotAvailable)
             {

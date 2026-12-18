@@ -1889,13 +1889,16 @@ class Checks
                             !PawnIoRamTemp.ResolveMr11Page0Reset(loadedDis.Ddr5RamWakeMode, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
                             "Explicit Ddr5RamWakeMode=Disabled overrides verified FA506NC allowlist");
 
-                        // Explicit Enabled persists and enables unverified DDR5 host
+                        // Explicit Enabled persists and enables ONLY the matching host fingerprint (never transfers to another PC)
+                        string omenFp = PawnIoRamTemp.ComputeHostFingerprint("HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5");
                         defSet.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
-                        Check(defSet.SaveTo(tmpMr11Ini), "Ddr5RamWakeMode=Enabled saves cleanly");
+                        defSet.Ddr5RamWakeHostId = omenFp;
+                        Check(defSet.SaveTo(tmpMr11Ini), "Ddr5RamWakeMode=Enabled + HostId saves cleanly");
                         var loadedEn = AppSettings.LoadFrom(tmpMr11Ini, false, false);
-                        Check(loadedEn.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled &&
-                            PawnIoRamTemp.ResolveMr11Page0Reset(loadedEn.Ddr5RamWakeMode, "HP", "HP OMEN Gaming Laptop 17-db0xxx"),
-                            "Explicit Ddr5RamWakeMode=Enabled enables opt-in host");
+                        Check(loadedEn.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled && loadedEn.Ddr5RamWakeHostId == omenFp &&
+                            PawnIoRamTemp.ResolveMr11Page0Reset(loadedEn.Ddr5RamWakeMode, loadedEn.Ddr5RamWakeHostId, "HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5") &&
+                            !PawnIoRamTemp.ResolveMr11Page0Reset(loadedEn.Ddr5RamWakeMode, loadedEn.Ddr5RamWakeHostId, "Lenovo", "Legion 5 Pro", "DDR5"),
+                            "Explicit Ddr5RamWakeMode=Enabled activates on matching host and stays read-only if copied to another PC");
 
                         // Legacy v0.8.5 upgrade: AllowDdr5Mr11Reset=False maps to Auto (does not break FA506NC)
                         System.IO.File.WriteAllText(tmpMr11Ini, "Version=6\r\nAllowDdr5Mr11Reset=False\r\n");
@@ -2213,6 +2216,34 @@ class Checks
                         Check(gstSleep.LastCompleted != null && gstSleep.LastCompleted.GameName == "VALORANT" &&
                             gstSleep.LastCompleted.Duration.TotalSeconds >= 30.0 && gstSleep.LastCompleted.Duration.TotalSeconds < 40.0,
                             "Long system sleep gap finalizes pre-sleep session instead of merging with post-sleep");
+                    }
+
+                    // Package 2 (v0.8.7): HWiNFO staleness, Dual NVIDIA PCI Bus ID matching, RTX 50 D3 sleep Hot Spot N/A
+                    {
+                        long nowU = 1797600000L;
+                        Check(NativeSensorEngine.IsHwInfoFresh(nowU - 2, nowU), "Fresh HWiNFO poll_time (2s old) is accepted");
+                        Check(!NativeSensorEngine.IsHwInfoFresh(nowU - 60, nowU), "Frozen HWiNFO poll_time (60s old) is rejected");
+                        Check(NativeSensorEngine.IsHwInfoFresh(0, nowU), "Synthetic HWiNFO table with poll_time=0 remains supported");
+
+                        int[] buses = { 1, 7 };
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(2, 7, i => buses[i]) == 1,
+                            "Dual NVIDIA GPU matches exact PCI Bus ID (bus 7 -> index 1)");
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(2, 9, i => buses[i]) == -1,
+                            "Dual NVIDIA GPU refuses to bind wrong adapter when PCI Bus ID is not found");
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(1, 7, i => buses[i]) == 0,
+                            "Single NVIDIA GPU selects index 0 directly");
+
+                        var rtx50Sleep = new SystemSnapshot
+                        {
+                            Cpu = new SensorMetric("cpu", "CPU", "Intel Core i5-13450HX") { Available = true, CurrentC = 45f },
+                            Gpu = new SensorMetric("gpu", "GPU", "GeForce RTX 5050 Laptop GPU") { Available = false, UnavailableReason = "Uyku modunda" },
+                            IsAdmin = true
+                        };
+                        UiText.English = true;
+                        string r50Rep = HardwareReport.Format(rtx50Sleep, new ReportState { Sources = ReportGpu.NVML, PowerState = 4 }, "11 (build 26300)");
+                        Check(r50Rep.Contains("GPU Hot Spot           N/A") && r50Rep.Contains("Sleeping 3"),
+                            "RTX 50 in D3 sleep reports unsupported Hot Spot as N/A instead of counting as Sleeping");
+                        UiText.English = false;
                     }
 
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping

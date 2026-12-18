@@ -104,6 +104,7 @@ namespace TempPulse
         public bool CloseToTray { get; set; }
         public bool SkipAdminPrompt { get; set; }
         public Ddr5RamWakeMode Ddr5RamWakeMode { get; set; }
+        public string Ddr5RamWakeHostId { get; set; }
 
         // Granular HUD metric visibility toggles (Default: ONLY FPS on fresh start)
         public bool ShowFps { get; set; }
@@ -180,6 +181,7 @@ namespace TempPulse
             CloseToTray = true;
             SkipAdminPrompt = false;
             Ddr5RamWakeMode = Ddr5RamWakeMode.Auto;
+            Ddr5RamWakeHostId = "";
 
             // Fresh start: ONLY FPS enabled by default
             HudOrder = new List<HudSection>(9);
@@ -604,6 +606,10 @@ namespace TempPulse
                             hasExplicitWakeMode = true;
                         }
                     }
+                    else if (key == "Ddr5RamWakeHostId")
+                    {
+                        s.Ddr5RamWakeHostId = (val ?? "").Trim();
+                    }
                     else if (key == "AllowDdr5Mr11Reset" && !hasExplicitWakeMode && bool.TryParse(val, out boolVal))
                     {
                         // v0.8.5 wrote AllowDdr5Mr11Reset=False by default; treat False as Auto so verified hosts keep working.
@@ -772,6 +778,7 @@ namespace TempPulse
                     "CloseToTray=" + CloseToTray + Environment.NewLine +
                     "SkipAdminPrompt=" + SkipAdminPrompt + Environment.NewLine +
                     "Ddr5RamWakeMode=" + Ddr5RamWakeMode + Environment.NewLine +
+                    "Ddr5RamWakeHostId=" + (Ddr5RamWakeHostId ?? "") + Environment.NewLine +
                     "ShowFps=" + ShowFps + Environment.NewLine +
                     "ShowFps1Percent=" + ShowFps1Percent + Environment.NewLine +
                     "ShowFrametimeGraph=" + ShowFrametimeGraph + Environment.NewLine +

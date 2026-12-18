@@ -2025,8 +2025,12 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            bool showRamWakeOffer = _engine != null && _engine.CanOfferDdr5RamSensorWake && _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto;
-            bool showRamWakeDisable = _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled;
+            bool wakeActiveForHost = _engine != null &&
+                _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled &&
+                !string.IsNullOrEmpty(_settings.Ddr5RamWakeHostId) &&
+                string.Equals(_settings.Ddr5RamWakeHostId, _engine.Ddr5HostFingerprint, StringComparison.OrdinalIgnoreCase);
+            bool showRamWakeOffer = _engine != null && _engine.CanOfferDdr5RamSensorWake && !wakeActiveForHost;
+            bool showRamWakeDisable = wakeActiveForHost;
             int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18) + (showRamWakeOffer ? 40 : (showRamWakeDisable ? 32 : 0));
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
@@ -2150,8 +2154,9 @@ namespace TempPulse
                         if (MessageBox.Show(this, msg, UiText.Get("RAM sıcaklık sensörünü etkinleştirmeyi dene"),
                             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                         _settings.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
+                        _settings.Ddr5RamWakeHostId = _engine != null ? _engine.Ddr5HostFingerprint : "";
                         _settings.Save();
-                        if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Enabled);
+                        if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Enabled, _settings.Ddr5RamWakeHostId);
                         if (_onSettingsChanged != null) _onSettingsChanged();
                         Invalidate();
                     }
@@ -2163,8 +2168,9 @@ namespace TempPulse
                 DrawToggleRow(g, "set_ram_wake_toggle", ix, iw, UiText.Get("RAM sıcaklık sensörü erişimi"), true, iy, () =>
                 {
                     _settings.Ddr5RamWakeMode = Ddr5RamWakeMode.Disabled;
+                    _settings.Ddr5RamWakeHostId = "";
                     _settings.Save();
-                    if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Disabled);
+                    if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Disabled, "");
                     if (_onSettingsChanged != null) _onSettingsChanged();
                     Invalidate();
                 });

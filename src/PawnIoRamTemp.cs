@@ -116,10 +116,38 @@ namespace TempPulse
                 string.Equals(m, "FA506NC", StringComparison.OrdinalIgnoreCase);
         }
 
+        // Non-PII hardware fingerprint (vendor + model + RAM type) so an opt-in Enabled setting
+        // never silently transfers if settings.ini is copied to a different computer.
+        internal static string ComputeHostFingerprint(string vendor, string model, string ramType)
+        {
+            string norm = CollapseSpaces(vendor ?? "").ToUpperInvariant() + "|" +
+                CollapseSpaces(model ?? "").ToUpperInvariant() + "|" +
+                CollapseSpaces(ramType ?? "").ToUpperInvariant();
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
+                var sb = new StringBuilder(16);
+                for (int i = 0; i < 8; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string vendor, string model)
         {
-            if (mode == Ddr5RamWakeMode.Enabled) return true;
+            return ResolveMr11Page0Reset(mode, null, vendor, model, "DDR5");
+        }
+
+        internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string savedHostId, string vendor, string model, string ramType)
+        {
             if (mode == Ddr5RamWakeMode.Disabled) return false;
+            if (mode == Ddr5RamWakeMode.Enabled)
+            {
+                if (!string.IsNullOrEmpty(savedHostId))
+                    return string.Equals(savedHostId.Trim(), ComputeHostFingerprint(vendor, model, ramType), StringComparison.OrdinalIgnoreCase);
+                // Missing host fingerprint (e.g. legacy v0.8.5 AllowDdr5Mr11Reset=True or copied INI without HostId):
+                // stay read-only on unverified hosts until confirmed on this PC.
+                return IsVerifiedMr11ResetHardware(vendor, model);
+            }
             return IsVerifiedMr11ResetHardware(vendor, model);
         }
 

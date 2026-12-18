@@ -308,7 +308,7 @@ namespace TempPulse
             _settings = AppSettings.Load();
             UiText.English = _settings.English;
             AppSettings.MigrateLegacyStartup(Application.ExecutablePath);
-            _engine = new NativeSensorEngine(_settings.Ddr5RamWakeMode);
+            _engine = new NativeSensorEngine(_settings.Ddr5RamWakeMode, _settings.Ddr5RamWakeHostId);
             _fpsTracker = new FpsTracker();
             _sessionTracker = new GameSessionTracker();
             _fpsTracker.RawFrameRecorded = _sessionTracker.RecordRawFrame;

@@ -753,6 +753,7 @@ namespace TempPulse
         private bool _nvmlWasActive;
         private bool _nvmlMemV2Unsupported;
         private IntPtr _nvmlDevice = IntPtr.Zero;
+        private int _nvmlPciBusId = -1;
         private AmdAdlReader _amdAdl;
         private IntelIgclReader _intelIgcl;
         private string _gpuName = "GPU";
@@ -800,8 +801,9 @@ namespace TempPulse
         }
 
         public bool CanOfferDdr5RamSensorWake { get { return _ramTempReader != null && _ramTempReader.HasEligibleMr11Page; } }
+        public string Ddr5HostFingerprint { get { return PawnIoRamTemp.ComputeHostFingerprint(_wmiVendor, _wmiModel, Snapshot != null ? Snapshot.RamType : ""); } }
 
-        public NativeSensorEngine(Ddr5RamWakeMode ddr5RamWakeMode = Ddr5RamWakeMode.Auto)
+        public NativeSensorEngine(Ddr5RamWakeMode ddr5RamWakeMode = Ddr5RamWakeMode.Auto, string savedDdr5HostId = null)
         {
             _isAdmin = CheckIsAdmin();
             _pawnIo = new PawnIoRapl();
@@ -829,7 +831,7 @@ namespace TempPulse
             DetectCpuTdpProfile();
             DetectRamSpec();
             bool isDdr5 = string.Equals(Snapshot.RamType, "DDR5", StringComparison.OrdinalIgnoreCase);
-            bool allowMr11 = PawnIoRamTemp.ResolveMr11Page0Reset(ddr5RamWakeMode, _wmiVendor, _wmiModel);
+            bool allowMr11 = PawnIoRamTemp.ResolveMr11Page0Reset(ddr5RamWakeMode, savedDdr5HostId, _wmiVendor, _wmiModel, Snapshot.RamType);
             _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms), allowMr11);
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
@@ -856,7 +858,7 @@ namespace TempPulse
             else
             {
                 if (!_isDesktop) FindNvidiaNode();
-                if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader();
+                if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
             }
             _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
             _laptopEcFan = new PawnIoLaptopEcFan(_isDesktop || _asusFanReader.IsAvailable, _deviceName, _boardVendor);
@@ -1126,12 +1128,12 @@ namespace TempPulse
             }
         }
 
-        public void SetDdr5RamWakeMode(Ddr5RamWakeMode mode)
+        public void SetDdr5RamWakeMode(Ddr5RamWakeMode mode, string savedDdr5HostId = null)
         {
             lock (_pollDisposeLock)
             {
                 if (_disposed || _ramTempReader == null) return;
-                _ramTempReader.SetAllowMr11Page0Reset(PawnIoRamTemp.ResolveMr11Page0Reset(mode, _wmiVendor, _wmiModel));
+                _ramTempReader.SetAllowMr11Page0Reset(PawnIoRamTemp.ResolveMr11Page0Reset(mode, savedDdr5HostId, _wmiVendor, _wmiModel, Snapshot != null ? Snapshot.RamType : ""));
             }
         }
 
@@ -1561,6 +1563,24 @@ namespace TempPulse
                    label.Equals("PPT", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static readonly DateTime UnixEpochUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        internal static bool IsHwInfoFresh(long pollTimeUnixSec, long nowUnixSec)
+        {
+            // Accept 0 for synthetic/legacy tables without a timestamp; reject frozen HWiNFO (>15s stale or >60s future skew).
+            if (pollTimeUnixSec <= 0) return true;
+            long age = nowUnixSec - pollTimeUnixSec;
+            return age >= -60 && age <= 15;
+        }
+
+        private static bool IsHwInfoHeaderValid(MemoryMappedViewAccessor acc)
+        {
+            if (acc == null || acc.Capacity < 44 || acc.ReadUInt32(0) != 0x53695748) return false;
+            long pollTime = acc.ReadInt64(12);
+            long nowSec = (long)(DateTime.UtcNow - UnixEpochUtc).TotalSeconds;
+            return IsHwInfoFresh(pollTime, nowSec);
+        }
+
         private bool TryReadHwInfoCpuPower(out float watts)
         {
             watts = 0f;
@@ -1577,8 +1597,7 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    uint sig = acc.Capacity >= 4 ? acc.ReadUInt32(0) : 0u;
-                    if (acc.Capacity < 44 || sig != 0x53695748) // "HWiS"
+                    if (!IsHwInfoHeaderValid(acc)) // "HWiS" + fresh poll_time
                     {
                         _lastHwInfoProbeTicks = now;
                         return false;
@@ -1990,7 +2009,7 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
+                    if (IsHwInfoHeaderValid(acc))
                     {
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
@@ -2328,7 +2347,7 @@ namespace TempPulse
             out float ram, out float chip, out float board, RamSamples samples = null)
         {
             ram = chip = board = -1f;
-            if (view.Capacity < 44 || view.ReadUInt32(0) != 0x53695748) return;
+            if (!IsHwInfoHeaderValid(view)) return;
             long groups = view.ReadUInt32(20), groupSize = view.ReadUInt32(24), groupCount = view.ReadUInt32(28);
             long rows = view.ReadUInt32(32), size = view.ReadUInt32(36), count = view.ReadUInt32(40);
             if (size < 292 || rows < 44 || count > 4096 || count > (view.Capacity - rows) / size ||
@@ -2478,6 +2497,13 @@ namespace TempPulse
                             string n = System.Text.Encoding.ASCII.GetString(nameBuf, 0, len).Trim();
                             if (n.Length > 0) _gpuName = n.Replace("NVIDIA ", "");
                         }
+                        try
+                        {
+                            NvmlPciInfo pci;
+                            if (nvmlDeviceGetPciInfo_v3(_nvmlDevice, out pci) == 0)
+                                _nvmlPciBusId = (int)pci.bus;
+                        }
+                        catch { _nvmlPciBusId = -1; }
                         break;
                     }
                 }
@@ -2982,6 +3008,23 @@ namespace TempPulse
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NvmlPciInfo
+        {
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+            public byte[] busIdLegacy;
+            public uint domain;
+            public uint bus;
+            public uint device;
+            public uint pciDeviceId;
+            public uint pciSubSystemId;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+            public byte[] busId;
+        }
+
+        [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int nvmlDeviceGetPciInfo_v3(IntPtr device, out NvmlPciInfo pci);
+
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlDeviceGetName(IntPtr device, byte[] name, uint length);
 
@@ -3216,7 +3259,7 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
+                    if (IsHwInfoHeaderValid(acc))
                     {
                         uint offSensors = acc.ReadUInt32(20);
                         uint szSensor = acc.ReadUInt32(24);
@@ -3893,7 +3936,7 @@ namespace TempPulse
             hasTemp = hasClk = hasMemClk = hasPower = false;
             tempC = powerW = 0;
             clkMhz = memClkMhz = 0;
-            if (acc.Capacity < 44 || acc.ReadUInt32(0) != 0x53695748) return;
+            if (!IsHwInfoHeaderValid(acc)) return;
             long groups = acc.ReadUInt32(20), stride = acc.ReadUInt32(24), count = acc.ReadUInt32(28);
             long offReadings = acc.ReadUInt32(32), szReading = acc.ReadUInt32(36), numReadings = acc.ReadUInt32(40);
             if (groups < 44 || stride < 136 || count > 4096 || groups + stride * count > offReadings ||
@@ -4137,7 +4180,7 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.Capacity >= 44 && acc.ReadUInt32(0) == 0x53695748)
+                    if (IsHwInfoHeaderValid(acc))
                     {
                         uint offReadings = acc.ReadUInt32(32);
                         uint szReading = acc.ReadUInt32(36);
@@ -4839,7 +4882,7 @@ namespace TempPulse
                 using (var mmf = MemoryMappedFile.OpenExisting("Global\\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                 using (var acc = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                 {
-                    if (acc.Capacity < 44 || acc.ReadUInt32(0) != 0x53695748) return false;
+                    if (!IsHwInfoHeaderValid(acc)) return false;
                     uint offSensors = acc.ReadUInt32(20);
                     uint szSensor = acc.ReadUInt32(24);
                     uint numSensors = acc.ReadUInt32(28);
