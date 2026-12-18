@@ -377,7 +377,7 @@ namespace TempPulse
             {
                 IsBackground = true,
                 Name = "Vitals_SensorWorker",
-                Priority = ThreadPriority.AboveNormal
+                Priority = ThreadPriority.Normal
             };
             _pollThread.Start();
 
