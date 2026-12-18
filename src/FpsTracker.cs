@@ -70,6 +70,7 @@ namespace TempPulse
         private EventRecordCallback _eventCallback; // Keep rooted for GC safety
         private Mutex _ownerMutex;
         private bool _ownsMutex;
+        private int _mutexOwnerThreadId;
         private int _windowsSessionId;
         private volatile bool _disposed;
 
@@ -244,6 +245,8 @@ namespace TempPulse
                     // Previous owner in this Windows session died/was force-killed; we now hold ownership.
                     _ownsMutex = true;
                 }
+                if (_ownsMutex)
+                    _mutexOwnerThreadId = Thread.CurrentThread.ManagedThreadId;
                 return _ownsMutex;
             }
             catch (UnauthorizedAccessException)
@@ -263,8 +266,12 @@ namespace TempPulse
             if (_ownerMutex == null) return;
             if (_ownsMutex)
             {
-                try { _ownerMutex.ReleaseMutex(); } catch { }
+                if (Thread.CurrentThread.ManagedThreadId == _mutexOwnerThreadId)
+                {
+                    try { _ownerMutex.ReleaseMutex(); } catch { }
+                }
                 _ownsMutex = false;
+                _mutexOwnerThreadId = 0;
             }
             try { _ownerMutex.Close(); } catch { }
             _ownerMutex = null;
@@ -295,9 +302,11 @@ namespace TempPulse
                     }
                     if (ShouldReclaimExistingSession(SessionName, _windowsSessionId, _ownsMutex, qRes, queryProps.Properties))
                     {
-                        StopSessionByName();
-                        props = CreateSessionProperties();
-                        res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                        if (StopSessionByName())
+                        {
+                            props = CreateSessionProperties();
+                            res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                        }
                     }
                 }
 
@@ -332,8 +341,7 @@ namespace TempPulse
                 {
                     RequiresAdmin = dxgiStatus == ERROR_ACCESS_DENIED || d3d9Status == ERROR_ACCESS_DENIED || dxgStatus == ERROR_ACCESS_DENIED;
                     AppSettings.LogError("ETW.Enable", new System.ComponentModel.Win32Exception((int)dxgiStatus));
-                    StopSessionByName();
-                    _sessionHandle = 0;
+                    StopOwnSession();
                     ReleaseOwnerMutex();
                     return;
                 }
@@ -348,8 +356,7 @@ namespace TempPulse
                 _traceHandle = OpenTraceW(ref logfile);
                 if (_traceHandle == ulong.MaxValue)
                 {
-                    StopSessionByName();
-                    _sessionHandle = 0;
+                    StopOwnSession();
                     IsRunning = false;
                     ReleaseOwnerMutex();
                     return;
@@ -373,10 +380,7 @@ namespace TempPulse
                     _traceHandle = ulong.MaxValue;
                 }
                 if (_sessionHandle != 0)
-                {
-                    StopSessionByName();
-                    _sessionHandle = 0;
-                }
+                    StopOwnSession();
                 IsRunning = false;
                 ReleaseOwnerMutex();
             }
@@ -512,11 +516,11 @@ namespace TempPulse
             }
         }
 
-        private static SessionPropertiesBuffer CreateSessionProperties()
+        private SessionPropertiesBuffer CreateSessionProperties()
         {
             var buf = new SessionPropertiesBuffer();
             buf.Properties.Wnode.BufferSize = (uint)Marshal.SizeOf(typeof(SessionPropertiesBuffer));
-            buf.Properties.Wnode.Guid = VitalsSessionGuid;
+            buf.Properties.Wnode.Guid = GetSessionGuid(_windowsSessionId);
             buf.Properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             buf.Properties.Wnode.ClientContext = 1; // QPC clock
             buf.Properties.BufferSize = 8; // 8 KB low-latency buffers
@@ -528,16 +532,42 @@ namespace TempPulse
             return buf;
         }
 
-        private void StopSessionByName()
+        private const uint ERROR_WMI_INSTANCE_NOT_FOUND = 4201;
+
+        private bool StopOwnSession()
+        {
+            ulong handle = _sessionHandle;
+            _sessionHandle = 0;
+            if (handle == 0) return false;
+            try
+            {
+                var props = CreateSessionProperties();
+                uint res = ControlTraceW(handle, null, ref props, EVENT_TRACE_CONTROL_STOP);
+                if (res == ERROR_SUCCESS || res == ERROR_WMI_INSTANCE_NOT_FOUND)
+                    return true;
+                AppSettings.LogError("ETW.StopHandle", new System.ComponentModel.Win32Exception((int)res));
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private bool StopSessionByName()
         {
             try
             {
                 var props = CreateSessionProperties();
-                ControlTraceW(0, SessionName, ref props, EVENT_TRACE_CONTROL_STOP);
+                uint res = ControlTraceW(0, SessionName, ref props, EVENT_TRACE_CONTROL_STOP);
+                if (res == ERROR_SUCCESS || res == ERROR_WMI_INSTANCE_NOT_FOUND)
+                    return true;
+                AppSettings.LogError("ETW.StopName", new System.ComponentModel.Win32Exception((int)res));
+                return false;
             }
             catch
             {
-                // Ignore
+                return false;
             }
         }
 
@@ -547,12 +577,9 @@ namespace TempPulse
             _disposed = true;
             IsRunning = false;
 
-            // Stop the ETW session FIRST so ProcessTrace unblocks cleanly without waiting for flush timeout
+            // Stop our own ETW session by handle FIRST so ProcessTrace unblocks cleanly without waiting for flush timeout
             if (_sessionHandle != 0)
-            {
-                StopSessionByName();
-                _sessionHandle = 0;
-            }
+                StopOwnSession();
 
             if (_traceHandle != ulong.MaxValue)
             {
@@ -571,18 +598,27 @@ namespace TempPulse
         }
 
         internal const uint EVENT_TRACE_CONTROL_QUERY = 0;
-        internal static readonly Guid VitalsSessionGuid = new Guid("9F3A7B14-6E2D-4C85-A1D0-52E84B93C701");
 
-        internal static bool IsOwnedVitalsSession(EVENT_TRACE_PROPERTIES props)
+        // Deterministic per-Windows-SessionId GUID so Fast User Switching never collides on StartTraceW.
+        internal static Guid GetSessionGuid(int windowsSessionId)
         {
-            if (props.Wnode.Guid == VitalsSessionGuid)
-                return true;
-            // Legacy pre-Stage-3 Vitals session signature (Guid.Empty + real-time + 8KB buffers + 1s flush + no file)
-            return props.Wnode.Guid == Guid.Empty &&
-                props.LogFileMode == EVENT_TRACE_REAL_TIME_MODE &&
-                props.BufferSize == 8 &&
-                props.FlushTimer == 1 &&
-                props.LogFileNameOffset == 0;
+            byte[] b = new byte[] {
+                0x14, 0x7B, 0x3A, 0x9F, 0x2D, 0x6E, 0x85, 0x4C,
+                0xA1, 0xD0, 0x52, 0xE8, 0x4B, 0x93, 0xC7, 0x01
+            };
+            uint s = unchecked((uint)windowsSessionId);
+            b[12] ^= (byte)(s & 0xFF);
+            b[13] ^= (byte)((s >> 8) & 0xFF);
+            b[14] ^= (byte)((s >> 16) & 0xFF);
+            b[15] ^= (byte)((s >> 24) & 0xFF);
+            b[7] = (byte)((b[7] & 0x0F) | 0x40);
+            b[8] = (byte)((b[8] & 0x3F) | 0x80);
+            return new Guid(b);
+        }
+
+        internal static bool IsOwnedVitalsSession(EVENT_TRACE_PROPERTIES props, int currentWindowsSessionId)
+        {
+            return props.Wnode.Guid == GetSessionGuid(currentWindowsSessionId);
         }
 
         internal static bool ShouldReclaimExistingSession(
@@ -593,7 +629,7 @@ namespace TempPulse
             string expectedName = "Vitals_ETW_FPS_" + currentWindowsSessionId;
             if (!string.Equals(sessionName, expectedName, StringComparison.Ordinal)) return false;
             if (queryStatus != ERROR_SUCCESS) return false;
-            return IsOwnedVitalsSession(queriedProps);
+            return IsOwnedVitalsSession(queriedProps, currentWindowsSessionId);
         }
 
         #region Native ETW & User32 P/Invoke (x64)

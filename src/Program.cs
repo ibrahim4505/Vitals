@@ -372,7 +372,7 @@ namespace TempPulse
 
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
-            SystemEvents.SessionEnding += OnSessionEnding;
+            SystemEvents.SessionEnded += OnSessionEnded;
 
             _pollThread = new Thread(PollLoop)
             {
@@ -908,9 +908,18 @@ namespace TempPulse
             catch { }
         }
 
-        private void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        private void OnSessionEnded(object sender, SessionEndedEventArgs e)
         {
-            try { if (_fpsTracker != null) _fpsTracker.Dispose(); } catch { }
+            // SessionEnded fires only after shutdown/logoff is committed (never on cancelled shutdown).
+            // Dispatch to UI thread so FpsTracker's owner mutex is released on the thread that acquired it.
+            try
+            {
+                _uiContext.Post(_ =>
+                {
+                    try { if (_fpsTracker != null) _fpsTracker.Dispose(); } catch { }
+                }, null);
+            }
+            catch { }
         }
 
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -919,11 +928,11 @@ namespace TempPulse
             try
             {
                 _engine.OnSystemResume();
-                if (_fpsTracker != null) _fpsTracker.OnSystemResume();
                 _uiContext.Post(_ =>
                 {
                     if (!_exiting)
                     {
+                        if (_fpsTracker != null) _fpsTracker.OnSystemResume();
                         _overlay.OnDisplayChanged();
                         _taskbarWidget.OnDisplayChanged();
                         UpdateTrayVisuals();
@@ -1356,7 +1365,7 @@ namespace TempPulse
                 _exiting = true;
                 SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-                SystemEvents.SessionEnding -= OnSessionEnding;
+                SystemEvents.SessionEnded -= OnSessionEnded;
                 _stopEvent.Set();
                 bool pollJoined = true;
                 try
