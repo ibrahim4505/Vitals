@@ -2171,6 +2171,7 @@ class Checks
                         typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
                         typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[16]);
                         typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
+                        typeof(FpsTracker).GetField("_surfLastRate", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_surfFirstTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_foregroundPid", bf).SetValue(ft, 4242u);
@@ -2398,6 +2399,70 @@ class Checks
                         int fpsKept144 = ft.ComputeCurrentFps(lastGameT + (freq / 144), freq);
                         Check(fpsKept144 >= 135 && fpsKept144 <= 155,
                             "Fast 144 FPS game first stays locked against 30 FPS helper (got " + fpsKept144 + ")");
+
+                        // Finding 1 (Astra 2222822): 10s constant 60 Hz with per-frame changing surface keys keeps 1% Low >= 55
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 150;
+                        long lastChurnT = tCur;
+                        for (int i = 0; i < 600; i++)
+                        {
+                            tCur += freq / 60;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0x7000 + i));
+                            lastChurnT = tCur;
+                        }
+                        int fpsChurn10s = ft.ComputeCurrentFps(lastChurnT + (freq / 60), freq);
+                        int lowCount10s = (int)typeof(FpsTracker).GetField("_lowCount", bf).GetValue(ft);
+                        float[] lowBuf10s = (float[])typeof(FpsTracker).GetField("_lowBuf", bf).GetValue(ft);
+                        float[] lowSorted10s = new float[lowCount10s];
+                        Array.Copy(lowBuf10s, lowSorted10s, lowCount10s);
+                        Array.Sort(lowSorted10s);
+                        float p99Ms10s = lowSorted10s[(int)(lowCount10s * 0.99)];
+                        int onePctLow10s = (int)Math.Round(1000.0 / p99Ms10s);
+                        Check(fpsChurn10s >= 58 && fpsChurn10s <= 62 && onePctLow10s >= 55,
+                            "10s per-frame churn fallback stays ~60 FPS with 1% Low >= 55 (fps=" + fpsChurn10s + ", low=" + onePctLow10s + ")");
+
+                        // Finding 2 (Astra 2222822): 40 Hz helper for 6s, then 144 Hz game joins for 2s -> must promote to ~144 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 200;
+                        for (int i = 0; i < 240; i++) // 6 seconds at 40 FPS
+                        {
+                            tCur += freq / 40;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x4001UL);
+                        }
+                        long delayBase = tCur;
+                        long next40T = delayBase + (freq / 40);
+                        long last144T = delayBase;
+                        for (int i = 1; i <= 288; i++) // 2 seconds at 144 FPS
+                        {
+                            long gameT = delayBase + (i * freq / 144);
+                            while (next40T <= gameT)
+                            {
+                                ft.RecordPresentEvent(4242u, next40T, freq, 1, 0x4001UL);
+                                next40T += freq / 40;
+                            }
+                            ft.RecordPresentEvent(4242u, gameT, freq, 1, 0x1443UL);
+                            last144T = gameT;
+                        }
+                        int fpsDelayPromo = ft.ComputeCurrentFps(last144T + (freq / 144), freq);
+                        Check(fpsDelayPromo >= 135 && fpsDelayPromo <= 155,
+                            "Delayed 144 FPS game after 6s of 40 Hz helper promotes to ~144 FPS (got " + fpsDelayPromo + ")");
+
+                        // Finding 3 (Astra 2222822): 17 concurrent fixed 60 Hz surfaces over 2s must report ~60 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        long base17 = freq * 250;
+                        long last17 = base17;
+                        for (int f = 0; f < 120; f++)
+                        {
+                            for (int k = 0; k < 17; k++)
+                            {
+                                long ts = base17 + (f * freq / 60) + (k * freq / (60 * 17));
+                                ft.RecordPresentEvent(4242u, ts, freq, 1, (ulong)(0xB000 + k));
+                                last17 = ts;
+                            }
+                        }
+                        int fps17 = ft.ComputeCurrentFps(last17 + (freq / 60), freq);
+                        Check(fps17 >= 55 && fps17 <= 65,
+                            "17 concurrent 60 FPS surfaces report ~60 FPS (got " + fps17 + ")");
                     }
 
                     // Package 2 (v0.8.7): HWiNFO staleness, Dual NVIDIA PCI Bus ID matching, RTX 50 D3 sleep Hot Spot N/A

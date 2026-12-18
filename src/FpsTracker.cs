@@ -87,12 +87,14 @@ namespace TempPulse
         // Multi-surface / swapchain deduplication within the same foreground PID (zero-allocation, fixed 16 slots)
         private readonly ulong[] _surfKeys = new ulong[16];
         private readonly int[] _surfCounts = new int[16];
+        private readonly int[] _surfLastRate = new int[16];
         private readonly long[] _surfLastTicks = new long[16];
         private readonly long[] _surfFirstTicks = new long[16];
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private long _surfWindowStartTick;
         private int _surfUniqueChurnCount;
+        private bool _surfChurnFallback;
 
         internal static string FormatProviderFilterState(uint status, bool filtered)
         {
@@ -583,10 +585,12 @@ namespace TempPulse
             _primarySurfaceLastTick = 0;
             _surfWindowStartTick = 0;
             _surfUniqueChurnCount = 0;
+            _surfChurnFallback = false;
             for (int i = 0; i < _surfKeys.Length; i++)
             {
                 _surfKeys[i] = 0UL;
                 _surfCounts[i] = 0;
+                _surfLastRate[i] = 0;
                 _surfLastTicks[i] = 0;
                 _surfFirstTicks[i] = 0;
             }
@@ -594,9 +598,10 @@ namespace TempPulse
 
         private bool AcceptSurfaceLocked(ulong surfaceKey, long frameQpc, long freq)
         {
-            if (surfaceKey == 0UL) return true;
+            if (surfaceKey == 0UL || _surfChurnFallback) return true;
             if (_surfWindowStartTick == 0 || (frameQpc - _surfWindowStartTick) >= freq)
             {
+                bool hadWindow = _surfWindowStartTick != 0;
                 _surfWindowStartTick = frameQpc;
                 _surfUniqueChurnCount = 0;
                 for (int i = 0; i < _surfKeys.Length; i++)
@@ -605,36 +610,41 @@ namespace TempPulse
                     {
                         _surfKeys[i] = 0UL;
                         _surfCounts[i] = 0;
+                        _surfLastRate[i] = 0;
                         _surfLastTicks[i] = 0;
                         _surfFirstTicks[i] = 0;
                     }
                     else if (_surfKeys[i] != 0UL)
                     {
-                        _surfCounts[i] = _surfCounts[i] / 2;
-                        _surfFirstTicks[i] = frameQpc - (freq / 2);
+                        if (hadWindow) _surfLastRate[i] = _surfCounts[i];
+                        _surfCounts[i] = 0;
+                        _surfFirstTicks[i] = frameQpc;
                     }
                 }
             }
 
             int slot = -1;
-            int oldestSlot = 0;
+            int oldestSlot = -1;
             long oldestTick = long.MaxValue;
             for (int i = 0; i < _surfKeys.Length; i++)
             {
                 if (_surfKeys[i] == surfaceKey) { slot = i; break; }
                 if (_surfKeys[i] == 0UL && slot < 0) slot = i;
+                if (_surfKeys[i] == _primarySurface) continue;
                 if (_surfLastTicks[i] < oldestTick) { oldestTick = _surfLastTicks[i]; oldestSlot = i; }
             }
             bool isNewKey = false;
             if (slot < 0)
             {
-                slot = oldestSlot;
+                slot = oldestSlot >= 0 ? oldestSlot : 0;
                 _surfCounts[slot] = 0;
+                _surfLastRate[slot] = 0;
                 isNewKey = true;
             }
             else if (_surfKeys[slot] != surfaceKey)
             {
                 _surfCounts[slot] = 0;
+                _surfLastRate[slot] = 0;
                 isNewKey = true;
             }
             if (isNewKey)
@@ -646,18 +656,21 @@ namespace TempPulse
             _surfCounts[slot]++;
             _surfLastTicks[slot] = frameQpc;
 
-            // Only trigger churn fallback when >8 unique keys appeared in this window AND none repeated
-            // (fixed 5/6/9/16 surfaces at 60 Hz all repeat with count >= 2, whereas per-frame tokens have maxCount == 1).
-            if (_surfUniqueChurnCount > 8)
+            // Only trigger persistent churn fallback when >= 0.25s elapsed, >24 unique keys appeared in this window,
+            // AND no surface repeated (checked across both current window counts and previous window rates).
+            if ((frameQpc - _surfWindowStartTick) >= (freq / 4) && _surfUniqueChurnCount > 24)
             {
                 int maxCount = 0;
                 for (int i = 0; i < _surfCounts.Length; i++)
                 {
                     if (_surfCounts[i] > maxCount) maxCount = _surfCounts[i];
+                    if (_surfLastRate[i] > maxCount) maxCount = _surfLastRate[i];
                 }
                 if (maxCount <= 1)
                 {
+                    _surfChurnFallback = true;
                     _primarySurface = 0UL;
+                    ResetFrameBuffersOnlyLocked();
                     return true;
                 }
             }
@@ -684,7 +697,7 @@ namespace TempPulse
             }
 
             // Promote a clearly faster sustained game surface ONLY when the locked primary is slow (< 45 FPS),
-            // so a 30 FPS helper/launcher surface that appeared first never hides a 144 FPS game.
+            // so a 30/40 FPS helper/launcher surface that appeared first never hides a 144 FPS game.
             int primSlot = -1;
             for (int i = 0; i < _surfKeys.Length; i++)
             {
@@ -694,9 +707,14 @@ namespace TempPulse
             {
                 long primSpan = frameQpc - _surfFirstTicks[primSlot];
                 long chalSpan = frameQpc - _surfFirstTicks[slot];
-                if (chalSpan >= (freq / 2) && primSpan > 0)
+                double primFps = 0.0;
+                if (primSpan >= (freq / 2) && _surfCounts[primSlot] > 0)
+                    primFps = _surfCounts[primSlot] * (double)freq / primSpan;
+                else if (_surfLastRate[primSlot] > 0)
+                    primFps = _surfLastRate[primSlot];
+
+                if (primFps > 0.0 && chalSpan >= (freq / 2))
                 {
-                    double primFps = _surfCounts[primSlot] * (double)freq / primSpan;
                     double chalFps = _surfCounts[slot] * (double)freq / chalSpan;
                     if (primFps < 45.0 && chalFps >= 55.0 && chalFps >= primFps * 2.0)
                     {
