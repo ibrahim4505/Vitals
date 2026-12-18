@@ -246,9 +246,13 @@ namespace TempPulse
 
         private GameSessionSummary _lastCompleted;
 
-        // PID-keyed process name cache to avoid repeated Process.GetProcessById calls on ignored/background apps
+        // PID-keyed process name cache to avoid repeated Process.GetProcessById calls on ignored/background apps.
+        // Failed lookups are never cached permanently so transient launch races recover cleanly.
         private uint _cachedPid;
         private string _cachedProcName;
+        private uint _failedPid;
+        private double _failedPidNextRetrySec;
+        internal Func<uint, string> ProcessNameResolver { get; set; }
 
         public GameSessionSummary LastCompleted
         {
@@ -400,6 +404,12 @@ namespace TempPulse
         {
             if (snap == null) return;
             double nowSec = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+            ObserveAt(nowSec, targetPid, snap);
+        }
+
+        internal void ObserveAt(double nowSec, uint targetPid, SystemSnapshot snap)
+        {
+            if (snap == null) return;
             string procName = null;
             if (targetPid > 0 && snap.Fps >= 1)
             {
@@ -414,27 +424,44 @@ namespace TempPulse
                     {
                         procName = _cand.Name;
                     }
-                    else if (_cachedPid == targetPid)
+                    else if (_cachedPid == targetPid && !string.IsNullOrEmpty(_cachedProcName))
                     {
                         procName = _cachedProcName;
                     }
-                    else if (snap.Fps >= 15)
+                    else if (snap.Fps >= 15 && (_failedPid != targetPid || nowSec >= _failedPidNextRetrySec))
                     {
                         needQuery = true;
                     }
                 }
                 if (needQuery)
                 {
-                    try
+                    var resolver = ProcessNameResolver;
+                    if (resolver != null)
                     {
-                        using (var p = Process.GetProcessById((int)targetPid))
-                            procName = p.ProcessName;
+                        try { procName = resolver(targetPid); } catch { procName = null; }
                     }
-                    catch { procName = null; }
+                    else
+                    {
+                        try
+                        {
+                            using (var p = Process.GetProcessById((int)targetPid))
+                                procName = p.ProcessName;
+                        }
+                        catch { procName = null; }
+                    }
                     lock (_sync)
                     {
-                        _cachedPid = targetPid;
-                        _cachedProcName = procName;
+                        if (!string.IsNullOrEmpty(procName))
+                        {
+                            _cachedPid = targetPid;
+                            _cachedProcName = procName;
+                            if (_failedPid == targetPid) _failedPid = 0;
+                        }
+                        else
+                        {
+                            _failedPid = targetPid;
+                            _failedPidNextRetrySec = nowSec + 1.0;
+                        }
                     }
                 }
             }
@@ -447,6 +474,13 @@ namespace TempPulse
 
             lock (_sync)
             {
+                // Long system sleep / suspend gap (> AltTabGraceSeconds): never merge pre-sleep and post-sleep sessions
+                if (_cur.Active && (nowSec - _cur.LastSeenTimeSec) > AltTabGraceSeconds)
+                {
+                    FinalizeCurrentLocked();
+                    if (_cand.Active) _cand.Reset();
+                }
+
                 // Continuing an already-active game accepts any live frame stream (Fps >= 1);
                 // starting a new session requires Fps >= 15 and a non-ignored process.
                 bool continuingCur = _cur.Active && targetPid == _cur.Pid && snap.Fps >= 1;

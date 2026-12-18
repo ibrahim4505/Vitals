@@ -78,7 +78,27 @@ namespace TempPulse
         public bool IsRunning { get { return _running; } private set { _running = value; } }
         public bool RequiresAdmin { get; private set; }
         public uint ActiveTargetPid { get { return _foregroundPid; } }
+        internal bool DxgiFilterApplied { get; private set; }
+        internal bool D3d9FilterApplied { get; private set; }
+        internal bool DxgKrnlFilterApplied { get; private set; }
         internal Action<uint, float> RawFrameRecorded;
+
+        // Multi-surface / swapchain deduplication within the same foreground PID (zero-allocation, fixed 4 slots)
+        private readonly ulong[] _surfKeys = new ulong[4];
+        private readonly int[] _surfCounts = new int[4];
+        private readonly long[] _surfLastTicks = new long[4];
+        private ulong _primarySurface;
+        private long _primarySurfaceLastTick;
+        private long _surfWindowStartTick;
+
+        internal string GetFilterStatusText()
+        {
+            if (!IsRunning) return null;
+            return string.Format("DXGI={0} D3D9={1} DxgKrnl={2}",
+                DxgiFilterApplied ? "OK" : "Fallback",
+                D3d9FilterApplied ? "OK" : "Fallback",
+                DxgKrnlFilterApplied ? "OK" : "Fallback");
+        }
 
         private bool _lowDirty;
         private int _cachedLow;
@@ -142,10 +162,15 @@ namespace TempPulse
 
             RefreshForegroundPid();
 
-            long nowQpc = Stopwatch.GetTimestamp();
-            long freq = Stopwatch.Frequency;
-            long maxStaleTicks = freq * 22 / 10; // 2.2s grace for ETW flush timer
-            long windowTicks = freq * 8 / 10;    // 0.8s responsive sliding window
+            return ComputeCurrentFps(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+        }
+
+        internal int ComputeCurrentFps(long nowQpc, long freq)
+        {
+            if (freq <= 0) return -1;
+            long maxStaleTicks = freq * 15 / 10;    // 1.5s: avoid holding stale high FPS during stalls
+            long lowFpsGraceTicks = freq * 22 / 10; // 2.2s grace for very low FPS (1-2 FPS)
+            long windowTicks = freq * 8 / 10;       // 0.8s responsive sliding window
 
             lock (_lock)
             {
@@ -154,8 +179,10 @@ namespace TempPulse
 
                 int lastIdx = (_frameHead - 1 + _frameTicks.Length) % _frameTicks.Length;
                 long newest = _frameTicks[lastIdx];
+                long ageTicks = nowQpc - newest;
+                if (ageTicks < 0) ageTicks = 0;
 
-                if (nowQpc - newest > maxStaleTicks)
+                if (ageTicks > lowFpsGraceTicks)
                     return -1;
 
                 long cutoff = newest - windowTicks;
@@ -176,10 +203,30 @@ namespace TempPulse
                     }
                 }
 
+                // Support very low FPS (e.g. 1 FPS where 2 frames are ~1.0s apart, outside the 0.8s window)
                 if (validCount < 2)
+                {
+                    if (_frameCount >= 2)
+                    {
+                        int prevIdx = (_frameHead - 2 + _frameTicks.Length) % _frameTicks.Length;
+                        long prev = _frameTicks[prevIdx];
+                        long gap = newest - prev;
+                        if (gap > 0 && gap <= lowFpsGraceTicks && ageTicks <= lowFpsGraceTicks)
+                        {
+                            double lowSpan = Math.Max((double)gap, (double)ageTicks) / freq;
+                            int lowFps = (int)Math.Round(1.0 / lowSpan);
+                            return lowFps >= 1 ? lowFps : -1;
+                        }
+                    }
+                    return -1;
+                }
+
+                // Do not keep reporting a stale burst FPS when no new frames arrived for > 1.5s
+                if (ageTicks > maxStaleTicks)
                     return -1;
 
-                double spanSec = (double)(newest - oldest) / freq;
+                long effectiveEnd = ageTicks > (freq / 2) ? nowQpc : newest;
+                double spanSec = (double)(effectiveEnd - oldest) / freq;
                 if (spanSec <= 0.005)
                     return -1;
 
@@ -234,6 +281,7 @@ namespace TempPulse
             _lastFrameQpc = _lastDxgiTick = _lastD3d9Tick = _lastDxg184Tick = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
+            ResetSurfaceTrackingLocked();
         }
 
         private void RefreshForegroundPid()
@@ -362,14 +410,19 @@ namespace TempPulse
 
                 // Enable DXGI (DX10/11/12), D3D9 (DX9), and DxgKrnl Base (Vulkan/OpenGL/DXVK)
                 // using kernel-side EVENT_FILTER_TYPE_EVENT_ID with safe unfiltered fallback.
+                bool dxgiFiltered, d3d9Filtered, dxgFiltered;
                 uint dxgiStatus = EnableProviderWithEventIds(_sessionHandle, DxgiProviderGuid,
-                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 42, 55 });
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 42, 55 }, out dxgiFiltered);
 
                 uint d3d9Status = EnableProviderWithEventIds(_sessionHandle, D3d9ProviderGuid,
-                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 1 });
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 1 }, out d3d9Filtered);
 
                 uint dxgStatus = EnableProviderWithEventIds(_sessionHandle, DxgKrnlProviderGuid,
-                    TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, new ushort[] { 184, 171 });
+                    TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, new ushort[] { 184, 171 }, out dxgFiltered);
+
+                DxgiFilterApplied = dxgiStatus == ERROR_SUCCESS && dxgiFiltered;
+                D3d9FilterApplied = d3d9Status == ERROR_SUCCESS && d3d9Filtered;
+                DxgKrnlFilterApplied = dxgStatus == ERROR_SUCCESS && dxgFiltered;
 
                 if (dxgiStatus != ERROR_SUCCESS && d3d9Status != ERROR_SUCCESS && dxgStatus != ERROR_SUCCESS)
                 {
@@ -468,75 +521,9 @@ namespace TempPulse
 
                 long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
                 long freq = Stopwatch.Frequency;
-                long tierTimeout = freq * 2; // 2 seconds
-
-                float rawFrameMs = 0f;
-                lock (_lock)
-                {
-                    // Re-verify foreground PID inside lock so a concurrent RefreshForegroundPid()
-                    // cannot have reset our buffers for a new process while we were outside _lock.
-                    if (_foregroundPid == 0 || header.ProcessId != _foregroundPid)
-                        return;
-
-                    if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc) return;
-                    if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
-                        ResetHistory();
-
-                    // Strict priority hierarchy prevents double-counting while guaranteeing universal coverage:
-                    // Tier 1: DXGI -> Tier 2: D3D9 -> Tier 3: DxgKrnl 184 -> Tier 4: DxgKrnl 171
-                    if (isDxgi)
-                    {
-                        _lastDxgiTick = frameQpc;
-                    }
-                    else if (isD3d9)
-                    {
-                        if (_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout)
-                            return;
-                        _lastD3d9Tick = frameQpc;
-                    }
-                    else if (isDxg184)
-                    {
-                        if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
-                            (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout))
-                            return;
-                        _lastDxg184Tick = frameQpc;
-                    }
-                    else if (isDxg171)
-                    {
-                        if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
-                            (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout) ||
-                            (_lastDxg184Tick != 0 && (frameQpc - _lastDxg184Tick) < tierTimeout))
-                            return;
-                    }
-
-                    // Record frametime delta in milliseconds
-                    if (_lastFrameQpc > 0)
-                    {
-                        float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
-                        if (dtMs >= 0.15f)
-                        {
-                            rawFrameMs = dtMs;
-                            _frameTimesMs[_ftHead] = dtMs;
-                            _ftHead = (_ftHead + 1) % _frameTimesMs.Length;
-                            if (_ftCount < _frameTimesMs.Length) _ftCount++;
-
-                            _lowDirty = true;
-                            _lowBuf[_lowHead] = dtMs;
-                            _lowHead = (_lowHead + 1) % _lowBuf.Length;
-                            if (_lowCount < _lowBuf.Length) _lowCount++;
-
-                            _smoothedFrameTimeMs = _smoothedFrameTimeMs <= 0.1f
-                                ? dtMs
-                                : (_smoothedFrameTimeMs * 0.80f + dtMs * 0.20f);
-                        }
-                    }
-                    _lastFrameQpc = frameQpc;
-
-                    _frameTicks[_frameHead] = frameQpc;
-                    _frameHead = (_frameHead + 1) % _frameTicks.Length;
-                    if (_frameCount < _frameTicks.Length)
-                        _frameCount++;
-                }
+                int tier = isDxgi ? 1 : isD3d9 ? 2 : isDxg184 ? 3 : 4;
+                ulong surfaceKey = ReadSurfaceKey(eventRecordPtr);
+                float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey);
 
                 if (rawFrameMs >= 0.15f)
                 {
@@ -548,6 +535,179 @@ namespace TempPulse
             {
                 // Never throw across native ETW callback boundary
             }
+        }
+
+        private static ulong ReadSurfaceKey(IntPtr eventRecordPtr)
+        {
+            // x64 EVENT_RECORD: UserDataLength (ushort) @ offset 86, UserData (IntPtr) @ offset 96.
+            // First 8 bytes of UserData hold pIDXGISwapChain (DXGI 42/55), pSwapchain (D3D9 1), or hContext/Token (DxgKrnl 184/171).
+            ushort userDataLen = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 86));
+            if (userDataLen < 8) return 0UL;
+            IntPtr userDataPtr = Marshal.ReadIntPtr(eventRecordPtr, 96);
+            if (userDataPtr == IntPtr.Zero) return 0UL;
+            return unchecked((ulong)Marshal.ReadInt64(userDataPtr, 0));
+        }
+
+        private void ResetSurfaceTrackingLocked()
+        {
+            _primarySurface = 0UL;
+            _primarySurfaceLastTick = 0;
+            _surfWindowStartTick = 0;
+            for (int i = 0; i < _surfKeys.Length; i++)
+            {
+                _surfKeys[i] = 0UL;
+                _surfCounts[i] = 0;
+                _surfLastTicks[i] = 0;
+            }
+        }
+
+        private bool AcceptSurfaceLocked(ulong surfaceKey, long frameQpc, long freq)
+        {
+            if (surfaceKey == 0UL) return true;
+            if (_surfWindowStartTick == 0 || (frameQpc - _surfWindowStartTick) >= freq)
+            {
+                _surfWindowStartTick = frameQpc;
+                for (int i = 0; i < _surfKeys.Length; i++)
+                {
+                    if ((frameQpc - _surfLastTicks[i]) > freq * 2)
+                    {
+                        _surfKeys[i] = 0UL;
+                        _surfCounts[i] = 0;
+                        _surfLastTicks[i] = 0;
+                    }
+                    else
+                    {
+                        _surfCounts[i] = _surfCounts[i] / 2;
+                    }
+                }
+            }
+
+            int slot = -1;
+            int oldestSlot = 0;
+            long oldestTick = long.MaxValue;
+            for (int i = 0; i < _surfKeys.Length; i++)
+            {
+                if (_surfKeys[i] == surfaceKey) { slot = i; break; }
+                if (_surfKeys[i] == 0UL && slot < 0) slot = i;
+                if (_surfLastTicks[i] < oldestTick) { oldestTick = _surfLastTicks[i]; oldestSlot = i; }
+            }
+            if (slot < 0)
+            {
+                slot = oldestSlot;
+                _surfCounts[slot] = 0;
+            }
+            if (_surfKeys[slot] != surfaceKey)
+            {
+                _surfKeys[slot] = surfaceKey;
+                _surfCounts[slot] = 0;
+            }
+            _surfCounts[slot]++;
+            _surfLastTicks[slot] = frameQpc;
+
+            if (_primarySurface == 0UL)
+            {
+                _primarySurface = surfaceKey;
+                _primarySurfaceLastTick = frameQpc;
+                return true;
+            }
+            if (_primarySurface == surfaceKey)
+            {
+                _primarySurfaceLastTick = frameQpc;
+                return true;
+            }
+
+            int primCount = 0;
+            for (int i = 0; i < _surfKeys.Length; i++)
+            {
+                if (_surfKeys[i] == _primarySurface) { primCount = _surfCounts[i]; break; }
+            }
+            if ((frameQpc - _primarySurfaceLastTick) > (freq * 15 / 10) || _surfCounts[slot] > primCount + 4)
+            {
+                _primarySurface = surfaceKey;
+                _primarySurfaceLastTick = frameQpc;
+                ResetFrameBuffersOnlyLocked();
+                return true;
+            }
+            return false;
+        }
+
+        private void ResetFrameBuffersOnlyLocked()
+        {
+            _frameHead = _frameCount = _ftHead = _ftCount = _lowHead = _lowCount = 0;
+            _lastFrameQpc = 0;
+            _smoothedFrameTimeMs = 0f;
+            _lowDirty = false;
+        }
+
+        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey)
+        {
+            long tierTimeout = freq * 2;
+            float rawFrameMs = 0f;
+            lock (_lock)
+            {
+                if (_foregroundPid == 0 || processId != _foregroundPid)
+                    return 0f;
+
+                if (tier == 1)
+                {
+                    _lastDxgiTick = frameQpc;
+                }
+                else if (tier == 2)
+                {
+                    if (_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout)
+                        return 0f;
+                    _lastD3d9Tick = frameQpc;
+                }
+                else if (tier == 3)
+                {
+                    if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
+                        (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout))
+                        return 0f;
+                    _lastDxg184Tick = frameQpc;
+                }
+                else
+                {
+                    if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
+                        (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout) ||
+                        (_lastDxg184Tick != 0 && (frameQpc - _lastDxg184Tick) < tierTimeout))
+                        return 0f;
+                }
+
+                if (!AcceptSurfaceLocked(surfaceKey, frameQpc, freq))
+                    return 0f;
+
+                if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc) return 0f;
+                if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
+                    ResetFrameBuffersOnlyLocked();
+
+                if (_lastFrameQpc > 0)
+                {
+                    float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
+                    if (dtMs >= 0.15f)
+                    {
+                        rawFrameMs = dtMs;
+                        _frameTimesMs[_ftHead] = dtMs;
+                        _ftHead = (_ftHead + 1) % _frameTimesMs.Length;
+                        if (_ftCount < _frameTimesMs.Length) _ftCount++;
+
+                        _lowDirty = true;
+                        _lowBuf[_lowHead] = dtMs;
+                        _lowHead = (_lowHead + 1) % _lowBuf.Length;
+                        if (_lowCount < _lowBuf.Length) _lowCount++;
+
+                        _smoothedFrameTimeMs = _smoothedFrameTimeMs <= 0.1f
+                            ? dtMs
+                            : (_smoothedFrameTimeMs * 0.80f + dtMs * 0.20f);
+                    }
+                }
+                _lastFrameQpc = frameQpc;
+
+                _frameTicks[_frameHead] = frameQpc;
+                _frameHead = (_frameHead + 1) % _frameTicks.Length;
+                if (_frameCount < _frameTicks.Length)
+                    _frameCount++;
+            }
+            return rawFrameMs;
         }
 
         private SessionPropertiesBuffer CreateSessionProperties()
@@ -766,15 +926,14 @@ namespace TempPulse
         }
 
         private static uint EnableProviderWithEventIds(
-            ulong sessionHandle, Guid providerGuid, byte level, ulong matchAnyKeyword, ushort[] eventIds)
+            ulong sessionHandle, Guid providerGuid, byte level, ulong matchAnyKeyword, ushort[] eventIds, out bool filterApplied)
         {
-            bool applied;
             return EnableProviderWithFallback(p =>
             {
                 Guid g = providerGuid;
                 return EnableTraceEx2(sessionHandle, ref g, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
                     level, matchAnyKeyword, 0, 0, p);
-            }, eventIds, out applied);
+            }, eventIds, out filterApplied);
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]

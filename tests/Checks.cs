@@ -2124,6 +2124,97 @@ class Checks
                         staleClosed == 1 && staleStopped == 1,
                         "CleanupStaleHandles is idempotent and double-close safe");
 
+                    // Package 1 (v0.8.7): ETW Filters report row, multi-surface FPS dedup, 1 FPS, 1.8s stall, transient PID retry, sleep gap split
+                    {
+                        var etwSnap = new SystemSnapshot { FpsTrackingActive = true, EtwFilterStatus = "DXGI=OK D3D9=OK DxgKrnl=Fallback" };
+                        UiText.English = true;
+                        string etwRepEn = HardwareReport.Format(etwSnap, new ReportState(), "11 (build 26300)");
+                        Check(etwRepEn.Contains("ETW Filters") && etwRepEn.Contains("DXGI=OK D3D9=OK DxgKrnl=Fallback"),
+                            "HardwareReport surfaces ETW Filters fallback status (EN)");
+                        UiText.English = false;
+                        string etwRepTr = HardwareReport.Format(etwSnap, new ReportState(), "11 (build 26300)");
+                        Check(etwRepTr.Contains("ETW Filtreleri") && etwRepTr.Contains("DxgKrnl=Fallback"),
+                            "HardwareReport surfaces ETW Filters fallback status (TR)");
+
+                        // Multi-surface FPS dedup, 1 FPS, and 1.8s stall tests via FpsTracker.RecordPresentEvent / ComputeCurrentFps
+                        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+                        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                        typeof(FpsTracker).GetField("_lock", bf).SetValue(ft, new object());
+                        typeof(FpsTracker).GetField("_frameTicks", bf).SetValue(ft, new long[512]);
+                        typeof(FpsTracker).GetField("_frameTimesMs", bf).SetValue(ft, new float[60]);
+                        typeof(FpsTracker).GetField("_lowBuf", bf).SetValue(ft, new float[256]);
+                        typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
+                        typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[4]);
+                        typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[4]);
+                        typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[4]);
+                        typeof(FpsTracker).GetField("_foregroundPid", bf).SetValue(ft, 4242u);
+                        long freq = 10000000L; // 10 MHz
+
+                        // Single surface 120 FPS
+                        long tCur = freq;
+                        for (int i = 0; i < 60; i++)
+                        {
+                            tCur += freq / 120;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0xAAAAUL);
+                        }
+                        int fps120 = ft.ComputeCurrentFps(tCur + (freq / 120), freq);
+                        Check(fps120 >= 118 && fps120 <= 122, "Single surface 120 FPS reports ~120 FPS (got " + fps120 + ")");
+
+                        // 1.8s stall after 120 FPS burst must not stay stuck at 120 FPS
+                        int fpsStale = ft.ComputeCurrentFps(tCur + (freq * 18 / 10), freq);
+                        Check(fpsStale == -1, "1.8s stalled stream clears stale 120 FPS (got " + fpsStale + ")");
+
+                        // Two 60 FPS surfaces in the same PID must report ~60 FPS, NOT 120 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 10;
+                        for (int i = 0; i < 60; i++)
+                        {
+                            tCur += freq / 120; // interleaved: surf A every 1/60s, surf B offset by 1/120s
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, (i % 2 == 0) ? 0x1111UL : 0x2222UL);
+                        }
+                        int fpsDual = ft.ComputeCurrentFps(tCur + (freq / 120), freq);
+                        Check(fpsDual >= 58 && fpsDual <= 62, "Two 60 FPS surfaces in same PID report ~60 FPS, not 120 (got " + fpsDual + ")");
+
+                        // 1 FPS stream (1.0s between frames) must report 1 FPS instead of -1
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 20;
+                        ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x3333UL);
+                        tCur += freq;
+                        ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x3333UL);
+                        int fpsOne = ft.ComputeCurrentFps(tCur + (freq / 10), freq);
+                        Check(fpsOne == 1, "Single surface 1 FPS reports 1 FPS (got " + fpsOne + ")");
+
+                        // GameSessionTracker: transient PID name lookup failure recovers on retry
+                        var gstRetry = new GameSessionTracker();
+                        int resolveCalls = 0;
+                        gstRetry.ProcessNameResolver = pid => { resolveCalls++; return resolveCalls == 1 ? null : "cs2"; };
+                        var gSnap = new SystemSnapshot { Fps = 120 };
+                        gstRetry.ObserveAt(0.0, 5050u, gSnap); // transient failure
+                        gstRetry.ObserveAt(0.5, 5050u, gSnap); // within 1s backoff
+                        Check(resolveCalls == 1, "Transient PID lookup respects 1s retry backoff");
+                        for (int s = 0; s < 35; s++)
+                        {
+                            gstRetry.ObserveAt(1.5 + s, 5050u, gSnap);
+                            gstRetry.RecordRawFrame(5050u, 8.33f);
+                        }
+                        gstRetry.ObserveAt(80.0, 0u, new SystemSnapshot { Fps = -1 });
+                        Check(resolveCalls == 2 && gstRetry.LastCompleted != null && gstRetry.LastCompleted.GameName == "CS2",
+                            "GameSessionTracker recovers from transient PID lookup failure and records session");
+
+                        // GameSessionTracker: long system sleep gap splits same-PID sessions instead of merging
+                        var gstSleep = new GameSessionTracker();
+                        for (int s = 0; s < 35; s++)
+                        {
+                            gstSleep.ObserveSample(100.0 + s, 6060u, "valorant", gSnap);
+                            gstSleep.RecordRawFrame(6060u, 5.0f);
+                        }
+                        // 1-hour sleep gap, then resume into same PID for 10s
+                        gstSleep.ObserveSample(3735.0, 6060u, "valorant", gSnap);
+                        Check(gstSleep.LastCompleted != null && gstSleep.LastCompleted.GameName == "VALORANT" &&
+                            gstSleep.LastCompleted.Duration.TotalSeconds >= 30.0 && gstSleep.LastCompleted.Duration.TotalSeconds < 40.0,
+                            "Long system sleep gap finalizes pre-sleep session instead of merging with post-sleep");
+                    }
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try

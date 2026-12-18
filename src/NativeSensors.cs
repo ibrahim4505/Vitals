@@ -660,6 +660,7 @@ namespace TempPulse
         public int FrameTimeHistoryCount { get; set; }
         public bool FpsTrackingActive { get; set; }
         public bool FpsRequiresAdmin { get; set; }
+        public string EtwFilterStatus { get; set; }
 
         public bool IsAdmin { get; set; }
         public bool PawnIoActive { get; set; }
