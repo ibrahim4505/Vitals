@@ -372,6 +372,7 @@ namespace TempPulse
 
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionEnding += OnSessionEnding;
 
             _pollThread = new Thread(PollLoop)
             {
@@ -907,12 +908,18 @@ namespace TempPulse
             catch { }
         }
 
+        private void OnSessionEnding(object sender, SessionEndingEventArgs e)
+        {
+            try { if (_fpsTracker != null) _fpsTracker.Dispose(); } catch { }
+        }
+
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (_exiting || e == null || e.Mode != PowerModes.Resume) return;
             try
             {
                 _engine.OnSystemResume();
+                if (_fpsTracker != null) _fpsTracker.OnSystemResume();
                 _uiContext.Post(_ =>
                 {
                     if (!_exiting)
@@ -1349,6 +1356,7 @@ namespace TempPulse
                 _exiting = true;
                 SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                SystemEvents.SessionEnding -= OnSessionEnding;
                 _stopEvent.Set();
                 bool pollJoined = true;
                 try

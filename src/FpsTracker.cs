@@ -68,6 +68,9 @@ namespace TempPulse
         private ulong _traceHandle = ulong.MaxValue;
         private Thread _traceThread;
         private EventRecordCallback _eventCallback; // Keep rooted for GC safety
+        private Mutex _ownerMutex;
+        private bool _ownsMutex;
+        private int _windowsSessionId;
         private volatile bool _disposed;
 
         private volatile bool _running;
@@ -84,9 +87,16 @@ namespace TempPulse
             using (var process = Process.GetCurrentProcess())
             {
                 _ownPid = (uint)process.Id;
-                SessionName = "Vitals_ETW_FPS_" + process.SessionId;
+                _windowsSessionId = process.SessionId;
+                SessionName = "Vitals_ETW_FPS_" + _windowsSessionId;
             }
             RefreshForegroundPid();
+            StartSession();
+        }
+
+        public void OnSystemResume()
+        {
+            if (_disposed || IsRunning || RequiresAdmin) return;
             StartSession();
         }
 
@@ -217,17 +227,78 @@ namespace TempPulse
             }
         }
 
+        private bool TryAcquireOwnerMutex()
+        {
+            if (_ownsMutex) return true;
+            string mutexName = @"Local\Vitals_ETW_Owner_v1_" + _windowsSessionId;
+            try
+            {
+                if (_ownerMutex == null)
+                    _ownerMutex = new Mutex(false, mutexName);
+                try
+                {
+                    _ownsMutex = _ownerMutex.WaitOne(0, false);
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Previous owner in this Windows session died/was force-killed; we now hold ownership.
+                    _ownsMutex = true;
+                }
+                return _ownsMutex;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Elevated Vitals instance already owns this session's ETW mutex.
+                RequiresAdmin = true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ReleaseOwnerMutex()
+        {
+            if (_ownerMutex == null) return;
+            if (_ownsMutex)
+            {
+                try { _ownerMutex.ReleaseMutex(); } catch { }
+                _ownsMutex = false;
+            }
+            try { _ownerMutex.Close(); } catch { }
+            _ownerMutex = null;
+        }
+
         private void StartSession()
         {
             try
             {
+                if (!TryAcquireOwnerMutex())
+                {
+                    IsRunning = false;
+                    return;
+                }
+
                 var props = CreateSessionProperties();
                 uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
                 if (res == ERROR_ALREADY_EXISTS)
                 {
-                    StopSessionByName();
-                    props = CreateSessionProperties();
-                    res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                    var queryProps = CreateSessionProperties();
+                    uint qRes = ControlTraceW(0, SessionName, ref queryProps, EVENT_TRACE_CONTROL_QUERY);
+                    if (qRes == ERROR_ACCESS_DENIED)
+                    {
+                        RequiresAdmin = true;
+                        IsRunning = false;
+                        ReleaseOwnerMutex();
+                        return;
+                    }
+                    if (ShouldReclaimExistingSession(SessionName, _windowsSessionId, _ownsMutex, qRes, queryProps.Properties))
+                    {
+                        StopSessionByName();
+                        props = CreateSessionProperties();
+                        res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                    }
                 }
 
                 if (res != ERROR_SUCCESS) _sessionHandle = 0;
@@ -235,12 +306,14 @@ namespace TempPulse
                 {
                     RequiresAdmin = true;
                     IsRunning = false;
+                    ReleaseOwnerMutex();
                     return;
                 }
 
                 if (res != ERROR_SUCCESS)
                 {
                     IsRunning = false;
+                    ReleaseOwnerMutex();
                     return;
                 }
 
@@ -261,6 +334,7 @@ namespace TempPulse
                     AppSettings.LogError("ETW.Enable", new System.ComponentModel.Win32Exception((int)dxgiStatus));
                     StopSessionByName();
                     _sessionHandle = 0;
+                    ReleaseOwnerMutex();
                     return;
                 }
 
@@ -277,6 +351,7 @@ namespace TempPulse
                     StopSessionByName();
                     _sessionHandle = 0;
                     IsRunning = false;
+                    ReleaseOwnerMutex();
                     return;
                 }
 
@@ -303,6 +378,7 @@ namespace TempPulse
                     _sessionHandle = 0;
                 }
                 IsRunning = false;
+                ReleaseOwnerMutex();
             }
         }
 
@@ -440,6 +516,7 @@ namespace TempPulse
         {
             var buf = new SessionPropertiesBuffer();
             buf.Properties.Wnode.BufferSize = (uint)Marshal.SizeOf(typeof(SessionPropertiesBuffer));
+            buf.Properties.Wnode.Guid = VitalsSessionGuid;
             buf.Properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             buf.Properties.Wnode.ClientContext = 1; // QPC clock
             buf.Properties.BufferSize = 8; // 8 KB low-latency buffers
@@ -489,6 +566,34 @@ namespace TempPulse
                     _traceThread.Join(1000);
             }
             catch { }
+
+            ReleaseOwnerMutex();
+        }
+
+        internal const uint EVENT_TRACE_CONTROL_QUERY = 0;
+        internal static readonly Guid VitalsSessionGuid = new Guid("9F3A7B14-6E2D-4C85-A1D0-52E84B93C701");
+
+        internal static bool IsOwnedVitalsSession(EVENT_TRACE_PROPERTIES props)
+        {
+            if (props.Wnode.Guid == VitalsSessionGuid)
+                return true;
+            // Legacy pre-Stage-3 Vitals session signature (Guid.Empty + real-time + 8KB buffers + 1s flush + no file)
+            return props.Wnode.Guid == Guid.Empty &&
+                props.LogFileMode == EVENT_TRACE_REAL_TIME_MODE &&
+                props.BufferSize == 8 &&
+                props.FlushTimer == 1 &&
+                props.LogFileNameOffset == 0;
+        }
+
+        internal static bool ShouldReclaimExistingSession(
+            string sessionName, int currentWindowsSessionId, bool ownsSessionMutex,
+            uint queryStatus, EVENT_TRACE_PROPERTIES queriedProps)
+        {
+            if (!ownsSessionMutex) return false;
+            string expectedName = "Vitals_ETW_FPS_" + currentWindowsSessionId;
+            if (!string.Equals(sessionName, expectedName, StringComparison.Ordinal)) return false;
+            if (queryStatus != ERROR_SUCCESS) return false;
+            return IsOwnedVitalsSession(queriedProps);
         }
 
         #region Native ETW & User32 P/Invoke (x64)
@@ -601,7 +706,7 @@ namespace TempPulse
         private delegate void EventRecordCallback(IntPtr eventRecord);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct WNODE_HEADER
+        internal struct WNODE_HEADER
         {
             public uint BufferSize;
             public uint ProviderId;
@@ -613,7 +718,7 @@ namespace TempPulse
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct EVENT_TRACE_PROPERTIES
+        internal struct EVENT_TRACE_PROPERTIES
         {
             public WNODE_HEADER Wnode;
             public uint BufferSize;

@@ -2070,6 +2070,36 @@ class Checks
                     Check(stFb == 0u && !appliedFb && fbCalls == 2,
                         "EnableProviderWithFallback safely falls back to unfiltered IntPtr.Zero when kernel filter fails");
 
+                    // Stage 3: Safe orphaned Vitals ETW session ownership verification tests
+                    var ownedProps = new FpsTracker.EVENT_TRACE_PROPERTIES();
+                    ownedProps.Wnode.Guid = FpsTracker.VitalsSessionGuid;
+                    Check(FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 0u, ownedProps),
+                        "Verified Vitals GUID session in current Windows session with held mutex is reclaimable");
+                    Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, false, 0u, ownedProps),
+                        "Active session (mutex not owned / double-launch) is NEVER reclaimed");
+                    Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_2", 5, true, 0u, ownedProps),
+                        "ETW session belonging to another Windows user session is NEVER reclaimed");
+                    Check(!FpsTracker.ShouldReclaimExistingSession("PresentMon", 5, true, 0u, ownedProps),
+                        "Third-party ETW session name is NEVER reclaimed");
+                    Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 5u /* ACCESS_DENIED */, ownedProps),
+                        "Unverified/access-denied ETW query is NEVER reclaimed");
+                    var foreignProps = new FpsTracker.EVENT_TRACE_PROPERTIES();
+                    foreignProps.Wnode.Guid = Guid.NewGuid();
+                    Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 0u, foreignProps),
+                        "Session with foreign GUID is NEVER reclaimed");
+                    var legacyProps = new FpsTracker.EVENT_TRACE_PROPERTIES
+                    {
+                        LogFileMode = 0x00000100u,
+                        BufferSize = 8u,
+                        FlushTimer = 1u,
+                        LogFileNameOffset = 0u
+                    };
+                    Check(FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 0u, legacyProps),
+                        "Legacy orphaned Vitals real-time session (Guid.Empty + exact signature) is reclaimable");
+                    legacyProps.LogFileNameOffset = 256u;
+                    Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 0u, legacyProps),
+                        "File-backed Guid.Empty session is NEVER treated as legacy Vitals session");
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try
