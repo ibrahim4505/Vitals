@@ -2032,6 +2032,44 @@ class Checks
                         }
                     }
 
+                    // ETW kernel-side EVENT_FILTER_TYPE_EVENT_ID payload & fallback regression tests
+                    Check(FpsTracker.BuildEventIdFilterPayload(null) == null &&
+                        FpsTracker.BuildEventIdFilterPayload(new ushort[0]) == null,
+                        "BuildEventIdFilterPayload returns null for null/empty event list");
+                    byte[] dxgiPayload = FpsTracker.BuildEventIdFilterPayload(new ushort[] { 42, 55 });
+                    Check(dxgiPayload != null && dxgiPayload.Length == 8 &&
+                        dxgiPayload[0] == 1 && dxgiPayload[1] == 0 && dxgiPayload[2] == 2 && dxgiPayload[3] == 0 &&
+                        dxgiPayload[4] == 42 && dxgiPayload[5] == 0 && dxgiPayload[6] == 55 && dxgiPayload[7] == 0,
+                        "DXGI EVENT_FILTER_EVENT_ID payload encodes FilterIn=1, Count=2, IDs={42,55}");
+                    byte[] dxgPayload = FpsTracker.BuildEventIdFilterPayload(new ushort[] { 184, 171 });
+                    Check(dxgPayload != null && dxgPayload.Length == 8 &&
+                        dxgPayload[4] == 184 && dxgPayload[6] == 171,
+                        "DxgKrnl EVENT_FILTER_EVENT_ID payload encodes IDs={184,171}");
+                    Check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(FpsTracker.EVENT_FILTER_DESCRIPTOR)) == 16 &&
+                        System.Runtime.InteropServices.Marshal.SizeOf(typeof(FpsTracker.ENABLE_TRACE_PARAMETERS)) == 48,
+                        "x64 ETW filter structs match Win32 evntrace.h ABI sizes (16B / 48B)");
+                    int filteredCalls = 0;
+                    bool appliedOk = false;
+                    uint stOk = FpsTracker.EnableProviderWithFallback(ptr =>
+                    {
+                        filteredCalls++;
+                        if (ptr == IntPtr.Zero) return 1u;
+                        var tp = (FpsTracker.ENABLE_TRACE_PARAMETERS)System.Runtime.InteropServices.Marshal.PtrToStructure(ptr, typeof(FpsTracker.ENABLE_TRACE_PARAMETERS));
+                        var fd = (FpsTracker.EVENT_FILTER_DESCRIPTOR)System.Runtime.InteropServices.Marshal.PtrToStructure(tp.EnableFilterDesc, typeof(FpsTracker.EVENT_FILTER_DESCRIPTOR));
+                        return (tp.Version == 2 && tp.FilterDescCount == 1 && fd.Type == FpsTracker.EVENT_FILTER_TYPE_EVENT_ID && fd.Size == 6) ? 0u : 87u;
+                    }, new ushort[] { 1 }, out appliedOk);
+                    Check(stOk == 0u && appliedOk && filteredCalls == 1,
+                        "EnableProviderWithFallback succeeds on first filtered call when supported");
+                    int fbCalls = 0;
+                    bool appliedFb = true;
+                    uint stFb = FpsTracker.EnableProviderWithFallback(ptr =>
+                    {
+                        fbCalls++;
+                        return ptr != IntPtr.Zero ? 50u /* ERROR_NOT_SUPPORTED */ : 0u;
+                    }, new ushort[] { 42, 55 }, out appliedFb);
+                    Check(stFb == 0u && !appliedFb && fbCalls == 2,
+                        "EnableProviderWithFallback safely falls back to unfiltered IntPtr.Zero when kernel filter fails");
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try

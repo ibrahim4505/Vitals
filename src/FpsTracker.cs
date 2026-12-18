@@ -244,18 +244,16 @@ namespace TempPulse
                     return;
                 }
 
-                // Enable DXGI (DX10/11/12), D3D9 (GTA IV & DX9 games), and DxgKrnl Base (Vulkan/OpenGL/DXVK/all)
-                Guid dxgi = DxgiProviderGuid;
-                uint dxgiStatus = EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
+                // Enable DXGI (DX10/11/12), D3D9 (DX9), and DxgKrnl Base (Vulkan/OpenGL/DXVK)
+                // using kernel-side EVENT_FILTER_TYPE_EVENT_ID with safe unfiltered fallback.
+                uint dxgiStatus = EnableProviderWithEventIds(_sessionHandle, DxgiProviderGuid,
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 42, 55 });
 
-                Guid d3d9 = D3d9ProviderGuid;
-                uint d3d9Status = EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, 0, 0, IntPtr.Zero);
+                uint d3d9Status = EnableProviderWithEventIds(_sessionHandle, D3d9ProviderGuid,
+                    TRACE_LEVEL_VERBOSE, 0xFFFFFFFFFFFFFFFFUL, new ushort[] { 1 });
 
-                Guid dxg = DxgKrnlProviderGuid;
-                uint dxgStatus = EnableTraceEx2(_sessionHandle, ref dxg, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                    TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, 0, 0, IntPtr.Zero);
+                uint dxgStatus = EnableProviderWithEventIds(_sessionHandle, DxgKrnlProviderGuid,
+                    TRACE_LEVEL_VERBOSE, DxgKrnlBaseKeyword, new ushort[] { 184, 171 });
 
                 if (dxgiStatus != ERROR_SUCCESS && d3d9Status != ERROR_SUCCESS && dxgStatus != ERROR_SUCCESS)
                 {
@@ -494,6 +492,110 @@ namespace TempPulse
         }
 
         #region Native ETW & User32 P/Invoke (x64)
+
+        internal const uint ENABLE_TRACE_PARAMETERS_VERSION_2 = 2;
+        internal const uint EVENT_FILTER_TYPE_EVENT_ID = 0x80000200u;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct EVENT_FILTER_DESCRIPTOR
+        {
+            public ulong Ptr;
+            public uint Size;
+            public uint Type;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct ENABLE_TRACE_PARAMETERS
+        {
+            public uint Version;
+            public uint EnableProperty;
+            public uint ControlFlags;
+            public Guid SourceId;
+            public IntPtr EnableFilterDesc;
+            public uint FilterDescCount;
+        }
+
+        internal static byte[] BuildEventIdFilterPayload(ushort[] eventIds)
+        {
+            if (eventIds == null || eventIds.Length == 0) return null;
+            // EVENT_FILTER_EVENT_ID: [0]=FilterIn(1), [1]=Reserved(0), [2..3]=Count(ushort), [4..]=Events(ushort[])
+            byte[] payload = new byte[4 + (eventIds.Length * 2)];
+            payload[0] = 1; // FilterIn = TRUE (include listed event IDs)
+            payload[1] = 0;
+            payload[2] = (byte)(eventIds.Length & 0xFF);
+            payload[3] = (byte)((eventIds.Length >> 8) & 0xFF);
+            for (int i = 0; i < eventIds.Length; i++)
+            {
+                payload[4 + i * 2] = (byte)(eventIds[i] & 0xFF);
+                payload[5 + i * 2] = (byte)((eventIds[i] >> 8) & 0xFF);
+            }
+            return payload;
+        }
+
+        internal static uint EnableProviderWithFallback(Func<IntPtr, uint> enableWithParams, ushort[] eventIds, out bool filterApplied)
+        {
+            filterApplied = false;
+            byte[] payload = BuildEventIdFilterPayload(eventIds);
+            if (payload != null)
+            {
+                IntPtr payloadPtr = IntPtr.Zero;
+                IntPtr descPtr = IntPtr.Zero;
+                IntPtr paramsPtr = IntPtr.Zero;
+                try
+                {
+                    payloadPtr = Marshal.AllocHGlobal(payload.Length);
+                    descPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(EVENT_FILTER_DESCRIPTOR)));
+                    paramsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ENABLE_TRACE_PARAMETERS)));
+
+                    Marshal.Copy(payload, 0, payloadPtr, payload.Length);
+                    var desc = new EVENT_FILTER_DESCRIPTOR
+                    {
+                        Ptr = unchecked((ulong)payloadPtr.ToInt64()),
+                        Size = (uint)payload.Length,
+                        Type = EVENT_FILTER_TYPE_EVENT_ID
+                    };
+                    Marshal.StructureToPtr(desc, descPtr, false);
+
+                    var traceParams = new ENABLE_TRACE_PARAMETERS
+                    {
+                        Version = ENABLE_TRACE_PARAMETERS_VERSION_2,
+                        EnableProperty = 0,
+                        ControlFlags = 0,
+                        SourceId = Guid.Empty,
+                        EnableFilterDesc = descPtr,
+                        FilterDescCount = 1
+                    };
+                    Marshal.StructureToPtr(traceParams, paramsPtr, false);
+
+                    uint filteredStatus = enableWithParams(paramsPtr);
+                    if (filteredStatus == ERROR_SUCCESS)
+                    {
+                        filterApplied = true;
+                        return ERROR_SUCCESS;
+                    }
+                }
+                finally
+                {
+                    if (paramsPtr != IntPtr.Zero) Marshal.FreeHGlobal(paramsPtr);
+                    if (descPtr != IntPtr.Zero) Marshal.FreeHGlobal(descPtr);
+                    if (payloadPtr != IntPtr.Zero) Marshal.FreeHGlobal(payloadPtr);
+                }
+            }
+
+            return enableWithParams(IntPtr.Zero);
+        }
+
+        private static uint EnableProviderWithEventIds(
+            ulong sessionHandle, Guid providerGuid, byte level, ulong matchAnyKeyword, ushort[] eventIds)
+        {
+            bool applied;
+            return EnableProviderWithFallback(p =>
+            {
+                Guid g = providerGuid;
+                return EnableTraceEx2(sessionHandle, ref g, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    level, matchAnyKeyword, 0, 0, p);
+            }, eventIds, out applied);
+        }
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
         private delegate void EventRecordCallback(IntPtr eventRecord);
