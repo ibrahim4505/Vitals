@@ -2238,6 +2238,92 @@ class Checks
                         Check(gstSleep.LastCompleted != null && gstSleep.LastCompleted.GameName == "VALORANT" &&
                             gstSleep.LastCompleted.Duration.TotalSeconds >= 30.0 && gstSleep.LastCompleted.Duration.TotalSeconds < 40.0,
                             "Long system sleep gap finalizes pre-sleep session instead of merging with post-sleep");
+
+                        // Back-to-back 35s CS2 -> 40s Valorant -> exit across 100/101/103/250/501 ms poll intervals
+                        double[] b2bIntervals = { 0.100, 0.101, 0.103, 0.250, 0.501 };
+                        for (int bi = 0; bi < b2bIntervals.Length; bi++)
+                        {
+                            double step = b2bIntervals[bi];
+                            var gstB2b = new GameSessionTracker();
+                            double tB = 10.0;
+                            var bSnap = new SystemSnapshot { Fps = 120 };
+                            double csEnd = tB + 35.0;
+                            while (tB < csEnd)
+                            {
+                                gstB2b.ObserveSample(tB, 7001u, "cs2", bSnap);
+                                gstB2b.RecordRawFrame(7001u, 8.33f);
+                                tB += step;
+                            }
+                            double valEnd = tB + 40.0;
+                            while (tB < valEnd)
+                            {
+                                gstB2b.ObserveSample(tB, 7002u, "valorant", bSnap);
+                                gstB2b.RecordRawFrame(7002u, 5.0f);
+                                tB += step;
+                            }
+                            double exitEnd = tB + 40.0;
+                            while (tB < exitEnd)
+                            {
+                                gstB2b.ObserveSample(tB, 0u, null, new SystemSnapshot { Fps = -1 });
+                                tB += step;
+                            }
+                            Check(gstB2b.LastCompleted != null &&
+                                gstB2b.LastCompleted.GameName == "VALORANT" &&
+                                gstB2b.LastCompleted.Duration.TotalSeconds >= 38.0,
+                                "Back-to-back CS2->Valorant records Valorant >=38s at " + (int)(step * 1000) + "ms interval");
+                        }
+
+                        // Primary 60 FPS surface + faster 144 FPS helper surface stays locked on primary (~60 FPS)
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 30;
+                        for (int i = 0; i < 20; i++)
+                        {
+                            tCur += freq / 60;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x1111UL);
+                        }
+                        long primBase = tCur;
+                        long nextPrimT = primBase + (freq / 60);
+                        for (int i = 1; i <= 144; i++)
+                        {
+                            long helperT = primBase + (i * freq / 144);
+                            while (nextPrimT <= helperT)
+                            {
+                                ft.RecordPresentEvent(4242u, nextPrimT, freq, 1, 0x1111UL);
+                                tCur = nextPrimT;
+                                nextPrimT += freq / 60;
+                            }
+                            ft.RecordPresentEvent(4242u, helperT, freq, 1, 0x2222UL);
+                        }
+                        int fpsLocked60 = ft.ComputeCurrentFps(primBase + freq + (freq / 60), freq);
+                        Check(fpsLocked60 >= 55 && fpsLocked60 <= 65,
+                            "Primary 60 FPS surface is not hijacked by 144 FPS helper surface (got " + fpsLocked60 + ")");
+
+                        // DXGI_PRESENT_TEST (flag 0x1) events must not produce fake FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 40;
+                        for (int i = 0; i < 60; i++)
+                        {
+                            tCur += freq / 60;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x4444UL, FpsTracker.DXGI_PRESENT_TEST);
+                        }
+                        Check(ft.ComputeCurrentFps(tCur + (freq / 60), freq) == -1,
+                            "DXGI_PRESENT_TEST events are excluded and produce no FPS");
+
+                        // Constantly changing surface keys (>8 unique/s) fall back to accepting stream cleanly
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 50;
+                        for (int i = 0; i < 60; i++)
+                        {
+                            tCur += freq / 60;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0x5000 + i));
+                        }
+                        int fpsChurn = ft.ComputeCurrentFps(tCur + (freq / 60), freq);
+                        Check(fpsChurn >= 55 && fpsChurn <= 65,
+                            "Constantly changing surface keys fall back to ~60 FPS instead of -1 (got " + fpsChurn + ")");
+
+                        // Precomputed ETW filter status distinguishes OK / Fallback / Failed
+                        Check(FpsTracker.BuildFilterStatusText(0u, true, 5u, false, 0u, false) == "DXGI=OK D3D9=Failed DxgKrnl=Fallback",
+                            "BuildFilterStatusText distinguishes OK / Failed / Fallback per provider");
                     }
 
                     // Package 2 (v0.8.7): HWiNFO staleness, Dual NVIDIA PCI Bus ID matching, RTX 50 D3 sleep Hot Spot N/A

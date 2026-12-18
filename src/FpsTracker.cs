@@ -81,6 +81,7 @@ namespace TempPulse
         internal bool DxgiFilterApplied { get; private set; }
         internal bool D3d9FilterApplied { get; private set; }
         internal bool DxgKrnlFilterApplied { get; private set; }
+        internal string EtwFilterStatus { get; private set; }
         internal Action<uint, float> RawFrameRecorded;
 
         // Multi-surface / swapchain deduplication within the same foreground PID (zero-allocation, fixed 4 slots)
@@ -90,14 +91,23 @@ namespace TempPulse
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private long _surfWindowStartTick;
+        private int _surfUniqueChurnCount;
 
-        internal string GetFilterStatusText()
+        internal static string FormatProviderFilterState(uint status, bool filtered)
         {
-            if (!IsRunning) return null;
+            if (status != ERROR_SUCCESS) return "Failed";
+            return filtered ? "OK" : "Fallback";
+        }
+
+        internal static string BuildFilterStatusText(
+            uint dxgiStatus, bool dxgiFiltered,
+            uint d3d9Status, bool d3d9Filtered,
+            uint dxgStatus, bool dxgFiltered)
+        {
             return string.Format("DXGI={0} D3D9={1} DxgKrnl={2}",
-                DxgiFilterApplied ? "OK" : "Fallback",
-                D3d9FilterApplied ? "OK" : "Fallback",
-                DxgKrnlFilterApplied ? "OK" : "Fallback");
+                FormatProviderFilterState(dxgiStatus, dxgiFiltered),
+                FormatProviderFilterState(d3d9Status, d3d9Filtered),
+                FormatProviderFilterState(dxgStatus, dxgFiltered));
         }
 
         private bool _lowDirty;
@@ -423,6 +433,7 @@ namespace TempPulse
                 DxgiFilterApplied = dxgiStatus == ERROR_SUCCESS && dxgiFiltered;
                 D3d9FilterApplied = d3d9Status == ERROR_SUCCESS && d3d9Filtered;
                 DxgKrnlFilterApplied = dxgStatus == ERROR_SUCCESS && dxgFiltered;
+                EtwFilterStatus = BuildFilterStatusText(dxgiStatus, dxgiFiltered, d3d9Status, d3d9Filtered, dxgStatus, dxgFiltered);
 
                 if (dxgiStatus != ERROR_SUCCESS && d3d9Status != ERROR_SUCCESS && dxgStatus != ERROR_SUCCESS)
                 {
@@ -522,8 +533,11 @@ namespace TempPulse
                 long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
                 long freq = Stopwatch.Frequency;
                 int tier = isDxgi ? 1 : isD3d9 ? 2 : isDxg184 ? 3 : 4;
-                ulong surfaceKey = ReadSurfaceKey(eventRecordPtr);
-                float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey);
+                uint dxgiFlags;
+                ulong surfaceKey = ReadSurfaceAndFlags(eventRecordPtr, isDxgi, isD3d9, out dxgiFlags);
+                if (isDxgi && IsDxgiPresentTest(dxgiFlags))
+                    return;
+                float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u);
 
                 if (rawFrameMs >= 0.15f)
                 {
@@ -537,15 +551,29 @@ namespace TempPulse
             }
         }
 
-        private static ulong ReadSurfaceKey(IntPtr eventRecordPtr)
+        internal const uint DXGI_PRESENT_TEST = 0x00000001u;
+
+        internal static bool IsDxgiPresentTest(uint dxgiFlags)
         {
+            return (dxgiFlags & DXGI_PRESENT_TEST) != 0u;
+        }
+
+        private static ulong ReadSurfaceAndFlags(IntPtr eventRecordPtr, bool isDxgi, bool isD3d9, out uint dxgiFlags)
+        {
+            dxgiFlags = 0u;
             // x64 EVENT_RECORD: UserDataLength (ushort) @ offset 86, UserData (IntPtr) @ offset 96.
-            // First 8 bytes of UserData hold pIDXGISwapChain (DXGI 42/55), pSwapchain (D3D9 1), or hContext/Token (DxgKrnl 184/171).
+            // DXGI 42/55 UserData: [0..7] pIDXGISwapChain, [8..11] Flags (bit 0 = DXGI_PRESENT_TEST).
+            // D3D9 1 UserData: [0..7] pSwapchain.
+            // DxgKrnl 184/171 UserData[0..7] can be per-present Token/hContext (not a persistent swapchain), so surfaceKey stays 0.
+            if (!isDxgi && !isD3d9) return 0UL;
             ushort userDataLen = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 86));
             if (userDataLen < 8) return 0UL;
             IntPtr userDataPtr = Marshal.ReadIntPtr(eventRecordPtr, 96);
             if (userDataPtr == IntPtr.Zero) return 0UL;
-            return unchecked((ulong)Marshal.ReadInt64(userDataPtr, 0));
+            ulong key = unchecked((ulong)Marshal.ReadInt64(userDataPtr, 0));
+            if (isDxgi && userDataLen >= 12)
+                dxgiFlags = unchecked((uint)Marshal.ReadInt32(userDataPtr, 8));
+            return key;
         }
 
         private void ResetSurfaceTrackingLocked()
@@ -553,6 +581,7 @@ namespace TempPulse
             _primarySurface = 0UL;
             _primarySurfaceLastTick = 0;
             _surfWindowStartTick = 0;
+            _surfUniqueChurnCount = 0;
             for (int i = 0; i < _surfKeys.Length; i++)
             {
                 _surfKeys[i] = 0UL;
@@ -567,6 +596,7 @@ namespace TempPulse
             if (_surfWindowStartTick == 0 || (frameQpc - _surfWindowStartTick) >= freq)
             {
                 _surfWindowStartTick = frameQpc;
+                _surfUniqueChurnCount = 0;
                 for (int i = 0; i < _surfKeys.Length; i++)
                 {
                     if ((frameQpc - _surfLastTicks[i]) > freq * 2)
@@ -591,18 +621,33 @@ namespace TempPulse
                 if (_surfKeys[i] == 0UL && slot < 0) slot = i;
                 if (_surfLastTicks[i] < oldestTick) { oldestTick = _surfLastTicks[i]; oldestSlot = i; }
             }
+            bool isNewKey = false;
             if (slot < 0)
             {
                 slot = oldestSlot;
                 _surfCounts[slot] = 0;
+                isNewKey = true;
             }
-            if (_surfKeys[slot] != surfaceKey)
+            else if (_surfKeys[slot] != surfaceKey)
+            {
+                _surfCounts[slot] = 0;
+                isNewKey = true;
+            }
+            if (isNewKey)
             {
                 _surfKeys[slot] = surfaceKey;
-                _surfCounts[slot] = 0;
+                _surfUniqueChurnCount++;
             }
             _surfCounts[slot]++;
             _surfLastTicks[slot] = frameQpc;
+
+            // If surface keys are churning rapidly (e.g. non-persistent per-frame tokens, > 8 unique keys/sec),
+            // do not drop frames — fall back to accepting the stream cleanly.
+            if (_surfUniqueChurnCount > 8)
+            {
+                _primarySurface = 0UL;
+                return true;
+            }
 
             if (_primarySurface == 0UL)
             {
@@ -616,12 +661,9 @@ namespace TempPulse
                 return true;
             }
 
-            int primCount = 0;
-            for (int i = 0; i < _surfKeys.Length; i++)
-            {
-                if (_surfKeys[i] == _primarySurface) { primCount = _surfCounts[i]; break; }
-            }
-            if ((frameQpc - _primarySurfaceLastTick) > (freq * 15 / 10) || _surfCounts[slot] > primCount + 4)
+            // Keep the established primary surface locked while it is still active (never hijack a 60 FPS game
+            // for a 144 FPS helper/overlay surface). Switch only if the previous primary went silent (> 1.5s).
+            if ((frameQpc - _primarySurfaceLastTick) > (freq * 15 / 10))
             {
                 _primarySurface = surfaceKey;
                 _primarySurfaceLastTick = frameQpc;
@@ -639,8 +681,10 @@ namespace TempPulse
             _lowDirty = false;
         }
 
-        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey)
+        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u)
         {
+            if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
+                return 0f;
             long tierTimeout = freq * 2;
             float rawFrameMs = 0f;
             lock (_lock)

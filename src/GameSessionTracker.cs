@@ -252,6 +252,7 @@ namespace TempPulse
         private string _cachedProcName;
         private uint _failedPid;
         private double _failedPidNextRetrySec;
+        private double _lastObserveTimeSec = -1.0;
         internal Func<uint, string> ProcessNameResolver { get; set; }
 
         public GameSessionSummary LastCompleted
@@ -474,10 +475,14 @@ namespace TempPulse
 
             lock (_sync)
             {
-                // Long system sleep / suspend gap (> AltTabGraceSeconds): never merge pre-sleep and post-sleep sessions
-                if (_cur.Active && (nowSec - _cur.LastSeenTimeSec) > AltTabGraceSeconds)
+                // True system sleep / suspend gap: no ObserveSample poll ran for > AltTabGraceSeconds.
+                // Checking (_lastObserveTimeSec) instead of (_cur.LastSeenTimeSec) avoids wiping _cand
+                // during normal live back-to-back game transitions at 100/101/103/501 ms poll intervals.
+                bool sleepGap = _lastObserveTimeSec >= 0.0 && (nowSec - _lastObserveTimeSec) > AltTabGraceSeconds;
+                _lastObserveTimeSec = nowSec;
+                if (sleepGap)
                 {
-                    FinalizeCurrentLocked();
+                    if (_cur.Active) FinalizeCurrentLocked();
                     if (_cand.Active) _cand.Reset();
                 }
 
