@@ -40,9 +40,6 @@ $resourceNames = @(
     "IntelPCHThermal.bin", "LpcIO.bin", "DellSMM.bin", "LpcACPIEC.bin"
 )
 $resourcePaths = foreach ($name in $resourceNames) { Join-Path $root "src\res\$name" }
-$resourceArgs = foreach ($path in $resourcePaths) {
-    "/resource:$path,TempPulse." + [IO.Path]::GetFileName($path)
-}
 
 function Find-VitalsGit {
     $command = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -95,7 +92,22 @@ function Get-VitalsBuildId {
 $buildId = Get-VitalsBuildId
 Write-Host "Vitals build: $buildId"
 $stamp = Join-Path ([IO.Path]::GetTempPath()) ("Vitals-" + [Guid]::NewGuid().ToString("N") + ".cs")
+$resTemp = Join-Path ([IO.Path]::GetTempPath()) ("VitalsRes-" + [Guid]::NewGuid().ToString("N"))
 try {
+    [void](New-Item -ItemType Directory -Path $resTemp -Force)
+    $resourceArgs = foreach ($path in $resourcePaths) {
+        $name = [IO.Path]::GetFileName($path)
+        $outDeflate = Join-Path $resTemp ($name + ".deflate")
+        $rawBytes = [IO.File]::ReadAllBytes($path)
+        $fs = [IO.File]::Create($outDeflate)
+        try {
+            $ds = New-Object IO.Compression.DeflateStream($fs, [IO.Compression.CompressionLevel]::Optimal, $true)
+            try { $ds.Write($rawBytes, 0, $rawBytes.Length) } finally { $ds.Dispose() }
+        } finally {
+            $fs.Dispose()
+        }
+        "/resource:$outDeflate,TempPulse.$name.deflate"
+    }
     $code = 'namespace TempPulse { internal static partial class HardwareReport { static partial void ReadBuildId(ref string id) { id = "' + $buildId + '"; } } }'
     [IO.File]::WriteAllText($stamp, $code, [Text.Encoding]::ASCII)
     $sources += $stamp
@@ -122,6 +134,7 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
+    if (Test-Path -LiteralPath $resTemp) { Remove-Item -LiteralPath $resTemp -Recurse -Force }
 }
 
 $info = Get-Item $outExe

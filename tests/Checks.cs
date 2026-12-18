@@ -2006,6 +2006,32 @@ class Checks
                         "HardwareReport suppresses MR11 wake-up hint when MR1 is missing");
                     UiText.English = false;
 
+                    // Lossless Deflate decompression of embedded PawnIO modules (null safety + byte-for-byte roundtrip)
+                    Check(PawnIoRapl.DecompressModule(null) == null, "DecompressModule handles null stream safely");
+                    string[] pawnBins = {
+                        "IntelMSR.bin", "AMDFamily17.bin", "SmbusI801.bin", "SmbusPIIX4.bin",
+                        "IntelPCHThermal.bin", "LpcIO.bin", "DellSMM.bin", "LpcACPIEC.bin"
+                    };
+                    string resDir = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "src", "res");
+                    if (System.IO.Directory.Exists(resDir))
+                    {
+                        for (int bi = 0; bi < pawnBins.Length; bi++)
+                        {
+                            string binPath = System.IO.Path.Combine(resDir, pawnBins[bi]);
+                            byte[] raw = System.IO.File.ReadAllBytes(binPath);
+                            using (var cmp = new System.IO.MemoryStream())
+                            {
+                                using (var ds = new System.IO.Compression.DeflateStream(cmp, System.IO.Compression.CompressionLevel.Optimal, true))
+                                    ds.Write(raw, 0, raw.Length);
+                                cmp.Position = 0;
+                                byte[] dec = PawnIoRapl.DecompressModule(cmp);
+                                bool eq = dec != null && dec.Length == raw.Length;
+                                for (int k = 0; eq && k < raw.Length; k++) if (dec[k] != raw[k]) eq = false;
+                                Check(eq, "Deflate lossless roundtrip matches signed " + pawnBins[bi]);
+                            }
+                        }
+                    }
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try

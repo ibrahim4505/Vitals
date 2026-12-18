@@ -1014,7 +1014,7 @@ namespace TempPulse
             if (h == IntPtr.Zero || h == INVALID_HANDLE_VALUE)
                 return false;
 
-            byte[] mod = LoadEmbeddedModule("DellSMM.bin");
+            byte[] mod = PawnIoRapl.LoadEmbeddedModule("DellSMM.bin");
             if (mod == null || mod.Length == 0)
             {
                 CloseHandle(h);
@@ -1437,36 +1437,6 @@ namespace TempPulse
         }
 
         #endregion
-
-        private static byte[] LoadEmbeddedModule(string suffix)
-        {
-            try
-            {
-                Assembly asm = Assembly.GetExecutingAssembly();
-                string[] names = asm.GetManifestResourceNames();
-                for (int i = 0; i < names.Length; i++)
-                {
-                    if (names[i].EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                    {
-                        using (Stream s = asm.GetManifestResourceStream(names[i]))
-                        {
-                            if (s == null) return null;
-                            byte[] data = new byte[s.Length];
-                            int read = 0;
-                            while (read < data.Length)
-                            {
-                                int n = s.Read(data, read, data.Length - read);
-                                if (n <= 0) break;
-                                read += n;
-                            }
-                            return data;
-                        }
-                    }
-                }
-            }
-            catch { }
-            return null;
-        }
 
         public void Dispose()
         {

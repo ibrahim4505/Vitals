@@ -256,12 +256,32 @@ namespace TempPulse
             }
         }
 
-        private static byte[] LoadEmbeddedModule(string suffix)
+        internal static byte[] DecompressModule(Stream compressed)
+        {
+            if (compressed == null) return null;
+            using (var ds = new System.IO.Compression.DeflateStream(compressed, System.IO.Compression.CompressionMode.Decompress, true))
+            using (var ms = new MemoryStream(32768))
+            {
+                ds.CopyTo(ms);
+                return ms.ToArray();
+            }
+        }
+
+        internal static byte[] LoadEmbeddedModule(string suffix)
         {
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
                 string[] names = asm.GetManifestResourceNames();
+                string deflateSuffix = suffix + ".deflate";
+                for (int i = 0; i < names.Length; i++)
+                {
+                    if (names[i].EndsWith(deflateSuffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        using (Stream s = asm.GetManifestResourceStream(names[i]))
+                            return DecompressModule(s);
+                    }
+                }
                 for (int i = 0; i < names.Length; i++)
                 {
                     if (names[i].EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
@@ -269,15 +289,11 @@ namespace TempPulse
                         using (Stream s = asm.GetManifestResourceStream(names[i]))
                         {
                             if (s == null) return null;
-                            byte[] data = new byte[s.Length];
-                            int read = 0;
-                            while (read < data.Length)
+                            using (var ms = new MemoryStream((int)s.Length))
                             {
-                                int n = s.Read(data, read, data.Length - read);
-                                if (n <= 0) break;
-                                read += n;
+                                s.CopyTo(ms);
+                                return ms.ToArray();
                             }
-                            return data;
                         }
                     }
                 }
