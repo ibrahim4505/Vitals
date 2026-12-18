@@ -1854,12 +1854,12 @@ class Checks
                     string omenEn = HardwareReport.Format(omenSnap, omenInfo, "11 (build 26300)");
                     Check(omenEn.Contains("AMD Ryzen 7 8845HS with Radeon 780M Graphics"),
                         "AMD Ryzen w/ Radeon CPU name is preserved instead of masked to --");
-                    Check(omenEn.Contains("DDR5 RAM sensor wake-up (MR11)"),
-                        "MR11 non-zero page diagnostic suggests opt-in MR11 wake-up setting (EN)");
+                    Check(omenEn.Contains("Try enabling RAM temperature sensor"),
+                        "MR11 non-zero page diagnostic suggests plain-language RAM wake-up option (EN)");
                     UiText.English = false;
                     string omenTr = HardwareReport.Format(omenSnap, omenInfo, "11 (build 26300)");
-                    Check(omenTr.Contains("DDR5 RAM sensör uyandırma (MR11)"),
-                        "MR11 non-zero page diagnostic suggests opt-in MR11 wake-up setting (TR)");
+                    Check(omenTr.Contains("RAM sıcaklık sensörünü etkinleştirmeyi dene"),
+                        "MR11 non-zero page diagnostic suggests plain-language RAM wake-up option (TR)");
 
                     // Path injection with "w/" still rejected
                     omenSnap.Cpu.Name = "AMD w/ /etc/passwd";
@@ -1867,60 +1867,76 @@ class Checks
                     Check(badCpu.Contains("CPU                    --"),
                         "slash path after w/ is still masked to --");
 
-                    // AllowDdr5Mr11Reset defaults to false and persists across SaveTo/LoadFrom
+                    // Ddr5RamWakeMode defaults to Auto, persists cleanly, and migrates v0.8.5 AllowDdr5Mr11Reset safely
                     var defSet = new AppSettings();
-                    Check(!defSet.AllowDdr5Mr11Reset, "AllowDdr5Mr11Reset defaults to false");
+                    Check(defSet.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto, "Ddr5RamWakeMode defaults to Auto");
                     string tmpMr11Ini = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_mr11_" + Guid.NewGuid().ToString("N") + ".ini");
                     try
                     {
-                        defSet.AllowDdr5Mr11Reset = true;
-                        Check(defSet.SaveTo(tmpMr11Ini), "AllowDdr5Mr11Reset saves cleanly");
-                        var loadedMr11 = AppSettings.LoadFrom(tmpMr11Ini, false, false);
-                        Check(loadedMr11.AllowDdr5Mr11Reset, "AllowDdr5Mr11Reset loads back as true");
+                        // Auto on verified FA506NC saves as Auto and stays read-only when copied to another PC
+                        Check(defSet.SaveTo(tmpMr11Ini), "Ddr5RamWakeMode=Auto saves cleanly");
+                        var copiedAuto = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(copiedAuto.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto &&
+                            PawnIoRamTemp.ResolveMr11Page0Reset(copiedAuto.Ddr5RamWakeMode, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC") &&
+                            !PawnIoRamTemp.ResolveMr11Page0Reset(copiedAuto.Ddr5RamWakeMode, "HP", "HP OMEN Gaming Laptop 17-db0xxx"),
+                            "Saved Auto mode works on verified FA506NC and stays read-only if copied to unverified PC");
+
+                        // Explicit Disabled overrides verified hardware allowlist
+                        defSet.Ddr5RamWakeMode = Ddr5RamWakeMode.Disabled;
+                        Check(defSet.SaveTo(tmpMr11Ini), "Ddr5RamWakeMode=Disabled saves cleanly");
+                        var loadedDis = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(loadedDis.Ddr5RamWakeMode == Ddr5RamWakeMode.Disabled &&
+                            !PawnIoRamTemp.ResolveMr11Page0Reset(loadedDis.Ddr5RamWakeMode, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
+                            "Explicit Ddr5RamWakeMode=Disabled overrides verified FA506NC allowlist");
+
+                        // Explicit Enabled persists and enables unverified DDR5 host
+                        defSet.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
+                        Check(defSet.SaveTo(tmpMr11Ini), "Ddr5RamWakeMode=Enabled saves cleanly");
+                        var loadedEn = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(loadedEn.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled &&
+                            PawnIoRamTemp.ResolveMr11Page0Reset(loadedEn.Ddr5RamWakeMode, "HP", "HP OMEN Gaming Laptop 17-db0xxx"),
+                            "Explicit Ddr5RamWakeMode=Enabled enables opt-in host");
+
+                        // Legacy v0.8.5 upgrade: AllowDdr5Mr11Reset=False maps to Auto (does not break FA506NC)
+                        System.IO.File.WriteAllText(tmpMr11Ini, "Version=6\r\nAllowDdr5Mr11Reset=False\r\n");
+                        var v085Default = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(v085Default.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto &&
+                            PawnIoRamTemp.ResolveMr11Page0Reset(v085Default.Ddr5RamWakeMode, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
+                            "v0.8.5 default AllowDdr5Mr11Reset=False migrates to Auto without breaking FA506NC");
+
+                        // Legacy v0.8.5 upgrade: AllowDdr5Mr11Reset=True maps to Enabled (keeps HP OMEN opt-in)
+                        System.IO.File.WriteAllText(tmpMr11Ini, "Version=6\r\nAllowDdr5Mr11Reset=True\r\n");
+                        var v085OptIn = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(v085OptIn.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled,
+                            "v0.8.5 AllowDdr5Mr11Reset=True migrates to Enabled");
+
+                        // Explicit Ddr5RamWakeMode wins over legacy key regardless of INI line order
+                        System.IO.File.WriteAllText(tmpMr11Ini, "Version=6\r\nDdr5RamWakeMode=Disabled\r\nAllowDdr5Mr11Reset=True\r\n");
+                        var explicitWins = AppSettings.LoadFrom(tmpMr11Ini, false, false);
+                        Check(explicitWins.Ddr5RamWakeMode == Ddr5RamWakeMode.Disabled,
+                            "Explicit Ddr5RamWakeMode wins over legacy AllowDdr5Mr11Reset regardless of order");
                     }
                     finally
                     {
                         try { if (System.IO.File.Exists(tmpMr11Ini)) System.IO.File.Delete(tmpMr11Ini); } catch { }
                     }
 
-                    // Live toggle never clears permanent _mr11WriteHalted safety lock
+                    // Live toggle never clears permanent _mr11WriteHalted safety lock or _mr11TriedMask
                     using (var rt = new PawnIoRamTemp(true, 2, false))
                     {
                         var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                         var fHalted = typeof(PawnIoRamTemp).GetField("_mr11WriteHalted", bf);
                         var fScan = typeof(PawnIoRamTemp).GetField("_scanComplete", bf);
+                        var fTried = typeof(PawnIoRamTemp).GetField("_mr11TriedMask", bf);
                         fHalted.SetValue(rt, true);
                         fScan.SetValue(rt, true);
+                        fTried.SetValue(rt, (byte)0x01);
                         rt.SetAllowMr11Page0Reset(true);
-                        Check((bool)fHalted.GetValue(rt) && (bool)fScan.GetValue(rt),
-                            "SetAllowMr11Page0Reset(true) never clears permanent _mr11WriteHalted lock");
+                        Check((bool)fHalted.GetValue(rt) && (bool)fScan.GetValue(rt) && (byte)fTried.GetValue(rt) == 0x01,
+                            "SetAllowMr11Page0Reset(true) never clears _mr11WriteHalted or _mr11TriedMask");
                     }
 
-                    // MR11 Finding 1: Explicit False overrides verified allowlist (ASUS FA506NC), while unset preserves auto-enable
-                    Check(PawnIoRamTemp.ResolveMr11Page0Reset(false, false, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
-                        "Verified ASUS FA506NC keeps auto MR11 reset when setting is not explicitly present");
-                    Check(!PawnIoRamTemp.ResolveMr11Page0Reset(false, true, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
-                        "Explicit AllowDdr5Mr11Reset=False disables MR11 reset even on ASUS FA506NC");
-                    Check(!PawnIoRamTemp.ResolveMr11Page0Reset(false, false, "HP", "HP OMEN Gaming Laptop 17-db0xxx"),
-                        "Unverified DDR5 host stays read-only when setting is unset");
-                    string tmpExplicitIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_mr11_exp_" + Guid.NewGuid().ToString("N") + ".ini");
-                    try
-                    {
-                        System.IO.File.WriteAllText(tmpExplicitIni, "Version=6\r\n");
-                        var unsetLoaded = AppSettings.LoadFrom(tmpExplicitIni, false, false);
-                        Check(!unsetLoaded.HasExplicitDdr5Mr11Setting && !unsetLoaded.AllowDdr5Mr11Reset,
-                            "Missing AllowDdr5Mr11Reset key marks HasExplicitDdr5Mr11Setting=false");
-                        System.IO.File.WriteAllText(tmpExplicitIni, "Version=6\r\nAllowDdr5Mr11Reset=False\r\n");
-                        var explicitOff = AppSettings.LoadFrom(tmpExplicitIni, false, false);
-                        Check(explicitOff.HasExplicitDdr5Mr11Setting && !explicitOff.AllowDdr5Mr11Reset,
-                            "Explicit AllowDdr5Mr11Reset=False marks HasExplicitDdr5Mr11Setting=true");
-                    }
-                    finally
-                    {
-                        try { if (System.IO.File.Exists(tmpExplicitIni)) System.IO.File.Delete(tmpExplicitIni); } catch { }
-                    }
-
-                    // MR11 Finding 2: Partial bank (1/2 DIMMs detected, _partialScans exhausted) re-arms partial scan on live enable
+                    // Partial bank (1/2 DIMMs detected, _partialScans exhausted) re-arms partial scan while preserving _mr11TriedMask
                     using (var rtPart = new PawnIoRamTemp(true, 2, false))
                     {
                         var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -1939,12 +1955,13 @@ class Checks
                         slotsList.Add(slot0);
                         fPartial.SetValue(rtPart, 2);
                         fLastScan.SetValue(rtPart, System.Diagnostics.Stopwatch.GetTimestamp());
-                        fTried.SetValue(rtPart, (byte)0x02);
+                        fTried.SetValue(rtPart, (byte)0x01); // 0x50 already tried; 0x51 untried
                         fHalted.SetValue(rtPart, false);
+                        rtPart.SetAllowMr11Page0Reset(false);
                         rtPart.SetAllowMr11Page0Reset(true);
                         Check(slotsList.Count == 1 && (int)fPartial.GetValue(rtPart) == 0 &&
-                            (long)fLastScan.GetValue(rtPart) == 0L && (byte)fTried.GetValue(rtPart) == 0,
-                            "Live MR11 enable re-arms exhausted partial bank scan without discarding known slot");
+                            (long)fLastScan.GetValue(rtPart) == 0L && (byte)fTried.GetValue(rtPart) == 0x01,
+                            "Live MR11 enable re-arms exhausted partial scan without clearing known slot or _mr11TriedMask");
                         // When all expected DIMMs are already detected, live enable does not re-arm scan
                         object slot1 = Activator.CreateInstance(slotType);
                         slotType.GetField("Address").SetValue(slot1, (byte)0x51);
@@ -1976,7 +1993,7 @@ class Checks
                         SmbusDetail = "0x50:mr0=0x00,mr1=0x00,mr11=0x08",
                         Pch = "non-intel"
                     }, "11 (build 26300)");
-                    Check(!mr11Bad08.Contains("DDR5 RAM sensor wake-up (MR11)"),
+                    Check(!mr11Bad08.Contains("Try enabling RAM temperature sensor"),
                         "HardwareReport suppresses MR11 wake-up hint when MR11=0x08");
                     string mr11NoMr1 = HardwareReport.Format(omenSnap, new ReportState
                     {
@@ -1985,7 +2002,7 @@ class Checks
                         SmbusDetail = "0x50:mr0=0x00,mr11=0x03",
                         Pch = "non-intel"
                     }, "11 (build 26300)");
-                    Check(!mr11NoMr1.Contains("DDR5 RAM sensor wake-up (MR11)"),
+                    Check(!mr11NoMr1.Contains("Try enabling RAM temperature sensor"),
                         "HardwareReport suppresses MR11 wake-up hint when MR1 is missing");
                     UiText.English = false;
 

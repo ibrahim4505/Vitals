@@ -42,6 +42,13 @@ namespace TempPulse
         Device = 8
     }
 
+    public enum Ddr5RamWakeMode
+    {
+        Auto = 0,
+        Enabled = 1,
+        Disabled = 2
+    }
+
     public sealed class AppSettings
     {
         public static readonly int[] AllowedWarnThresholds = { 70, 75, 80, 85, 90, 95, 96, 97, 98, 99 };
@@ -96,8 +103,7 @@ namespace TempPulse
         public bool StartMinimized { get; set; }
         public bool CloseToTray { get; set; }
         public bool SkipAdminPrompt { get; set; }
-        public bool AllowDdr5Mr11Reset { get; set; }
-        internal bool HasExplicitDdr5Mr11Setting { get; set; }
+        public Ddr5RamWakeMode Ddr5RamWakeMode { get; set; }
 
         // Granular HUD metric visibility toggles (Default: ONLY FPS on fresh start)
         public bool ShowFps { get; set; }
@@ -173,7 +179,7 @@ namespace TempPulse
             StartMinimized = false;
             CloseToTray = true;
             SkipAdminPrompt = false;
-            AllowDdr5Mr11Reset = false;
+            Ddr5RamWakeMode = Ddr5RamWakeMode.Auto;
 
             // Fresh start: ONLY FPS enabled by default
             HudOrder = new List<HudSection>(9);
@@ -486,6 +492,7 @@ namespace TempPulse
             var s = new AppSettings();
             int version = 1;
             bool hasMultiTrayKeys = false;
+            bool hasExplicitWakeMode = false;
             int rawTrayStyle = -1;
             try
             {
@@ -588,10 +595,19 @@ namespace TempPulse
                         s.CloseToTray = boolVal;
                     else if (key == "SkipAdminPrompt" && bool.TryParse(val, out boolVal))
                         s.SkipAdminPrompt = boolVal;
-                    else if (key == "AllowDdr5Mr11Reset" && bool.TryParse(val, out boolVal))
+                    else if (key == "Ddr5RamWakeMode")
                     {
-                        s.AllowDdr5Mr11Reset = boolVal;
-                        s.HasExplicitDdr5Mr11Setting = true;
+                        Ddr5RamWakeMode wm;
+                        if (Enum.TryParse(val, true, out wm) && (wm == Ddr5RamWakeMode.Auto || wm == Ddr5RamWakeMode.Enabled || wm == Ddr5RamWakeMode.Disabled))
+                        {
+                            s.Ddr5RamWakeMode = wm;
+                            hasExplicitWakeMode = true;
+                        }
+                    }
+                    else if (key == "AllowDdr5Mr11Reset" && !hasExplicitWakeMode && bool.TryParse(val, out boolVal))
+                    {
+                        // v0.8.5 wrote AllowDdr5Mr11Reset=False by default; treat False as Auto so verified hosts keep working.
+                        if (boolVal) s.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
                     }
                     else if (key == "ShowFps" && bool.TryParse(val, out boolVal))
                         s.ShowFps = boolVal;
@@ -755,7 +771,7 @@ namespace TempPulse
                     "StartMinimized=" + StartMinimized + Environment.NewLine +
                     "CloseToTray=" + CloseToTray + Environment.NewLine +
                     "SkipAdminPrompt=" + SkipAdminPrompt + Environment.NewLine +
-                    "AllowDdr5Mr11Reset=" + AllowDdr5Mr11Reset + Environment.NewLine +
+                    "Ddr5RamWakeMode=" + Ddr5RamWakeMode + Environment.NewLine +
                     "ShowFps=" + ShowFps + Environment.NewLine +
                     "ShowFps1Percent=" + ShowFps1Percent + Environment.NewLine +
                     "ShowFrametimeGraph=" + ShowFrametimeGraph + Environment.NewLine +

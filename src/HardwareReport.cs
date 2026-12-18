@@ -469,8 +469,8 @@ namespace TempPulse
                 IsEligibleMr11WakeupDetail(info.SmbusDetail);
             if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2"))
                 note("RAM", mr11PageNonZero ?
-                    (en ? "DDR5 module appears to be on a non-zero page. You can try enabling DDR5 RAM sensor wake-up (MR11) in App Settings."
-                        : "DDR5 modülü sayfa 0 dışında görünüyor. Uygulama Ayarları → DDR5 RAM sensör uyandırma (MR11) seçeneğini açarak deneyebilirsin.")
+                    (en ? "DDR5 module appears to be on a non-zero page. You can use \"Try enabling RAM temperature sensor\" in App Settings."
+                        : "DDR5 modülü sayfa 0 dışında görünüyor. Uygulama Ayarları içindeki \"RAM sıcaklık sensörünü etkinleştirmeyi dene\" seçeneğini kullanabilirsin.")
                     : ThermalHint(info.Smbus, en));
             int diagRamDetected = Math.Max(info.Slots, s.RamDetectedCount);
             int diagRamValid = s.RamTempAvailable ? (s.RamValidCount > 0 ? s.RamValidCount : diagRamDetected) : 0;

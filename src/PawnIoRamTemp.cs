@@ -81,6 +81,7 @@ namespace TempPulse
         public string StickyWriteError { get; private set; }
         internal bool IsDdr5;
         internal bool AllowMr11Page0Reset;
+        internal bool HasEligibleMr11Page { get; private set; }
         private byte _mr11TriedMask;
         private bool _mr11WriteHalted;
 
@@ -115,9 +116,11 @@ namespace TempPulse
                 string.Equals(m, "FA506NC", StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static bool ResolveMr11Page0Reset(bool settingValue, bool hasExplicitSetting, string vendor, string model)
+        internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string vendor, string model)
         {
-            return hasExplicitSetting ? settingValue : (settingValue || IsVerifiedMr11ResetHardware(vendor, model));
+            if (mode == Ddr5RamWakeMode.Enabled) return true;
+            if (mode == Ddr5RamWakeMode.Disabled) return false;
+            return IsVerifiedMr11ResetHardware(vendor, model);
         }
 
         private static string CollapseSpaces(string s)
@@ -289,6 +292,7 @@ namespace TempPulse
             }
 
             bool scanException = false;
+            bool eligibleMr11Found = false;
             int addrAckCount = 0;
             int lastIoError = 0;
             string probeNote = null;
@@ -321,6 +325,9 @@ namespace TempPulse
                         if (ack) addrAckCount++;
                         if (probeNote == null && note != null) probeNote = note;
                         if (ioErr != 0) lastIoError = ioErr;
+                        if (!AllowMr11Page0Reset && !_mr11WriteHalted && (_mr11TriedMask & (1 << (addr - 0x50))) == 0 &&
+                            HardwareReport.IsEligibleMr11WakeupDetail(note))
+                            eligibleMr11Found = true;
                     }
                 }
 
@@ -337,6 +344,7 @@ namespace TempPulse
                 }
 
                 _scanComplete = true;
+                HasEligibleMr11Page = eligibleMr11Found && !AllowMr11Page0Reset && !_mr11WriteHalted;
                 if (partial) _lastReadTicks = 0;
                 else if (_lastMaxTemp > 0f)
                     _lastGoodTicks = _lastReadTicks = Stopwatch.GetTimestamp();
@@ -346,6 +354,7 @@ namespace TempPulse
                 scanException = true;
                 if (!partial) _slots.Clear();
                 _scanComplete = true;
+                HasEligibleMr11Page = false;
             }
             finally
             {
@@ -403,10 +412,11 @@ namespace TempPulse
             _mr11TriedMask = 0;
         }
 
-        // Live toggle from App Settings: never clears _mr11WriteHalted or StickyWriteError.
+        // Live toggle: never clears _mr11WriteHalted, StickyWriteError, or _mr11TriedMask.
         internal void SetAllowMr11Page0Reset(bool allow)
         {
             AllowMr11Page0Reset = allow;
+            if (allow) HasEligibleMr11Page = false;
             if (!allow || _mr11WriteHalted || !IsDdr5) return;
             if (_slots.Count == 0)
             {
@@ -414,14 +424,12 @@ namespace TempPulse
                 _emptyScans = 0;
                 _lastAttachTicks = 0;
                 _retryBusAt = 0;
-                _mr11TriedMask = 0;
             }
             else if (_slots.Count < ExpectedModules)
             {
                 _partialScans = 0;
                 _lastScanTicks = 0;
                 _retryBusAt = 0;
-                _mr11TriedMask = 0;
             }
         }
 

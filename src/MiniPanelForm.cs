@@ -2025,7 +2025,8 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            int c5H = 460 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18);
+            bool showRamWake = _engine != null && _engine.CanOfferDdr5RamSensorWake && _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto;
+            int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18) + (showRamWake ? 40 : 0);
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
             iy = c5.Y + 14;
@@ -2123,16 +2124,38 @@ namespace TempPulse
                 _settings.Save();
                 Invalidate();
             });
-            iy += 32;
-            DrawToggleRow(g, "set_ddr5_mr11", ix, iw, UiText.Get("DDR5 RAM sensör uyandırma (MR11)"), _settings.AllowDdr5Mr11Reset, iy, () =>
+            if (showRamWake)
             {
-                _settings.AllowDdr5Mr11Reset = !_settings.AllowDdr5Mr11Reset;
-                _settings.HasExplicitDdr5Mr11Setting = true;
-                _settings.Save();
-                if (_engine != null) _engine.SetAllowDdr5Mr11Reset(_settings.AllowDdr5Mr11Reset);
-                if (_onSettingsChanged != null) _onSettingsChanged();
-                Invalidate();
-            });
+                iy += 36;
+                Rectangle wakeR = new Rectangle(ix, iy, iw, 30);
+                bool wakeHov = _hoveredButtonId == "set_ram_wake";
+                PanelDashboardRenderer.FillRoundRect(g, wakeR, 8f,
+                    wakeHov ? BgHover : BgSub,
+                    wakeHov ? Accent : BorderCol, 1f);
+                using (SolidBrush wb = new SolidBrush(wakeHov ? Accent : TextPrimary))
+                using (StringFormat wsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(UiText.Get("RAM sıcaklık sensörünü etkinleştirmeyi dene"), _fUi, wb, wakeR, wsf);
+                _buttons.Add(new HitButton
+                {
+                    Id = "set_ram_wake",
+                    Bounds = wakeR,
+                    IsContent = true,
+                    OnClick = () =>
+                    {
+                        bool en = UiText.English;
+                        string msg = en
+                            ? "Your DDR5 memory temperature sensor appears to be hidden by default.\n\nVitals can try a one-time safe page switch to make the sensor readable. RAM frequency, voltage, and timings are never changed.\n\nContinue?"
+                            : "DDR5 bellek modülünün sıcaklık sensörü varsayılan olarak gizli görünüyor.\n\nVitals, sensörü görünür hâle getirmek için tek seferlik güvenli bir okuma sayfası geçişi deneyebilir. RAM frekansı, voltajı veya zamanlamaları değişmez.\n\nDevam edilsin mi?";
+                        if (MessageBox.Show(this, msg, UiText.Get("RAM sıcaklık sensörünü etkinleştirmeyi dene"),
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                        _settings.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
+                        _settings.Save();
+                        if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Enabled);
+                        if (_onSettingsChanged != null) _onSettingsChanged();
+                        Invalidate();
+                    }
+                });
+            }
 
             y += c5H + 18;
             return y - startY;

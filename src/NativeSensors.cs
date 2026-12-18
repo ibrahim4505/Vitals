@@ -798,9 +798,9 @@ namespace TempPulse
             public List<string> LogicalRoots = new List<string>();
         }
 
-        public bool AllowDdr5Mr11ResetEffective { get { return _ramTempReader != null && _ramTempReader.AllowMr11Page0Reset; } }
+        public bool CanOfferDdr5RamSensorWake { get { return _ramTempReader != null && _ramTempReader.HasEligibleMr11Page; } }
 
-        public NativeSensorEngine(bool allowDdr5Mr11Reset = false, bool hasExplicitDdr5Mr11Setting = false)
+        public NativeSensorEngine(Ddr5RamWakeMode ddr5RamWakeMode = Ddr5RamWakeMode.Auto)
         {
             _isAdmin = CheckIsAdmin();
             _pawnIo = new PawnIoRapl();
@@ -828,7 +828,7 @@ namespace TempPulse
             DetectCpuTdpProfile();
             DetectRamSpec();
             bool isDdr5 = string.Equals(Snapshot.RamType, "DDR5", StringComparison.OrdinalIgnoreCase);
-            bool allowMr11 = PawnIoRamTemp.ResolveMr11Page0Reset(allowDdr5Mr11Reset, hasExplicitDdr5Mr11Setting, _wmiVendor, _wmiModel);
+            bool allowMr11 = PawnIoRamTemp.ResolveMr11Page0Reset(ddr5RamWakeMode, _wmiVendor, _wmiModel);
             _ramTempReader = new PawnIoRamTemp(isDdr5, Math.Min(8, _installedDimms), allowMr11);
             Snapshot.Cpu = new SensorMetric("cpu", "CPU", _cpuName);
 
@@ -1125,12 +1125,12 @@ namespace TempPulse
             }
         }
 
-        public void SetAllowDdr5Mr11Reset(bool enabled)
+        public void SetDdr5RamWakeMode(Ddr5RamWakeMode mode)
         {
             lock (_pollDisposeLock)
             {
                 if (_disposed || _ramTempReader == null) return;
-                _ramTempReader.SetAllowMr11Page0Reset(enabled);
+                _ramTempReader.SetAllowMr11Page0Reset(PawnIoRamTemp.ResolveMr11Page0Reset(mode, _wmiVendor, _wmiModel));
             }
         }
 
