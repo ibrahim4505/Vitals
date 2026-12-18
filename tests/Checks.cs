@@ -2106,6 +2106,24 @@ class Checks
                     Check(!FpsTracker.ShouldReclaimExistingSession("Vitals_ETW_FPS_5", 5, true, 0u, emptyGuidProps),
                         "Unverified Guid.Empty session is NEVER stopped");
 
+                    // Sleep-resume stale _traceHandle / _sessionHandle cleanup: never stops active session, double-close safe
+                    ulong thActive = 1234UL, shActive = 5678UL;
+                    int activeClosed = 0, activeStopped = 0;
+                    Check(!FpsTracker.CleanupStaleHandles(true, false, ref thActive, ref shActive,
+                        _ => activeClosed++, _ => activeStopped++) &&
+                        activeClosed == 0 && activeStopped == 0 && thActive == 1234UL && shActive == 5678UL,
+                        "CleanupStaleHandles NEVER closes handles of an actively running ETW session");
+                    ulong thStale = 1234UL, shStale = 5678UL;
+                    int staleClosed = 0, staleStopped = 0;
+                    Check(FpsTracker.CleanupStaleHandles(false, false, ref thStale, ref shStale,
+                        _ => staleClosed++, _ => staleStopped++) &&
+                        staleClosed == 1 && staleStopped == 1 && thStale == ulong.MaxValue && shStale == 0UL,
+                        "CleanupStaleHandles closes stale _traceHandle and _sessionHandle once before resume restart");
+                    Check(!FpsTracker.CleanupStaleHandles(false, false, ref thStale, ref shStale,
+                        _ => staleClosed++, _ => staleStopped++) &&
+                        staleClosed == 1 && staleStopped == 1,
+                        "CleanupStaleHandles is idempotent and double-close safe");
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try

@@ -98,7 +98,41 @@ namespace TempPulse
         public void OnSystemResume()
         {
             if (_disposed || IsRunning || RequiresAdmin) return;
+            CleanupStaleHandles(IsRunning, _disposed, ref _traceHandle, ref _sessionHandle,
+                th => { try { CloseTrace(th); } catch { } },
+                sh => StopSessionHandle(sh));
+            try
+            {
+                if (_traceThread != null && _traceThread.IsAlive)
+                    _traceThread.Join(200);
+            }
+            catch { }
+            _traceThread = null;
+            ReleaseOwnerMutex();
             StartSession();
+        }
+
+        internal static bool CleanupStaleHandles(
+            bool isRunning, bool disposed, ref ulong traceHandle, ref ulong sessionHandle,
+            Action<ulong> closeTrace, Action<ulong> stopSession)
+        {
+            if (isRunning || disposed) return false;
+            bool cleaned = false;
+            if (traceHandle != ulong.MaxValue)
+            {
+                ulong th = traceHandle;
+                traceHandle = ulong.MaxValue;
+                if (closeTrace != null) closeTrace(th);
+                cleaned = true;
+            }
+            if (sessionHandle != 0)
+            {
+                ulong sh = sessionHandle;
+                sessionHandle = 0;
+                if (stopSession != null) stopSession(sh);
+                cleaned = true;
+            }
+            return cleaned;
         }
 
         public int GetCurrentFps()
@@ -538,6 +572,11 @@ namespace TempPulse
         {
             ulong handle = _sessionHandle;
             _sessionHandle = 0;
+            return StopSessionHandle(handle);
+        }
+
+        private bool StopSessionHandle(ulong handle)
+        {
             if (handle == 0) return false;
             try
             {
