@@ -473,9 +473,14 @@ namespace TempPulse
             if (data == null || data.Length < 200 * 1024 || data.Length > 25 * 1024 * 1024) return false;
             if (data[0] != (byte)'M' || data[1] != (byte)'Z') return false;
             int peOffset = BitConverter.ToInt32(data, 0x3C);
-            if (peOffset < 0x40 || peOffset + 6 >= data.Length) return false;
-            return data[peOffset] == (byte)'P' && data[peOffset + 1] == (byte)'E' &&
-                   data[peOffset + 2] == 0 && data[peOffset + 3] == 0;
+            if (peOffset < 0x40 || peOffset + 26 >= data.Length) return false;
+            if (data[peOffset] != (byte)'P' || data[peOffset + 1] != (byte)'E' ||
+                data[peOffset + 2] != 0 || data[peOffset + 3] != 0)
+                return false;
+            // Verify COFF Machine == IMAGE_FILE_MACHINE_AMD64 (0x8664) and Optional Header Magic == PE32+ (0x020B)
+            ushort machine = BitConverter.ToUInt16(data, peOffset + 4);
+            ushort optMagic = BitConverter.ToUInt16(data, peOffset + 24);
+            return machine == 0x8664 && optMagic == 0x020B;
         }
 
         internal static UpdateInfo ParseReleaseJson(string json)

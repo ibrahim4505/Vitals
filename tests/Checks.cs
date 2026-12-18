@@ -631,6 +631,8 @@ class Checks
         fakePe[0] = (byte)'M'; fakePe[1] = (byte)'Z';
         BitConverter.GetBytes(0x80).CopyTo(fakePe, 0x3C);
         fakePe[0x80] = (byte)'P'; fakePe[0x81] = (byte)'E';
+        BitConverter.GetBytes((ushort)0x8664).CopyTo(fakePe, 0x84); // IMAGE_FILE_MACHINE_AMD64
+        BitConverter.GetBytes((ushort)0x020B).CopyTo(fakePe, 0x98); // PE32+ Optional Header Magic
         UpdateInfo redir = UpdateChecker.ParseRedirectLocation("https://github.com/ibrahim4505/Vitals/releases/tag/v0.5.2");
         Check(redir != null && redir.Tag == "v0.5.2" && redir.DownloadUrl == "https://github.com/ibrahim4505/Vitals/releases/download/v0.5.2/Vitals.exe" && !redir.IsZip, "parse redirect tag");
         Check(UpdateChecker.ParseRedirectLocation("https://github.com/ibrahim4505/Vitals/releases") == null, "ignore non-tag redirect");
@@ -657,7 +659,13 @@ class Checks
             Check(fRep.Contains("OK (1850 RPM (48%))"), "report shows GPU fan RPM and percent");
         }
         finally { UiText.English = fanEng; }
-        Check(UpdateChecker.IsValidPe64(fakePe), "valid PE header");
+        Check(UpdateChecker.IsValidPe64(fakePe), "valid PE64 AMD64 header");
+        BitConverter.GetBytes((ushort)0x014C).CopyTo(fakePe, 0x84); // x86 I386
+        Check(!UpdateChecker.IsValidPe64(fakePe), "reject x86 PE32 machine in IsValidPe64");
+        BitConverter.GetBytes((ushort)0x8664).CopyTo(fakePe, 0x84);
+        BitConverter.GetBytes((ushort)0x010B).CopyTo(fakePe, 0x98); // PE32 Optional Magic
+        Check(!UpdateChecker.IsValidPe64(fakePe), "reject PE32 optional header magic in IsValidPe64");
+        BitConverter.GetBytes((ushort)0x020B).CopyTo(fakePe, 0x98);
         fakePe[0] = 0;
         Check(!UpdateChecker.IsValidPe64(fakePe), "reject corrupt binary");
     }
@@ -2015,8 +2023,22 @@ class Checks
                         "IntelMSR.bin", "AMDFamily17.bin", "SmbusI801.bin", "SmbusPIIX4.bin",
                         "IntelPCHThermal.bin", "LpcIO.bin", "DellSMM.bin", "LpcACPIEC.bin"
                     };
-                    string resDir = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "src", "res");
-                    if (System.IO.Directory.Exists(resDir))
+                    string resDir = null;
+                    string envRoot = Environment.GetEnvironmentVariable("VITALS_REPO_ROOT");
+                    string[] searchRoots = { envRoot, System.IO.Directory.GetCurrentDirectory(), AppDomain.CurrentDomain.BaseDirectory };
+                    for (int ri = 0; ri < searchRoots.Length && resDir == null; ri++)
+                    {
+                        string cur = searchRoots[ri];
+                        for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(cur); depth++)
+                        {
+                            string cand = System.IO.Path.Combine(cur, "src", "res");
+                            if (System.IO.Directory.Exists(cand)) { resDir = cand; break; }
+                            var parent = System.IO.Directory.GetParent(cur);
+                            cur = parent != null ? parent.FullName : null;
+                        }
+                    }
+                    Check(resDir != null, "Locate src/res directory for PawnIO Deflate tests regardless of CWD");
+                    if (resDir != null)
                     {
                         for (int bi = 0; bi < pawnBins.Length; bi++)
                         {

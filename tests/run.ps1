@@ -9,6 +9,7 @@ $out = Join-Path $env:TEMP ("VitalsChecks-" + [Guid]::NewGuid() + ".exe")
 try {
     & $csc /nologo /codepage:65001 /platform:x64 /main:Checks /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll /r:System.IO.Compression.dll "/out:$out" $sources "$PSScriptRoot\Checks.cs" $replays
     if ($LASTEXITCODE) { throw "Test build failed" }
+    $env:VITALS_REPO_ROOT = (Resolve-Path "$PSScriptRoot\..").Path
     & $out
     if ($LASTEXITCODE) { throw "Tests failed" }
 } finally {
