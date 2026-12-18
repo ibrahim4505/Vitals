@@ -2127,6 +2127,7 @@ namespace TempPulse
             DrawToggleRow(g, "set_ddr5_mr11", ix, iw, UiText.Get("DDR5 RAM sensör uyandırma (MR11)"), _settings.AllowDdr5Mr11Reset, iy, () =>
             {
                 _settings.AllowDdr5Mr11Reset = !_settings.AllowDdr5Mr11Reset;
+                _settings.HasExplicitDdr5Mr11Setting = true;
                 _settings.Save();
                 if (_engine != null) _engine.SetAllowDdr5Mr11Reset(_settings.AllowDdr5Mr11Reset);
                 if (_onSettingsChanged != null) _onSettingsChanged();

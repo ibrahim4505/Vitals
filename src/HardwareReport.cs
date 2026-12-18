@@ -426,6 +426,28 @@ namespace TempPulse
             }
         }
 
+        internal static bool IsEligibleMr11WakeupDetail(string detail)
+        {
+            if (string.IsNullOrEmpty(detail) || detail.IndexOf("mr11-", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            byte mr0, mr1, mr11;
+            return TryParseHexTag(detail, "mr0=0x", out mr0) &&
+                TryParseHexTag(detail, "mr1=0x", out mr1) &&
+                TryParseHexTag(detail, "mr11=0x", out mr11) &&
+                PawnIoRamTemp.ShouldTrySpd5118Page0Reset(true, mr0, mr1, mr11);
+        }
+
+        private static bool TryParseHexTag(string s, string tag, out byte value)
+        {
+            value = 0;
+            int idx = s.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+            int start = idx + tag.Length;
+            if (start + 2 > s.Length) return false;
+            if (start + 2 < s.Length && char.IsLetterOrDigit(s[start + 2])) return false;
+            return byte.TryParse(s.Substring(start, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        }
+
         private static void AppendDiagnostics(StringBuilder b, SystemSnapshot s, ReportState info, bool asleep, bool en, bool skipPch)
         {
             Action<string, string> note = (label, message) =>
@@ -442,10 +464,9 @@ namespace TempPulse
                         : "Yönetici yetkisine rağmen erişim reddedildi. PawnIO durumunu kontrol et.")
                     : (en ? "Access denied. Try running Vitals as administrator."
                         : "Erişim reddedildi. Vitals’ı yönetici olarak çalıştırmayı dene."));
-            bool mr11PageNonZero = ramMissing && !string.IsNullOrEmpty(info.SmbusDetail) &&
-                info.SmbusDetail.IndexOf("mr11=0x0", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                info.SmbusDetail.IndexOf("mr11=0x00", StringComparison.OrdinalIgnoreCase) < 0 &&
-                info.SmbusDetail.IndexOf("mr11-", StringComparison.OrdinalIgnoreCase) < 0;
+            bool mr11PageNonZero = ramMissing &&
+                string.Equals(s.RamType, "DDR5", StringComparison.OrdinalIgnoreCase) &&
+                IsEligibleMr11WakeupDetail(info.SmbusDetail);
             if (ramMissing && !ramDenied && !(serviceNote && info.Smbus == "open-error-2"))
                 note("RAM", mr11PageNonZero ?
                     (en ? "DDR5 module appears to be on a non-zero page. You can try enabling DDR5 RAM sensor wake-up (MR11) in App Settings."

@@ -115,6 +115,11 @@ namespace TempPulse
                 string.Equals(m, "FA506NC", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool ResolveMr11Page0Reset(bool settingValue, bool hasExplicitSetting, string vendor, string model)
+        {
+            return hasExplicitSetting ? settingValue : (settingValue || IsVerifiedMr11ResetHardware(vendor, model));
+        }
+
         private static string CollapseSpaces(string s)
         {
             var sb = new StringBuilder(s.Length);
@@ -402,10 +407,19 @@ namespace TempPulse
         internal void SetAllowMr11Page0Reset(bool allow)
         {
             AllowMr11Page0Reset = allow;
-            if (allow && !_mr11WriteHalted && IsDdr5 && _slots.Count == 0)
+            if (!allow || _mr11WriteHalted || !IsDdr5) return;
+            if (_slots.Count == 0)
             {
                 _scanComplete = false;
                 _emptyScans = 0;
+                _lastAttachTicks = 0;
+                _retryBusAt = 0;
+                _mr11TriedMask = 0;
+            }
+            else if (_slots.Count < ExpectedModules)
+            {
+                _partialScans = 0;
+                _lastScanTicks = 0;
                 _retryBusAt = 0;
                 _mr11TriedMask = 0;
             }

@@ -1896,6 +1896,99 @@ class Checks
                             "SetAllowMr11Page0Reset(true) never clears permanent _mr11WriteHalted lock");
                     }
 
+                    // MR11 Finding 1: Explicit False overrides verified allowlist (ASUS FA506NC), while unset preserves auto-enable
+                    Check(PawnIoRamTemp.ResolveMr11Page0Reset(false, false, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
+                        "Verified ASUS FA506NC keeps auto MR11 reset when setting is not explicitly present");
+                    Check(!PawnIoRamTemp.ResolveMr11Page0Reset(false, true, "ASUSTeK COMPUTER INC.", "ASUS TUF Gaming A15 FA506NC"),
+                        "Explicit AllowDdr5Mr11Reset=False disables MR11 reset even on ASUS FA506NC");
+                    Check(!PawnIoRamTemp.ResolveMr11Page0Reset(false, false, "HP", "HP OMEN Gaming Laptop 17-db0xxx"),
+                        "Unverified DDR5 host stays read-only when setting is unset");
+                    string tmpExplicitIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_mr11_exp_" + Guid.NewGuid().ToString("N") + ".ini");
+                    try
+                    {
+                        System.IO.File.WriteAllText(tmpExplicitIni, "Version=6\r\n");
+                        var unsetLoaded = AppSettings.LoadFrom(tmpExplicitIni, false, false);
+                        Check(!unsetLoaded.HasExplicitDdr5Mr11Setting && !unsetLoaded.AllowDdr5Mr11Reset,
+                            "Missing AllowDdr5Mr11Reset key marks HasExplicitDdr5Mr11Setting=false");
+                        System.IO.File.WriteAllText(tmpExplicitIni, "Version=6\r\nAllowDdr5Mr11Reset=False\r\n");
+                        var explicitOff = AppSettings.LoadFrom(tmpExplicitIni, false, false);
+                        Check(explicitOff.HasExplicitDdr5Mr11Setting && !explicitOff.AllowDdr5Mr11Reset,
+                            "Explicit AllowDdr5Mr11Reset=False marks HasExplicitDdr5Mr11Setting=true");
+                    }
+                    finally
+                    {
+                        try { if (System.IO.File.Exists(tmpExplicitIni)) System.IO.File.Delete(tmpExplicitIni); } catch { }
+                    }
+
+                    // MR11 Finding 2: Partial bank (1/2 DIMMs detected, _partialScans exhausted) re-arms partial scan on live enable
+                    using (var rtPart = new PawnIoRamTemp(true, 2, false))
+                    {
+                        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                        var fSlots = typeof(PawnIoRamTemp).GetField("_slots", bf);
+                        var fPartial = typeof(PawnIoRamTemp).GetField("_partialScans", bf);
+                        var fLastScan = typeof(PawnIoRamTemp).GetField("_lastScanTicks", bf);
+                        var fTried = typeof(PawnIoRamTemp).GetField("_mr11TriedMask", bf);
+                        var fHalted = typeof(PawnIoRamTemp).GetField("_mr11WriteHalted", bf);
+                        var slotType = typeof(PawnIoRamTemp).GetNestedType("DimmSlot", bf);
+                        var slotsList = (System.Collections.IList)fSlots.GetValue(rtPart);
+                        slotsList.Clear();
+                        object slot0 = Activator.CreateInstance(slotType);
+                        slotType.GetField("Address").SetValue(slot0, (byte)0x50);
+                        slotType.GetField("IsDdr5").SetValue(slot0, true);
+                        slotType.GetField("Temperature").SetValue(slot0, 44f);
+                        slotsList.Add(slot0);
+                        fPartial.SetValue(rtPart, 2);
+                        fLastScan.SetValue(rtPart, System.Diagnostics.Stopwatch.GetTimestamp());
+                        fTried.SetValue(rtPart, (byte)0x02);
+                        fHalted.SetValue(rtPart, false);
+                        rtPart.SetAllowMr11Page0Reset(true);
+                        Check(slotsList.Count == 1 && (int)fPartial.GetValue(rtPart) == 0 &&
+                            (long)fLastScan.GetValue(rtPart) == 0L && (byte)fTried.GetValue(rtPart) == 0,
+                            "Live MR11 enable re-arms exhausted partial bank scan without discarding known slot");
+                        // When all expected DIMMs are already detected, live enable does not re-arm scan
+                        object slot1 = Activator.CreateInstance(slotType);
+                        slotType.GetField("Address").SetValue(slot1, (byte)0x51);
+                        slotType.GetField("IsDdr5").SetValue(slot1, true);
+                        slotType.GetField("Temperature").SetValue(slot1, 45f);
+                        slotsList.Add(slot1);
+                        fPartial.SetValue(rtPart, 2);
+                        rtPart.SetAllowMr11Page0Reset(true);
+                        Check((int)fPartial.GetValue(rtPart) == 2,
+                            "Live MR11 enable does not re-arm partial scan when all expected DIMMs are already detected");
+                    }
+
+                    // MR11 Finding 3: Report wake-up hint strictly matches ShouldTrySpd5118Page0Reset filter
+                    Check(HardwareReport.IsEligibleMr11WakeupDetail("0x50:mr0=0x00,mr1=0x00,mr11=0x07"),
+                        "Valid MR0=00 MR1=00 MR11=07 is eligible for wake-up hint");
+                    Check(!HardwareReport.IsEligibleMr11WakeupDetail("0x50:mr0=0x00,mr1=0x00,mr11=0x08"),
+                        "Reserved MR11=0x08 is rejected for wake-up hint");
+                    Check(!HardwareReport.IsEligibleMr11WakeupDetail("0x50:mr0=0x00,mr11=0x03"),
+                        "Missing MR1 is rejected for wake-up hint");
+                    Check(!HardwareReport.IsEligibleMr11WakeupDetail("0x50:mr0=0x23,mr1=0x11,mr11=0x03"),
+                        "Non-zero MR0/MR1 is rejected for wake-up hint");
+                    Check(!HardwareReport.IsEligibleMr11WakeupDetail("0x50:mr0=0x00,mr1=0x00,mr11=0x07,mr11-rollback"),
+                        "Rolled-back MR11 detail is rejected for wake-up hint");
+                    UiText.English = true;
+                    string mr11Bad08 = HardwareReport.Format(omenSnap, new ReportState
+                    {
+                        Model = "HP OMEN Gaming Laptop 17-db0xxx",
+                        Smbus = "no-readable-dimm",
+                        SmbusDetail = "0x50:mr0=0x00,mr1=0x00,mr11=0x08",
+                        Pch = "non-intel"
+                    }, "11 (build 26300)");
+                    Check(!mr11Bad08.Contains("DDR5 RAM sensor wake-up (MR11)"),
+                        "HardwareReport suppresses MR11 wake-up hint when MR11=0x08");
+                    string mr11NoMr1 = HardwareReport.Format(omenSnap, new ReportState
+                    {
+                        Model = "HP OMEN Gaming Laptop 17-db0xxx",
+                        Smbus = "no-readable-dimm",
+                        SmbusDetail = "0x50:mr0=0x00,mr11=0x03",
+                        Pch = "non-intel"
+                    }, "11 (build 26300)");
+                    Check(!mr11NoMr1.Contains("DDR5 RAM sensor wake-up (MR11)"),
+                        "HardwareReport suppresses MR11 wake-up hint when MR1 is missing");
+                    UiText.English = false;
+
                     // 200% HUD scale persistence, profile roundtrip, and >200% rejection/clamping
                     string tmpScaleIni = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vitals_scale_" + Guid.NewGuid().ToString("N") + ".ini");
                     try

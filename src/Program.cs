@@ -308,7 +308,9 @@ namespace TempPulse
             _settings = AppSettings.Load();
             UiText.English = _settings.English;
             AppSettings.MigrateLegacyStartup(Application.ExecutablePath);
-            _engine = new NativeSensorEngine(_settings.AllowDdr5Mr11Reset);
+            _engine = new NativeSensorEngine(_settings.AllowDdr5Mr11Reset, _settings.HasExplicitDdr5Mr11Setting);
+            if (!_settings.HasExplicitDdr5Mr11Setting && _engine.AllowDdr5Mr11ResetEffective)
+                _settings.AllowDdr5Mr11Reset = true;
             _fpsTracker = new FpsTracker();
             _sessionTracker = new GameSessionTracker();
             _fpsTracker.RawFrameRecorded = _sessionTracker.RecordRawFrame;
