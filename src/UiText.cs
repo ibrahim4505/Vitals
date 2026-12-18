@@ -307,6 +307,7 @@ namespace TempPulse
             { "Evet, çalıştır", "Run as admin" },
             { "Yerel hata kaydı", "Local error log" },
             { "RAM sıcaklık sensörünü etkinleştirmeyi dene", "Try enabling RAM temperature sensor" },
+            { "RAM sıcaklık sensörü erişimi", "RAM temperature sensor access" },
             { "Yönetici değilse açılışta uyarı göster", "Show a startup warning without admin rights" },
             { "Yük", "Load" },
             { "\"{0}\" HUD profilini silmek istediğinize emin misiniz?", "Delete HUD profile \"{0}\"?" },

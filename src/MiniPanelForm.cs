@@ -2025,8 +2025,9 @@ namespace TempPulse
             y += c4H + gap;
 
             // CARD 5: PERFORMANS, ALARM EŞİĞİ & SİSTEM
-            bool showRamWake = _engine != null && _engine.CanOfferDdr5RamSensorWake && _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto;
-            int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18) + (showRamWake ? 40 : 0);
+            bool showRamWakeOffer = _engine != null && _engine.CanOfferDdr5RamSensorWake && _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Auto;
+            bool showRamWakeDisable = _settings.Ddr5RamWakeMode == Ddr5RamWakeMode.Enabled;
+            int c5H = 428 + (string.IsNullOrEmpty(_hotkeyError) ? 0 : 18) + (showRamWakeOffer ? 40 : (showRamWakeDisable ? 32 : 0));
             Rectangle c5 = new Rectangle(x, y, fullW, c5H);
             PanelDashboardRenderer.FillRoundRect(g, c5, 12f, BgCard, BorderCol, 1f);
             iy = c5.Y + 14;
@@ -2124,7 +2125,7 @@ namespace TempPulse
                 _settings.Save();
                 Invalidate();
             });
-            if (showRamWake)
+            if (showRamWakeOffer)
             {
                 iy += 36;
                 Rectangle wakeR = new Rectangle(ix, iy, iw, 30);
@@ -2144,8 +2145,8 @@ namespace TempPulse
                     {
                         bool en = UiText.English;
                         string msg = en
-                            ? "Your DDR5 memory temperature sensor appears to be hidden by default.\n\nVitals can try a one-time safe page switch to make the sensor readable. RAM frequency, voltage, and timings are never changed.\n\nContinue?"
-                            : "DDR5 bellek modülünün sıcaklık sensörü varsayılan olarak gizli görünüyor.\n\nVitals, sensörü görünür hâle getirmek için tek seferlik güvenli bir okuma sayfası geçişi deneyebilir. RAM frekansı, voltajı veya zamanlamaları değişmez.\n\nDevam edilsin mi?";
+                            ? "Your DDR5 memory temperature sensor appears to be hidden by default.\n\nVitals can apply a safe page switch to make the sensor readable and save this preference for this PC. RAM frequency, voltage, and timings are never changed. You can turn it off anytime in Settings.\n\nEnable it?"
+                            : "DDR5 bellek modülünün sıcaklık sensörü varsayılan olarak gizli görünüyor.\n\nVitals, sensörü görünür hâle getirmek için güvenli bir okuma sayfası geçişi uygulayabilir ve bu tercihi bu bilgisayar için kaydeder. RAM frekansı, voltajı veya zamanlamaları değişmez. İstediğin zaman Ayarlar'dan kapatabilirsin.\n\nEtkinleştirilsin mi?";
                         if (MessageBox.Show(this, msg, UiText.Get("RAM sıcaklık sensörünü etkinleştirmeyi dene"),
                             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                         _settings.Ddr5RamWakeMode = Ddr5RamWakeMode.Enabled;
@@ -2154,6 +2155,18 @@ namespace TempPulse
                         if (_onSettingsChanged != null) _onSettingsChanged();
                         Invalidate();
                     }
+                });
+            }
+            else if (showRamWakeDisable)
+            {
+                iy += 32;
+                DrawToggleRow(g, "set_ram_wake_toggle", ix, iw, UiText.Get("RAM sıcaklık sensörü erişimi"), true, iy, () =>
+                {
+                    _settings.Ddr5RamWakeMode = Ddr5RamWakeMode.Disabled;
+                    _settings.Save();
+                    if (_engine != null) _engine.SetDdr5RamWakeMode(Ddr5RamWakeMode.Disabled);
+                    if (_onSettingsChanged != null) _onSettingsChanged();
+                    Invalidate();
                 });
             }
 
