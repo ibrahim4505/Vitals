@@ -2338,8 +2338,20 @@ class Checks
                             "Dual NVIDIA GPU matches exact PCI Bus ID (bus 7 -> index 1)");
                         Check(NvApiFanReader.SelectMatchingGpuIndex(2, 9, i => buses[i]) == -1,
                             "Dual NVIDIA GPU refuses to bind wrong adapter when PCI Bus ID is not found");
-                        Check(NvApiFanReader.SelectMatchingGpuIndex(1, 7, i => buses[i]) == 0,
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(2, -1, i => buses[i]) == -1,
+                            "Dual NVIDIA GPU refuses to guess index 0 when expected PCI Bus ID is unknown");
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(2, 1, i => 1) == -1,
+                            "Dual NVIDIA GPU refuses ambiguous duplicate PCI Bus IDs");
+                        Check(NvApiFanReader.SelectMatchingGpuIndex(1, -1, null) == 0,
                             "Single NVIDIA GPU selects index 0 directly");
+
+                        // Same vendor/model/RAM type on two distinct machines must yield distinct fingerprints
+                        string fpA = PawnIoRamTemp.ComputeHostFingerprint("HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-A");
+                        string fpB = PawnIoRamTemp.ComputeHostFingerprint("HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-B");
+                        Check(fpA != fpB &&
+                            PawnIoRamTemp.ResolveMr11Page0Reset(Ddr5RamWakeMode.Enabled, fpA, "HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-A") &&
+                            !PawnIoRamTemp.ResolveMr11Page0Reset(Ddr5RamWakeMode.Enabled, fpA, "HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-B"),
+                            "Per-machine salt blocks DDR5 opt-in transfer even between two identical laptop models");
 
                         var rtx50Sleep = new SystemSnapshot
                         {

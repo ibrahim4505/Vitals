@@ -133,13 +133,20 @@ namespace TempPulse
         internal static int SelectMatchingGpuIndex(int count, int expectedPciBusId, Func<int, int?> getBusId)
         {
             if (count <= 0) return -1;
-            if (count == 1 || expectedPciBusId < 0 || getBusId == null) return 0;
+            if (count == 1) return 0;
+            if (expectedPciBusId < 0 || getBusId == null) return -1;
+            int matchIdx = -1;
+            int matchCount = 0;
             for (int i = 0; i < count; i++)
             {
                 int? bus = getBusId(i);
-                if (bus.HasValue && bus.Value == expectedPciBusId) return i;
+                if (bus.HasValue && bus.Value == expectedPciBusId)
+                {
+                    matchIdx = i;
+                    matchCount++;
+                }
             }
-            return -1;
+            return matchCount == 1 ? matchIdx : -1;
         }
 
         private void TryInitialize()

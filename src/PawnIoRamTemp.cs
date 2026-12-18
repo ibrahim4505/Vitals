@@ -116,13 +116,56 @@ namespace TempPulse
                 string.Equals(m, "FA506NC", StringComparison.OrdinalIgnoreCase);
         }
 
-        // Non-PII hardware fingerprint (vendor + model + RAM type) so an opt-in Enabled setting
-        // never silently transfers if settings.ini is copied to a different computer.
+        // Local per-machine salt (never exported to HardwareReport or GitHub) so copying settings.ini
+        // between two PCs of the exact same vendor/model never silently transfers an opt-in write permission.
+        internal static string ReadLocalMachineSalt()
+        {
+            try
+            {
+                using (var lm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (var key = lm.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography"))
+                {
+                    if (key != null)
+                    {
+                        string mg = (key.GetValue("MachineGuid") ?? "").ToString().Trim();
+                        if (mg.Length > 0) return mg;
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitals");
+                string hostIdPath = Path.Combine(dir, "host.id");
+                if (File.Exists(hostIdPath))
+                {
+                    string existing = (File.ReadAllText(hostIdPath) ?? "").Trim();
+                    if (existing.Length > 0) return existing;
+                }
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string generated = Guid.NewGuid().ToString("N");
+                File.WriteAllText(hostIdPath, generated);
+                return generated;
+            }
+            catch { }
+
+            return Environment.MachineName ?? "";
+        }
+
+        // Non-PII hardware fingerprint (vendor + model + RAM type + local machine salt) so an opt-in Enabled setting
+        // never silently transfers if settings.ini is copied to a different computer (even the exact same model).
         internal static string ComputeHostFingerprint(string vendor, string model, string ramType)
+        {
+            return ComputeHostFingerprint(vendor, model, ramType, ReadLocalMachineSalt());
+        }
+
+        internal static string ComputeHostFingerprint(string vendor, string model, string ramType, string machineSalt)
         {
             string norm = CollapseSpaces(vendor ?? "").ToUpperInvariant() + "|" +
                 CollapseSpaces(model ?? "").ToUpperInvariant() + "|" +
-                CollapseSpaces(ramType ?? "").ToUpperInvariant();
+                CollapseSpaces(ramType ?? "").ToUpperInvariant() + "|" +
+                (machineSalt ?? "").Trim();
             using (var sha = System.Security.Cryptography.SHA256.Create())
             {
                 byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
@@ -134,16 +177,16 @@ namespace TempPulse
 
         internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string vendor, string model)
         {
-            return ResolveMr11Page0Reset(mode, null, vendor, model, "DDR5");
+            return ResolveMr11Page0Reset(mode, null, vendor, model, "DDR5", null);
         }
 
-        internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string savedHostId, string vendor, string model, string ramType)
+        internal static bool ResolveMr11Page0Reset(Ddr5RamWakeMode mode, string savedHostId, string vendor, string model, string ramType, string machineSalt = null)
         {
             if (mode == Ddr5RamWakeMode.Disabled) return false;
             if (mode == Ddr5RamWakeMode.Enabled)
             {
                 if (!string.IsNullOrEmpty(savedHostId))
-                    return string.Equals(savedHostId.Trim(), ComputeHostFingerprint(vendor, model, ramType), StringComparison.OrdinalIgnoreCase);
+                    return string.Equals(savedHostId.Trim(), ComputeHostFingerprint(vendor, model, ramType, machineSalt ?? ReadLocalMachineSalt()), StringComparison.OrdinalIgnoreCase);
                 // Missing host fingerprint (e.g. legacy v0.8.5 AllowDdr5Mr11Reset=True or copied INI without HostId):
                 // stay read-only on unverified hosts until confirmed on this PC.
                 return IsVerifiedMr11ResetHardware(vendor, model);
