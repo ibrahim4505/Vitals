@@ -84,10 +84,11 @@ namespace TempPulse
         internal string EtwFilterStatus { get; private set; }
         internal Action<uint, float> RawFrameRecorded;
 
-        // Multi-surface / swapchain deduplication within the same foreground PID (zero-allocation, fixed 4 slots)
-        private readonly ulong[] _surfKeys = new ulong[4];
-        private readonly int[] _surfCounts = new int[4];
-        private readonly long[] _surfLastTicks = new long[4];
+        // Multi-surface / swapchain deduplication within the same foreground PID (zero-allocation, fixed 16 slots)
+        private readonly ulong[] _surfKeys = new ulong[16];
+        private readonly int[] _surfCounts = new int[16];
+        private readonly long[] _surfLastTicks = new long[16];
+        private readonly long[] _surfFirstTicks = new long[16];
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private long _surfWindowStartTick;
@@ -587,6 +588,7 @@ namespace TempPulse
                 _surfKeys[i] = 0UL;
                 _surfCounts[i] = 0;
                 _surfLastTicks[i] = 0;
+                _surfFirstTicks[i] = 0;
             }
         }
 
@@ -604,10 +606,12 @@ namespace TempPulse
                         _surfKeys[i] = 0UL;
                         _surfCounts[i] = 0;
                         _surfLastTicks[i] = 0;
+                        _surfFirstTicks[i] = 0;
                     }
-                    else
+                    else if (_surfKeys[i] != 0UL)
                     {
                         _surfCounts[i] = _surfCounts[i] / 2;
+                        _surfFirstTicks[i] = frameQpc - (freq / 2);
                     }
                 }
             }
@@ -636,17 +640,26 @@ namespace TempPulse
             if (isNewKey)
             {
                 _surfKeys[slot] = surfaceKey;
+                _surfFirstTicks[slot] = frameQpc;
                 _surfUniqueChurnCount++;
             }
             _surfCounts[slot]++;
             _surfLastTicks[slot] = frameQpc;
 
-            // If surface keys are churning rapidly (e.g. non-persistent per-frame tokens, > 8 unique keys/sec),
-            // do not drop frames — fall back to accepting the stream cleanly.
+            // Only trigger churn fallback when >8 unique keys appeared in this window AND none repeated
+            // (fixed 5/6/9/16 surfaces at 60 Hz all repeat with count >= 2, whereas per-frame tokens have maxCount == 1).
             if (_surfUniqueChurnCount > 8)
             {
-                _primarySurface = 0UL;
-                return true;
+                int maxCount = 0;
+                for (int i = 0; i < _surfCounts.Length; i++)
+                {
+                    if (_surfCounts[i] > maxCount) maxCount = _surfCounts[i];
+                }
+                if (maxCount <= 1)
+                {
+                    _primarySurface = 0UL;
+                    return true;
+                }
             }
 
             if (_primarySurface == 0UL)
@@ -661,14 +674,38 @@ namespace TempPulse
                 return true;
             }
 
-            // Keep the established primary surface locked while it is still active (never hijack a 60 FPS game
-            // for a 144 FPS helper/overlay surface). Switch only if the previous primary went silent (> 1.5s).
+            // Switch if the previous primary went silent (> 1.5s).
             if ((frameQpc - _primarySurfaceLastTick) > (freq * 15 / 10))
             {
                 _primarySurface = surfaceKey;
                 _primarySurfaceLastTick = frameQpc;
                 ResetFrameBuffersOnlyLocked();
                 return true;
+            }
+
+            // Promote a clearly faster sustained game surface ONLY when the locked primary is slow (< 45 FPS),
+            // so a 30 FPS helper/launcher surface that appeared first never hides a 144 FPS game.
+            int primSlot = -1;
+            for (int i = 0; i < _surfKeys.Length; i++)
+            {
+                if (_surfKeys[i] == _primarySurface) { primSlot = i; break; }
+            }
+            if (primSlot >= 0 && _surfCounts[slot] >= 20)
+            {
+                long primSpan = frameQpc - _surfFirstTicks[primSlot];
+                long chalSpan = frameQpc - _surfFirstTicks[slot];
+                if (chalSpan >= (freq / 2) && primSpan > 0)
+                {
+                    double primFps = _surfCounts[primSlot] * (double)freq / primSpan;
+                    double chalFps = _surfCounts[slot] * (double)freq / chalSpan;
+                    if (primFps < 45.0 && chalFps >= 55.0 && chalFps >= primFps * 2.0)
+                    {
+                        _primarySurface = surfaceKey;
+                        _primarySurfaceLastTick = frameQpc;
+                        ResetFrameBuffersOnlyLocked();
+                        return true;
+                    }
+                }
             }
             return false;
         }

@@ -2169,9 +2169,10 @@ class Checks
                         typeof(FpsTracker).GetField("_frameTimesMs", bf).SetValue(ft, new float[60]);
                         typeof(FpsTracker).GetField("_lowBuf", bf).SetValue(ft, new float[256]);
                         typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
-                        typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[4]);
-                        typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[4]);
-                        typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[4]);
+                        typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[16]);
+                        typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
+                        typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[16]);
+                        typeof(FpsTracker).GetField("_surfFirstTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_foregroundPid", bf).SetValue(ft, 4242u);
                         long freq = 10000000L; // 10 MHz
 
@@ -2324,6 +2325,79 @@ class Checks
                         // Precomputed ETW filter status distinguishes OK / Fallback / Failed
                         Check(FpsTracker.BuildFilterStatusText(0u, true, 5u, false, 0u, false) == "DXGI=OK D3D9=Failed DxgKrnl=Fallback",
                             "BuildFilterStatusText distinguishes OK / Failed / Fallback per provider");
+
+                        // 5, 6, and 9 concurrent fixed 60 Hz surfaces in same PID must report ~60 FPS, NOT 300/360/540
+                        int[] surfCounts = { 5, 6, 9 };
+                        for (int si = 0; si < surfCounts.Length; si++)
+                        {
+                            int nSurf = surfCounts[si];
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            long baseTick = freq * (60 + si * 10);
+                            long lastTick = baseTick;
+                            for (int f = 0; f < 120; f++) // 2 seconds at 60 Hz per surface
+                            {
+                                for (int k = 0; k < nSurf; k++)
+                                {
+                                    long ts = baseTick + (f * freq / 60) + (k * freq / (60 * nSurf));
+                                    ft.RecordPresentEvent(4242u, ts, freq, 1, (ulong)(0xA000 + k));
+                                    lastTick = ts;
+                                }
+                            }
+                            int fpsMulti = ft.ComputeCurrentFps(lastTick + (freq / 60), freq);
+                            Check(fpsMulti >= 55 && fpsMulti <= 65,
+                                nSurf + " concurrent 60 FPS surfaces report ~60 FPS (got " + fpsMulti + ")");
+                        }
+
+                        // Slow 30 FPS helper first (2s) -> 144 FPS game joins alongside (3s): must promote to ~144 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 100;
+                        for (int i = 0; i < 60; i++) // 2 seconds at 30 FPS
+                        {
+                            tCur += freq / 30;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x3001UL);
+                        }
+                        long promoBase = tCur;
+                        long nextHelperT = promoBase + (freq / 30);
+                        long lastGameT = promoBase;
+                        for (int i = 1; i <= 432; i++) // 3 seconds at 144 FPS
+                        {
+                            long gameT = promoBase + (i * freq / 144);
+                            while (nextHelperT <= gameT)
+                            {
+                                ft.RecordPresentEvent(4242u, nextHelperT, freq, 1, 0x3001UL);
+                                nextHelperT += freq / 30;
+                            }
+                            ft.RecordPresentEvent(4242u, gameT, freq, 1, 0x1441UL);
+                            lastGameT = gameT;
+                        }
+                        int fpsPromoted = ft.ComputeCurrentFps(lastGameT + (freq / 144), freq);
+                        Check(fpsPromoted >= 135 && fpsPromoted <= 155,
+                            "Slow 30 FPS helper first promotes to 144 FPS game (got " + fpsPromoted + ")");
+
+                        // Fast 144 FPS game first (2s) -> 30 FPS helper joins alongside (2s): must stay ~144 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 120;
+                        for (int i = 0; i < 288; i++) // 2 seconds at 144 FPS
+                        {
+                            tCur += freq / 144;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x1442UL);
+                        }
+                        long keepBase = tCur;
+                        nextHelperT = keepBase + (freq / 30);
+                        for (int i = 1; i <= 288; i++) // 2 seconds at 144 FPS
+                        {
+                            long gameT = keepBase + (i * freq / 144);
+                            while (nextHelperT <= gameT)
+                            {
+                                ft.RecordPresentEvent(4242u, nextHelperT, freq, 1, 0x3002UL);
+                                nextHelperT += freq / 30;
+                            }
+                            ft.RecordPresentEvent(4242u, gameT, freq, 1, 0x1442UL);
+                            lastGameT = gameT;
+                        }
+                        int fpsKept144 = ft.ComputeCurrentFps(lastGameT + (freq / 144), freq);
+                        Check(fpsKept144 >= 135 && fpsKept144 <= 155,
+                            "Fast 144 FPS game first stays locked against 30 FPS helper (got " + fpsKept144 + ")");
                     }
 
                     // Package 2 (v0.8.7): HWiNFO staleness, Dual NVIDIA PCI Bus ID matching, RTX 50 D3 sleep Hot Spot N/A
@@ -2352,6 +2426,9 @@ class Checks
                             PawnIoRamTemp.ResolveMr11Page0Reset(Ddr5RamWakeMode.Enabled, fpA, "HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-A") &&
                             !PawnIoRamTemp.ResolveMr11Page0Reset(Ddr5RamWakeMode.Enabled, fpA, "HP", "HP OMEN Gaming Laptop 17-db0xxx", "DDR5", "guid-pc-B"),
                             "Per-machine salt blocks DDR5 opt-in transfer even between two identical laptop models");
+                        Check(PawnIoRamTemp.ComputeHostFingerprint("HP", "HP OMEN", "DDR5", "") == "" &&
+                            !PawnIoRamTemp.ResolveMr11Page0Reset(Ddr5RamWakeMode.Enabled, fpA, "HP", "HP OMEN", "DDR5", ""),
+                            "Missing local machine salt fails closed to read-only on unverified DDR5 host");
 
                         var rtx50Sleep = new SystemSnapshot
                         {

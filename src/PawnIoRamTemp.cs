@@ -136,7 +136,7 @@ namespace TempPulse
 
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitals");
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vitals");
                 string hostIdPath = Path.Combine(dir, "host.id");
                 if (File.Exists(hostIdPath))
                 {
@@ -150,7 +150,7 @@ namespace TempPulse
             }
             catch { }
 
-            return Environment.MachineName ?? "";
+            return null;
         }
 
         // Non-PII hardware fingerprint (vendor + model + RAM type + local machine salt) so an opt-in Enabled setting
@@ -162,10 +162,11 @@ namespace TempPulse
 
         internal static string ComputeHostFingerprint(string vendor, string model, string ramType, string machineSalt)
         {
+            if (string.IsNullOrWhiteSpace(machineSalt)) return "";
             string norm = CollapseSpaces(vendor ?? "").ToUpperInvariant() + "|" +
                 CollapseSpaces(model ?? "").ToUpperInvariant() + "|" +
                 CollapseSpaces(ramType ?? "").ToUpperInvariant() + "|" +
-                (machineSalt ?? "").Trim();
+                machineSalt.Trim();
             using (var sha = System.Security.Cryptography.SHA256.Create())
             {
                 byte[] h = sha.ComputeHash(Encoding.UTF8.GetBytes(norm));
@@ -185,10 +186,12 @@ namespace TempPulse
             if (mode == Ddr5RamWakeMode.Disabled) return false;
             if (mode == Ddr5RamWakeMode.Enabled)
             {
-                if (!string.IsNullOrEmpty(savedHostId))
-                    return string.Equals(savedHostId.Trim(), ComputeHostFingerprint(vendor, model, ramType, machineSalt ?? ReadLocalMachineSalt()), StringComparison.OrdinalIgnoreCase);
-                // Missing host fingerprint (e.g. legacy v0.8.5 AllowDdr5Mr11Reset=True or copied INI without HostId):
-                // stay read-only on unverified hosts until confirmed on this PC.
+                string effectiveSalt = machineSalt != null ? machineSalt : ReadLocalMachineSalt();
+                string currentFp = ComputeHostFingerprint(vendor, model, ramType, effectiveSalt);
+                if (!string.IsNullOrEmpty(savedHostId) && !string.IsNullOrEmpty(currentFp))
+                    return string.Equals(savedHostId.Trim(), currentFp, StringComparison.OrdinalIgnoreCase);
+                // Missing host fingerprint or unavailable local machine salt:
+                // fail closed to read-only on unverified hosts until confirmed on this PC.
                 return IsVerifiedMr11ResetHardware(vendor, model);
             }
             return IsVerifiedMr11ResetHardware(vendor, model);
