@@ -691,7 +691,7 @@ namespace TempPulse
         private readonly AsusAcpiFanReader _asusFanReader;
         private readonly PawnIoSuperIoFan _superIoFan;
         private readonly PawnIoLaptopEcFan _laptopEcFan;
-        private readonly NvApiFanReader _nvApiFan;
+        private NvApiFanReader _nvApiFan; // Created with NVML; deferred while an Optimus dGPU sleeps.
         private readonly UniversalFanReader _universalFan;
         private int _installedDimms;
         private long _lastMemoryThermalTicks;
@@ -752,6 +752,8 @@ namespace TempPulse
         // NVIDIA NVML, AMD ADL2 & Intel IGCL
         private bool _nvmlInitialized;
         private bool _nvmlWasActive;
+        // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
+        private bool _nvidiaDeferred;
         private bool _nvmlMemV2Unsupported;
         private IntPtr _nvmlDevice = IntPtr.Zero;
         private int _nvmlPciBusId = -1;
@@ -838,34 +840,39 @@ namespace TempPulse
 
             InitThermalCounter();
             InitCpuPerfCounter();
-            InitNvml();
-            if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
+            // Configuration Manager only: never wakes a sleeping dGPU (WMI Win32_VideoController and
+            // nvmlInit_v2 both did on an FX506HM in D3).
+            List<DisplayAdapter> adapters = EnumerateDisplayAdapters();
+            _nvidiaDeferred = ShouldDeferNvidiaInit(_isDesktop, adapters);
+            if (_nvidiaDeferred)
             {
-                _amdAdl = new AmdAdlReader();
-                _intelIgcl = new IntelIgclReader();
-                // Prefer discrete Intel Arc dGPU over integrated AMD Radeon APU (e.g. Ryzen + Arc desktop)
-                if (_intelIgcl.IsActive && _intelIgcl.IsDiscrete && (!_amdAdl.IsActive || !_amdAdl.IsDiscrete))
-                {
-                    try { _amdAdl.Dispose(); } catch { }
-                    _amdAdl = null;
-                }
-                else if (_amdAdl.IsActive)
-                {
-                    try { _intelIgcl.Dispose(); } catch { }
-                    _intelIgcl = null;
-                }
-                InitGenericGpuFallback();
+                // Identify the sleeping Optimus dGPU without the driver. PollNvml starts NVML and NVAPI in D0.
+                _gpuName = CleanNvidiaName(adapters[FindSingleNvidia(adapters)].Name);
+                FindNvidiaNode(adapters);
             }
             else
             {
-                if (!_isDesktop) FindNvidiaNode();
-                if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
+                InitNvml();
+                if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
+                {
+                    InitNonNvmlGpuBackends(adapters);
+                }
+                else
+                {
+                    if (!_isDesktop) FindNvidiaNode(adapters);
+                    if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
+                }
             }
             _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
             _laptopEcFan = new PawnIoLaptopEcFan(_isDesktop || _asusFanReader.IsAvailable, _deviceName, _boardVendor);
             Snapshot.Gpu = new SensorMetric("gpu", "GPU", _gpuName);
             if (Snapshot.GpuProblemCode != 0)
                 ClearGpuReadings("Windows GPU");
+            else if (_nvidiaDeferred)
+            {
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("Uyku modunda");
+            }
 
             Snapshot.DeviceName = _deviceName;
             Snapshot.DeviceShortName = _deviceShortName;
@@ -1189,7 +1196,8 @@ namespace TempPulse
                 if (_laptopEcFan != null) info.MsiStatus = _laptopEcFan.MsiStatus;
                 if (_superIoFan != null && _superIoFan.IsActive && !string.IsNullOrEmpty(_superIoFan.DetectedChipName))
                     info.SuperIoChip = _superIoFan.DetectedChipName;
-                if (_nvmlInitialized || _nvmlWasActive) info.Sources = ReportGpu.NVML;
+                // A deferred dGPU still has NVML as its selected source; it starts once the GPU is in D0.
+                if (_nvmlInitialized || _nvmlWasActive || _nvidiaDeferred) info.Sources = ReportGpu.NVML;
                 return HardwareReport.Format(Snapshot, info, windows);
             }
             finally { System.Threading.Monitor.Exit(_pollDisposeLock); }
@@ -2604,30 +2612,226 @@ namespace TempPulse
         private static extern uint CM_Get_DevNode_Registry_PropertyW(uint node, uint property,
             out uint type, [Out] byte[] data, ref uint size, uint flags);
 
-        private void FindNvidiaNode()
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint CM_Get_Device_ID_List_SizeW(out uint length, string filter, uint flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint CM_Get_Device_ID_ListW(string filter, [Out] char[] buffer, uint length, uint flags);
+
+        [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+        private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint node, uint flags);
+
+        private const string DisplayClassGuid = "{4d36e968-e325-11ce-bfc1-08002be10318}";
+        private const uint CM_GETIDLIST_FILTER_PRESENT = 0x100, CM_GETIDLIST_FILTER_CLASS = 0x200;
+        private const uint CM_DRP_DEVICEDESC = 0x1, CM_DRP_DRIVER = 0xA, CM_DRP_FRIENDLYNAME = 0xD, CM_DRP_BUSNUMBER = 0x16;
+        private const uint CM_DRP_DEVICE_POWER_DATA = 0x1F;
+        private const uint DN_HAS_PROBLEM = 0x400;
+
+        // One present display-class device node, read from Configuration Manager only.
+        // These reads come from the PnP database and never enter the display driver.
+        internal struct DisplayAdapter
         {
+            internal string InstanceId;
+            internal string Name;       // Same text as Win32_VideoController.Name (DeviceDesc).
+            internal uint Problem;      // Same value as ConfigManagerErrorCode.
+            internal int Bus;           // PCI bus number, -1 if unknown.
+            internal int Power;         // 0 unknown, 1 = D0 ... 4 = D3 (CM_POWER_DATA).
+            internal string DriverKey;  // "{class}\\0000" below Control\Class.
+
+            internal bool IsNvidia
+            {
+                get { return InstanceId != null && InstanceId.StartsWith(@"PCI\VEN_10DE&", StringComparison.OrdinalIgnoreCase); }
+            }
+        }
+
+        // Index of the only NVIDIA adapter, or -1 when there are none or several (never guess the NVML index).
+        internal static int FindSingleNvidia(IList<DisplayAdapter> adapters)
+        {
+            int found = -1;
+            if (adapters == null) return -1;
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                if (!adapters[i].IsNvidia) continue;
+                if (found >= 0) return -1;
+                found = i;
+            }
+            return found;
+        }
+
+        // Defer NVML/NVAPI only when Windows already reports the single laptop dGPU in D1..D3.
+        // Desktops, D0, unknown power data, several NVIDIA GPUs or a stopped adapter keep the
+        // previous immediate start, so their detection and fallbacks stay unchanged.
+        internal static bool ShouldDeferNvidiaInit(bool desktop, IList<DisplayAdapter> adapters)
+        {
+            if (desktop) return false;
+            int i = FindSingleNvidia(adapters);
+            if (i < 0) return false;
+            DisplayAdapter a = adapters[i];
+            return a.Problem == 0 && a.Power >= 2 && a.Power <= 4;
+        }
+
+        internal static string CleanNvidiaName(string name)
+        {
+            string n = (name ?? "").Trim();
+            return n.Length > 0 ? n.Replace("NVIDIA ", "") : "GPU";
+        }
+
+        // DeviceDesc can be stored as "@oem12.inf,%key%;Readable name". Keep the readable part.
+        internal static string CleanDeviceDescription(string raw)
+        {
+            if (raw == null) return "";
+            string s = raw.TrimEnd('\0').Trim();
+            if (s.StartsWith("@", StringComparison.Ordinal))
+            {
+                int semi = s.LastIndexOf(';');
+                s = semi >= 0 ? s.Substring(semi + 1).Trim() : "";
+            }
+            return s;
+        }
+
+        internal static uint ProblemFromStatus(uint configRet, uint status, uint problem)
+        {
+            return configRet == 0 && (status & DN_HAS_PROBLEM) != 0 && problem < 65536 ? problem : 0;
+        }
+
+        // CM_POWER_DATA starts with PD_Size and PD_MostRecentPowerState (1 = D0 ... 4 = D3).
+        internal static int PowerStateFromData(byte[] data, uint configRet, uint type, uint size)
+        {
+            if (configRet != 0 || type != 3 || data == null || size < 8 || data.Length < 8) return 0;
+            int state = BitConverter.ToInt32(data, 4);
+            return state >= 1 && state <= 4 ? state : 0;
+        }
+
+        private static string ReadDevNodeString(uint node, uint property)
+        {
+            byte[] buf = new byte[512];
+            uint size = (uint)buf.Length, type;
+            if (CM_Get_DevNode_Registry_PropertyW(node, property, out type, buf, ref size, 0) != 0 || size < 2) return null;
+            return Encoding.Unicode.GetString(buf, 0, (int)Math.Min(size, (uint)buf.Length)).TrimEnd('\0');
+        }
+
+        private static int ReadDevNodePower(uint node)
+        {
+            byte[] buf = new byte[64];
+            uint size = (uint)buf.Length, type;
+            uint rc = CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_DEVICE_POWER_DATA, out type, buf, ref size, 0);
+            return PowerStateFromData(buf, rc, type, size);
+        }
+
+        private static List<DisplayAdapter> EnumerateDisplayAdapters()
+        {
+            var list = new List<DisplayAdapter>();
             try
             {
-                string match = null;
-                uint problem = 0;
-                using (var search = new ManagementObjectSearcher("SELECT PNPDeviceID, ConfigManagerErrorCode FROM Win32_VideoController"))
-                using (var adapters = search.Get())
+                const uint flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+                uint len;
+                if (CM_Get_Device_ID_List_SizeW(out len, DisplayClassGuid, flags) != 0 || len == 0) return list;
+                char[] ids = new char[len];
+                if (CM_Get_Device_ID_ListW(DisplayClassGuid, ids, len, flags) != 0) return list;
+                foreach (string id in new string(ids).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
                 {
-                    foreach (ManagementObject adapter in adapters)
-                    using (adapter)
+                    uint node;
+                    if (CM_Locate_DevNodeW(out node, id, 0) != 0) continue;
+                    uint status, problem;
+                    uint statusRc = CM_Get_DevNode_Status(out status, out problem, node, 0);
+                    string name = CleanDeviceDescription(ReadDevNodeString(node, CM_DRP_FRIENDLYNAME));
+                    if (name.Length == 0) name = CleanDeviceDescription(ReadDevNodeString(node, CM_DRP_DEVICEDESC));
+                    int bus = -1;
+                    byte[] busBuf = new byte[4];
+                    uint busSize = 4, busType;
+                    if (CM_Get_DevNode_Registry_PropertyW(node, CM_DRP_BUSNUMBER, out busType, busBuf, ref busSize, 0) == 0 && busSize >= 4)
+                        bus = (int)BitConverter.ToUInt32(busBuf, 0);
+                    list.Add(new DisplayAdapter
                     {
-                        string id = adapter["PNPDeviceID"] as string;
-                        if (id == null || !id.StartsWith(@"PCI\VEN_10DE&", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (match != null) return; // Multiple NVIDIA adapters: do not guess the NVML index.
-                        match = id;
-                        problem = ReadProblemCode(adapter);
-                    }
+                        InstanceId = id,
+                        Name = name,
+                        Problem = ProblemFromStatus(statusRc, status, problem),
+                        Bus = bus,
+                        Power = ReadDevNodePower(node),
+                        DriverKey = ReadDevNodeString(node, CM_DRP_DRIVER)
+                    });
                 }
-                Snapshot.GpuProblemCode = problem;
-                _nvidiaInstance = match;
-                LocateNvidiaNode();
             }
             catch (Exception ex) { AppSettings.LogError("GPU.Discovery", ex); }
+            return list;
+        }
+
+        // WMI Win32_VideoController.AdapterRAM is this driver-key value.
+        private static ulong ReadDriverMemorySize(string driverKey)
+        {
+            if (string.IsNullOrEmpty(driverKey)) return 0;
+            try
+            {
+                using (var root = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+                using (var key = root.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverKey))
+                {
+                    if (key == null) return 0;
+                    ulong v = ParseRegistryQword(key.GetValue("HardwareInformation.MemorySize"));
+                    return v <= uint.MaxValue ? v : 0;
+                }
+            }
+            catch { return 0; }
+        }
+
+        private void FindNvidiaNode(IList<DisplayAdapter> adapters)
+        {
+            int nvidia = 0;
+            for (int i = 0; i < adapters.Count; i++) if (adapters[i].IsNvidia) nvidia++;
+            if (nvidia > 1) return; // Multiple NVIDIA adapters: do not guess the NVML index.
+            int idx = FindSingleNvidia(adapters);
+            Snapshot.GpuProblemCode = idx >= 0 ? adapters[idx].Problem : 0;
+            _nvidiaInstance = idx >= 0 ? adapters[idx].InstanceId : null;
+            LocateNvidiaNode();
+        }
+
+        private void InitNonNvmlGpuBackends(IList<DisplayAdapter> adapters)
+        {
+            _amdAdl = new AmdAdlReader();
+            _intelIgcl = new IntelIgclReader();
+            // Prefer discrete Intel Arc dGPU over integrated AMD Radeon APU (e.g. Ryzen + Arc desktop)
+            if (_intelIgcl.IsActive && _intelIgcl.IsDiscrete && (!_amdAdl.IsActive || !_amdAdl.IsDiscrete))
+            {
+                try { _amdAdl.Dispose(); } catch { }
+                _amdAdl = null;
+            }
+            else if (_amdAdl.IsActive)
+            {
+                try { _intelIgcl.Dispose(); } catch { }
+                _intelIgcl = null;
+            }
+            InitGenericGpuFallback(adapters);
+        }
+
+        // Runs while _nvidiaDeferred. Returns true when this poll should continue on the normal path.
+        private bool CompleteDeferredNvidiaInit(long nowTicks)
+        {
+            int power = DevicePower();
+            _report.PowerState = power;
+            if (power >= 2 && power <= 4)
+            {
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("Uyku modunda");
+                LogGpu(nowTicks, power, GpuState.Sleeping, -1, -1);
+                return false;
+            }
+
+            // D0, or power data no longer readable: start exactly as the immediate startup path did.
+            _nvidiaDeferred = false;
+            InitNvml();
+            if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero)
+            {
+                if (Snapshot.GpuProblemCode == 0 && _nvApiFan == null)
+                    _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
+            }
+            else
+            {
+                // Same backends as an NVML failure at startup.
+                InitNonNvmlGpuBackends(EnumerateDisplayAdapters());
+            }
+            Snapshot.Gpu.Name = _gpuName;
+            Snapshot.GpuShortName = FormatShortGpuName(_gpuName);
+            Snapshot.IsIntegratedGpu = _isIntegratedGpu;
+            return true;
         }
 
         private void LocateNvidiaNode()
@@ -2644,14 +2848,9 @@ namespace TempPulse
             try
             {
                 uint size = (uint)_powerData.Length, type;
-                const uint CM_DRP_DEVICE_POWER_DATA = 0x1f;
-                if (CM_Get_DevNode_Registry_PropertyW(_nvidiaNode, CM_DRP_DEVICE_POWER_DATA,
-                        out type, _powerData, ref size, 0) == 0 && type == 3 && size >= 8)
-                {
-                    // CM_POWER_DATA starts with PD_Size and PD_MostRecentPowerState.
-                    int state = BitConverter.ToInt32(_powerData, 4);
-                    if (state >= 1 && state <= 4) return state;
-                }
+                uint rc = CM_Get_DevNode_Registry_PropertyW(_nvidiaNode, CM_DRP_DEVICE_POWER_DATA,
+                    out type, _powerData, ref size, 0);
+                return PowerStateFromData(_powerData, rc, type, size);
             }
             catch (Exception ex)
             {
@@ -2749,6 +2948,7 @@ namespace TempPulse
             // A stopped adapter must not inherit activity from the working iGPU.
             if (Snapshot.GpuProblemCode != 0) return;
             long nowTicks = Stopwatch.GetTimestamp();
+            if (_nvidiaDeferred && !CompleteDeferredNvidiaInit(nowTicks)) return;
             int devicePower = 0;
             if (!_isDesktop && _nvmlWasActive)
             {
@@ -3386,16 +3586,6 @@ namespace TempPulse
             return wmi < 0xFFF00000UL ? wmi : 0;
         }
 
-        private static uint ReadProblemCode(ManagementObject adapter)
-        {
-            try
-            {
-                object raw = adapter["ConfigManagerErrorCode"];
-                return raw is uint && (uint)raw < 65536 ? (uint)raw : 0;
-            }
-            catch (ManagementException) { return 0; }
-        }
-
         // Keep the problem code on the same row as the name and memory, regardless of enumeration order.
         internal struct GpuCandidate
         {
@@ -3426,39 +3616,34 @@ namespace TempPulse
             }
         }
 
-        private void InitGenericGpuFallback()
+        private void InitGenericGpuFallback(IList<DisplayAdapter> adapters)
         {
             try
             {
                 string intelName = _intelIgcl != null && _intelIgcl.IsActive ? _intelIgcl.DeviceName : null;
                 int intelMatches = 0;
                 uint intelProblem = 0;
-                // Detect primary discrete/integrated GPU name & VRAM from WMI (one-time at startup)
-                using (var searcher = new ManagementObjectSearcher("SELECT Name, AdapterRAM, ConfigManagerErrorCode FROM Win32_VideoController"))
-                using (var results = searcher.Get())
+                // Detect primary discrete/integrated GPU name & VRAM from Configuration Manager and the
+                // driver key (one-time). Same values as WMI Win32_VideoController, without waking a hybrid dGPU.
                 {
                     var best = new GpuCandidate();
-                    foreach (ManagementObject obj in results)
+                    foreach (DisplayAdapter adapter in adapters)
                     {
-                        using (obj)
-                        {
-                            string name = (obj["Name"] ?? "").ToString().Trim();
-                            if (name.Length == 0 || name.IndexOf("Basic Display", StringComparison.OrdinalIgnoreCase) >= 0)
-                                continue;
+                        string name = (adapter.Name ?? "").Trim();
+                        if (name.Length == 0 || name.IndexOf("Basic Display", StringComparison.OrdinalIgnoreCase) >= 0)
+                            continue;
 
-                            _videoAdapterCount++;
-                            ulong ram = 0;
-                            try { ram = Convert.ToUInt64(obj["AdapterRAM"]); } catch { }
-                            ulong regVramBytes = TryReadRegistryVramBytes(name);
-                            // AdapterRAM is a DWORD. A saturated value is not a measured 4 GiB capacity.
-                            ulong effRam = DedicatedBytes(regVramBytes, ram);
-                            uint problem = ReadProblemCode(obj);
-                            best.Consider(name, effRam, problem);
-                            if (string.Equals(name, intelName, StringComparison.OrdinalIgnoreCase))
-                            {
-                                intelMatches++;
-                                intelProblem = problem;
-                            }
+                        _videoAdapterCount++;
+                        ulong ram = ReadDriverMemorySize(adapter.DriverKey);
+                        ulong regVramBytes = TryReadRegistryVramBytes(name);
+                        // AdapterRAM is a DWORD. A saturated value is not a measured 4 GiB capacity.
+                        ulong effRam = DedicatedBytes(regVramBytes, ram);
+                        uint problem = adapter.Problem;
+                        best.Consider(name, effRam, problem);
+                        if (string.Equals(name, intelName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            intelMatches++;
+                            intelProblem = problem;
                         }
                     }
 

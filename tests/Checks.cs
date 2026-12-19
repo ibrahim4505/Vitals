@@ -682,6 +682,56 @@ class Checks
         Check(!UpdateChecker.IsValidPe64(fakePe), "reject corrupt binary");
     }
 
+    static NativeSensorEngine.DisplayAdapter Adapter(string id, string name, int power, uint problem = 0, int bus = -1)
+    {
+        return new NativeSensorEngine.DisplayAdapter { InstanceId = id, Name = name, Power = power, Problem = problem, Bus = bus };
+    }
+
+    // Startup must not wake an Optimus dGPU that Windows already reports in D1..D3 (measured on FX506HM:
+    // WMI Win32_VideoController and nvmlInit_v2 both moved the GPU from D3 to D0).
+    static void OptimusStartupChecks()
+    {
+        const string Nv = @"PCI\VEN_10DE&DEV_2520&SUBSYS_16F21043&REV_A1\4&f03c69c&0&0008";
+        const string Nv2 = @"PCI\VEN_10DE&DEV_2786&SUBSYS_00000000&REV_A1\4&1&0&0010";
+        const string Intel = @"PCI\VEN_8086&DEV_9A68&SUBSYS_16F21043&REV_01\3&11583659&0&10";
+        const string Amd = @"PCI\VEN_1002&DEV_7480&SUBSYS_00000000&REV_C7\4&2&0&0008";
+        var optimusD3 = new[] { Adapter(Intel, "Intel(R) UHD Graphics", 1), Adapter(Nv, "NVIDIA GeForce RTX 3060 Laptop GPU", 4, 0, 1) };
+
+        Check(NativeSensorEngine.FindSingleNvidia(optimusD3) == 1, "single NVIDIA adapter found among iGPU + dGPU");
+        Check(NativeSensorEngine.FindSingleNvidia(new[] { Adapter(Intel, "Intel", 1) }) == -1, "no NVIDIA adapter");
+        Check(NativeSensorEngine.FindSingleNvidia(new[] { Adapter(Nv, "A", 1), Adapter(Nv2, "B", 1) }) == -1, "two NVIDIA adapters are never guessed");
+        Check(NativeSensorEngine.FindSingleNvidia(null) == -1, "null adapter list");
+
+        Check(NativeSensorEngine.ShouldDeferNvidiaInit(false, optimusD3), "laptop dGPU in D3 defers NVML/NVAPI");
+        foreach (int p in new[] { 2, 3 })
+            Check(NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", p) }), "laptop dGPU in D" + (p - 1) + " defers");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 1) }), "awake D0 dGPU starts NVML immediately");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 0) }), "unknown power keeps the previous immediate start");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(true, new[] { Adapter(Nv, "NVIDIA", 4) }), "desktop never defers");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 4, 43) }), "stopped adapter (code 43) keeps the Windows GPU path");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Nv, "A", 4), Adapter(Nv2, "B", 4) }), "dual NVIDIA in D3 keeps the previous start");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Amd, "AMD Radeon RX 7600S", 4), Adapter(Intel, "Intel", 1) }), "non-NVIDIA dGPU never takes the NVIDIA path");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new NativeSensorEngine.DisplayAdapter[0]), "empty inventory");
+
+        Check(NativeSensorEngine.CleanNvidiaName("NVIDIA GeForce RTX 3060 Laptop GPU") == "GeForce RTX 3060 Laptop GPU", "CM name matches the NVML display name");
+        Check(NativeSensorEngine.CleanNvidiaName("  ") == "GPU" && NativeSensorEngine.CleanNvidiaName(null) == "GPU", "empty CM name falls back to GPU");
+        Check(NativeSensorEngine.CleanDeviceDescription("@oem63.inf,%nvidia_dev.2520%;NVIDIA GeForce RTX 3060 Laptop GPU") == "NVIDIA GeForce RTX 3060 Laptop GPU", "indirect DeviceDesc string resolved");
+        Check(NativeSensorEngine.CleanDeviceDescription("Intel(R) UHD Graphics\0") == "Intel(R) UHD Graphics", "plain DeviceDesc kept");
+        Check(NativeSensorEngine.CleanDeviceDescription("@oem63.inf,%key%") == "" && NativeSensorEngine.CleanDeviceDescription(null) == "", "unresolvable DeviceDesc is empty");
+
+        Check(NativeSensorEngine.ProblemFromStatus(0, 0x01806400, 43) == 43, "DN_HAS_PROBLEM reports the problem code");
+        Check(NativeSensorEngine.ProblemFromStatus(0, 0x0180600A, 43) == 0, "no DN_HAS_PROBLEM means code 0 like WMI");
+        Check(NativeSensorEngine.ProblemFromStatus(13, 0x400, 22) == 0, "failed status query is not a problem code");
+
+        byte[] pd = new byte[64];
+        BitConverter.GetBytes(4).CopyTo(pd, 4);
+        Check(NativeSensorEngine.PowerStateFromData(pd, 0, 3, 56) == 4, "CM_POWER_DATA D3");
+        Check(NativeSensorEngine.PowerStateFromData(pd, 13, 3, 56) == 0 && NativeSensorEngine.PowerStateFromData(pd, 0, 1, 56) == 0 &&
+              NativeSensorEngine.PowerStateFromData(pd, 0, 3, 4) == 0, "failed, wrong-type or short power data is unknown");
+        BitConverter.GetBytes(5).CopyTo(pd, 4);
+        Check(NativeSensorEngine.PowerStateFromData(pd, 0, 3, 56) == 0, "out-of-range power state is unknown");
+    }
+
     static void Main()
     {
         UpdateChecks();
@@ -748,6 +798,8 @@ class Checks
         Check(NativeSensorEngine.ClassifyNvml(false, 15, 0, 0) == State.Lost, "lost device");
         Check(NativeSensorEngine.ClassifyNvml(false, 0, 40, 1) == State.Lost, "driver reset");
         Check(NativeSensorEngine.ClassifyNvml(true, 0, 40, 3) == State.Ready, "optional pstate");
+
+        OptimusStartupChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
