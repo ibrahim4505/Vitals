@@ -2185,6 +2185,7 @@ class Checks
                         typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastRate", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[16]);
+                        typeof(FpsTracker).GetField("_surfPrevTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_surfFirstTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_surfOriginTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_foregroundPid", bf).SetValue(ft, 4242u);
@@ -2683,6 +2684,102 @@ class Checks
                         int fpsKernel = ft.ComputeCurrentFps(tCur + (freq / 60), freq);
                         Check(fpsKernel >= 58 && fpsKernel <= 62,
                             "Sparse 4 Hz DXGI helper does not starve 60 Hz DxgKrnl stream (got " + fpsKernel + ")");
+
+                        // P1-1: Seamless 30 FPS surface switch (2s old + 1s new) must NOT invent 200ms stutter or 5 FPS 1% Low
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        long p1Now = Stopwatch.GetTimestamp();
+                        long p1Freq = Stopwatch.Frequency;
+                        tCur = p1Now - p1Freq * 3;
+                        float maxSeamlessDt = 0f;
+                        for (int f = 0; f < 90; f++)
+                        {
+                            tCur += p1Freq / 30;
+                            ulong k = f < 60 ? 0xE100UL : 0xE200UL;
+                            float dt = ft.RecordPresentEvent(4242u, tCur, p1Freq, 1, k);
+                            if (dt > maxSeamlessDt) maxSeamlessDt = dt;
+                        }
+                        int p1Fps = ft.ComputeCurrentFps(tCur + (p1Freq / 30), p1Freq);
+                        float[] p1Graph = new float[60];
+                        int p1Cnt, p1Low; float p1Cur;
+                        ft.CopyFrameTimes(p1Graph, out p1Cnt, out p1Cur, out p1Low, p1Fps);
+                        Check(p1Fps == 30 && p1Low == 30 && maxSeamlessDt < 40f,
+                            "Seamless 30 FPS surface switch has no fake 200ms stutter (fps=" + p1Fps + ", low=" + p1Low + ", max=" + maxSeamlessDt + ")");
+
+                        // P1-2: 120 FPS game + 60 FPS helper FIRST appearing during 150ms stall must recover to 120 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 920;
+                        for (int f = 0; f < 120; f++)
+                            ft.RecordPresentEvent(4242u, tCur += freq / 120, freq, 1, 0xF120UL);
+                        long nextNewHelper = tCur + freq / 120; // helper starts during 150ms stall!
+                        long stall150End = tCur + (freq * 15 / 100);
+                        while (nextNewHelper <= stall150End)
+                        {
+                            ft.RecordPresentEvent(4242u, nextNewHelper, freq, 1, 0xF060UL);
+                            nextNewHelper += freq / 60;
+                        }
+                        tCur = stall150End;
+                        for (int f = 0; f < 120; f++)
+                        {
+                            tCur += freq / 120;
+                            while (nextNewHelper <= tCur) { ft.RecordPresentEvent(4242u, nextNewHelper, freq, 1, 0xF060UL); nextNewHelper += freq / 60; }
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, 0xF120UL);
+                        }
+                        int fpsHelperDuringStall = ft.ComputeCurrentFps(tCur + (freq / 120), freq);
+                        Check(fpsHelperDuringStall >= 115 && fpsHelperDuringStall <= 125,
+                            "120 FPS game recovers when 60 FPS helper first opens during 150ms stall (got " + fpsHelperDuringStall + ")");
+
+                        // P1-3: 4 Hz DXGI arriving 100us BEFORE 60 Hz DxgKrnl must still report ~60 FPS
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 950;
+                        for (int f = 0; f < 120; f++)
+                        {
+                            tCur += freq / 60;
+                            if ((f % 15) == 0) ft.RecordPresentEvent(4242u, tCur - (freq / 10000), freq, 1, 0x9998UL);
+                            ft.RecordPresentEvent(4242u, tCur, freq, 3, 0UL);
+                        }
+                        int fpsDxgiBeforeKernel = ft.ComputeCurrentFps(tCur + (freq / 60), freq);
+                        Check(fpsDxgiBeforeKernel >= 58 && fpsDxgiBeforeKernel <= 62,
+                            "4 Hz DXGI 100us before 60 Hz DxgKrnl yields ~60 FPS (got " + fpsDxgiBeforeKernel + ")");
+
+                        // P1-4: 30 FPS every-5-frame and every-12-frame key rotation + DXGI/tier-3 keeps live HUD & high acceptance
+                        foreach (int period in new int[] { 5, 12 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (980 + period);
+                            int accepted = 0, blankHud = 0;
+                            for (int f = 0; f < 180; f++)
+                            {
+                                tCur += freq / 30;
+                                float dt = ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0xAA00 + (f / period)));
+                                ft.RecordPresentEvent(4242u, tCur + (freq / 10000), freq, 3, 0UL);
+                                if (dt > 0f) accepted++;
+                                if (f >= 30 && ft.ComputeCurrentFps(tCur, freq) <= 0) blankHud++;
+                            }
+                            Check(accepted >= 150 && blankHud == 0,
+                                "Every-" + period + "-frame rotation keeps live HUD and high acceptance (acc=" + accepted + ", blank=" + blankHud + ")");
+                        }
+
+                        // P2-5: 45s every-12-frame rotation records a valid GameSessionTracker summary
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            var gst12 = new GameSessionTracker();
+                            tCur = freq * 1100;
+                            for (int f = 0; f < 1350; f++) // 45s @ 30 FPS
+                            {
+                                tCur += freq / 30;
+                                float dt = ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0xAB00 + (f / 12)));
+                                if (dt >= 0.15f) gst12.RecordRawFrame(4242u, dt);
+                                if ((f % 3) == 0)
+                                {
+                                    int curFps = ft.ComputeCurrentFps(tCur, freq);
+                                    gst12.ObserveSample(1100.0 + (f / 30.0), 4242u, "cs2", new SystemSnapshot { Fps = curFps });
+                                }
+                            }
+                            gst12.ObserveSample(1180.0, 0u, null, new SystemSnapshot { Fps = -1 });
+                            Check(gst12.LastCompleted != null && gst12.LastCompleted.GameName == "CS2" &&
+                                gst12.LastCompleted.Duration.TotalSeconds >= 40.0,
+                                "45s every-12-frame rotation records GameSessionTracker summary");
+                        }
 
                     }
 

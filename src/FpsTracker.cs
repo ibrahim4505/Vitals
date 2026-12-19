@@ -94,11 +94,13 @@ namespace TempPulse
         private readonly int[] _surfCounts = new int[16];
         private readonly int[] _surfLastRate = new int[16];
         private readonly long[] _surfLastTicks = new long[16];
+        private readonly long[] _surfPrevTicks = new long[16];
         private readonly long[] _surfFirstTicks = new long[16];
         private readonly long[] _surfOriginTicks = new long[16];
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private long _surfWindowStartTick;
+        private long _lastRebuiltSwitchTick;
         private int _postSilenceNewKeys;
         private bool _surfChurnFallback;
 
@@ -218,7 +220,7 @@ namespace TempPulse
             {
                 if (_frameCount == 0)
                 {
-                    if (_lastInputTick > 0 && (nowQpc - _lastInputTick) < freq / 2)
+                    if (_lastInputTick > 0 && (nowQpc - _lastInputTick) < freq * 2)
                         LastFpsGap = "present-filtered";
                     return -1;
                 }
@@ -639,6 +641,7 @@ namespace TempPulse
             _primarySurface = 0UL;
             _primarySurfaceLastTick = 0;
             _surfWindowStartTick = 0;
+            _lastRebuiltSwitchTick = 0;
             _postSilenceNewKeys = 0;
             _surfChurnFallback = false;
             for (int i = 0; i < _surfKeys.Length; i++)
@@ -647,13 +650,15 @@ namespace TempPulse
                 _surfCounts[i] = 0;
                 _surfLastRate[i] = 0;
                 _surfLastTicks[i] = 0;
+                _surfPrevTicks[i] = 0;
                 _surfFirstTicks[i] = 0;
                 _surfOriginTicks[i] = 0;
             }
         }
 
-        private bool AcceptSurfaceLocked(ulong surfaceKey, long frameQpc, long freq)
+        private bool AcceptSurfaceLocked(ulong surfaceKey, long frameQpc, long freq, out long overridePrevTick)
         {
+            overridePrevTick = 0;
             if (surfaceKey == 0UL) return true;
             if (_surfWindowStartTick == 0 || (frameQpc - _surfWindowStartTick) >= freq)
             {
@@ -667,6 +672,7 @@ namespace TempPulse
                         _surfCounts[i] = 0;
                         _surfLastRate[i] = 0;
                         _surfLastTicks[i] = 0;
+                        _surfPrevTicks[i] = 0;
                         _surfFirstTicks[i] = 0;
                         _surfOriginTicks[i] = 0;
                     }
@@ -695,12 +701,14 @@ namespace TempPulse
                 slot = oldestSlot >= 0 ? oldestSlot : 0;
                 _surfCounts[slot] = 0;
                 _surfLastRate[slot] = 0;
+                _surfPrevTicks[slot] = 0;
                 isNewKey = true;
             }
             else if (_surfKeys[slot] != surfaceKey)
             {
                 _surfCounts[slot] = 0;
                 _surfLastRate[slot] = 0;
+                _surfPrevTicks[slot] = 0;
                 isNewKey = true;
             }
             if (isNewKey)
@@ -711,11 +719,12 @@ namespace TempPulse
                 if (_primarySurface != 0UL) _postSilenceNewKeys++;
             }
             _surfCounts[slot]++;
+            _surfPrevTicks[slot] = isNewKey ? 0 : _surfLastTicks[slot];
             _surfLastTicks[slot] = frameQpc;
 
             if (_surfChurnFallback)
             {
-                if (isNewKey || _surfCounts[slot] < 8)
+                if (isNewKey || _surfCounts[slot] < 30)
                 {
                     _postSilenceNewKeys = 0;
                     return true;
@@ -724,6 +733,7 @@ namespace TempPulse
                 _primarySurface = surfaceKey;
                 _primarySurfaceLastTick = frameQpc;
                 _postSilenceNewKeys = 0;
+                overridePrevTick = _surfPrevTicks[slot];
                 return true;
             }
 
@@ -742,24 +752,41 @@ namespace TempPulse
             }
 
             long silence = frameQpc - _primarySurfaceLastTick;
-            // Enter churn fallback if primary went silent (>= 125ms) and >= 3 distinct new keys arrived
+            // Enter churn fallback if primary went silent (>= 250ms) and >= 3 distinct new keys arrived
             // (covers 1-frame churn AND 2..5-frame rotating key clusters at any FPS without losing frametime history).
-            if (silence >= freq / 8 && _postSilenceNewKeys >= 3)
+            if (silence >= freq / 4 && _postSilenceNewKeys >= 3)
             {
                 _surfChurnFallback = true;
                 _primarySurface = 0UL;
                 _postSilenceNewKeys = 0;
+                if (_surfPrevTicks[slot] > 0) overridePrevTick = _surfPrevTicks[slot];
                 return true;
             }
 
             // Switch to a genuinely rebuilt swapchain (started AFTER primary went silent) or after >1.5s silence.
-            if ((silence >= freq / 8 && _surfCounts[slot] >= 6 && _surfOriginTicks[slot] > _primarySurfaceLastTick) ||
+            // 250ms threshold prevents a 150ms game stall from switching onto a newly opened helper surface.
+            if ((silence >= freq / 4 && _surfCounts[slot] >= 6 && _surfOriginTicks[slot] > _primarySurfaceLastTick) ||
                 (silence > freq * 15 / 10 && !isNewKey))
             {
-                _primarySurface = surfaceKey;
-                _primarySurfaceLastTick = frameQpc;
-                _postSilenceNewKeys = 0;
+                if (_lastRebuiltSwitchTick > 0 && (frameQpc - _lastRebuiltSwitchTick) < freq * 2)
+                {
+                    _surfChurnFallback = true;
+                    _primarySurface = 0UL;
+                }
+                else
+                {
+                    _primarySurface = surfaceKey;
+                    _primarySurfaceLastTick = frameQpc;
+                }
                 _frameHead = _frameCount = 0;
+                if (_surfPrevTicks[slot] > 0)
+                {
+                    _frameTicks[0] = _surfPrevTicks[slot];
+                    _frameHead = _frameCount = 1;
+                }
+                _lastRebuiltSwitchTick = frameQpc;
+                _postSilenceNewKeys = 0;
+                if (_surfPrevTicks[slot] > 0) overridePrevTick = _surfPrevTicks[slot];
                 return true;
             }
 
@@ -820,28 +847,43 @@ namespace TempPulse
                 long previous = tier == 1 ? _previousDxgi : tier == 2 ? _previousD3d9 : _previousKernel;
                 if (tier == 1) _previousDxgi = frameQpc;
                 else if (tier == 2) _previousD3d9 = frameQpc;
-                else if (tier == 3) _previousKernel = frameQpc;
+                else _previousKernel = frameQpc;
 
                 if (_activeTier != tier)
                 {
                     // Prefer the runtime, but sparse runtime helper presents (e.g. 4 Hz)
-                    // must not steal from or starve a continuous kernel stream (e.g. 60 Hz).
-                    if (_activeTier != 0 && frameQpc - _lastFrameQpc < freq / 3 &&
-                        (tier > _activeTier || previous == 0 || frameQpc - previous > freq / 12))
-                        return 0f;
+                    // must yield to or never starve a continuous kernel stream (e.g. 60 Hz),
+                    // regardless of whether DXGI arrived 100us before or after kernel.
+                    if (_activeTier != 0)
+                    {
+                        if (tier > _activeTier)
+                        {
+                            long activePrev = _activeTier == 1 ? _previousDxgi : _activeTier == 2 ? _previousD3d9 : _previousKernel;
+                            bool runtimeSparse = activePrev == 0 || (frameQpc - activePrev) > (freq / 8);
+                            bool kernelSteady = previous != 0 && (frameQpc - previous) <= (freq / 12);
+                            if (!(runtimeSparse && kernelSteady))
+                                return 0f;
+                        }
+                        else if (frameQpc - _lastFrameQpc < freq / 3 && (previous == 0 || frameQpc - previous > freq / 12))
+                        {
+                            return 0f;
+                        }
+                    }
                     _activeTier = tier;
                     ResetSurfaceTrackingLocked();
                 }
 
-                if (!AcceptSurfaceLocked(surfaceKey, frameQpc, freq))
+                long overridePrevTick;
+                if (!AcceptSurfaceLocked(surfaceKey, frameQpc, freq, out overridePrevTick))
                     return 0f;
 
                 if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
                     ResetFrameBuffersOnlyLocked();
 
-                if (_lastFrameQpc > 0)
+                long prevTick = overridePrevTick > 0 ? overridePrevTick : _lastFrameQpc;
+                if (prevTick > 0 && frameQpc > prevTick)
                 {
-                    float dtMs = (float)((frameQpc - _lastFrameQpc) * 1000.0 / freq);
+                    float dtMs = (float)((frameQpc - prevTick) * 1000.0 / freq);
                     if (dtMs >= 0.15f)
                     {
                         rawFrameMs = dtMs;
