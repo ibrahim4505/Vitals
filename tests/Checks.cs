@@ -2181,8 +2181,10 @@ class Checks
                         typeof(FpsTracker).GetField("_frameTimesMs", bf).SetValue(ft, new float[60]);
                         typeof(FpsTracker).GetField("_lowBuf", bf).SetValue(ft, new float[256]);
                         typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
+                        typeof(FpsTracker).GetField("_tierLastTicks", bf).SetValue(ft, new long[5]);
                         typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[16]);
                         typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
+                        typeof(FpsTracker).GetField("_surfTotalHits", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastRate", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_surfPrevTicks", bf).SetValue(ft, new long[16]);
@@ -2779,6 +2781,105 @@ class Checks
                             Check(gst12.LastCompleted != null && gst12.LastCompleted.GameName == "CS2" &&
                                 gst12.LastCompleted.Duration.TotalSeconds >= 40.0,
                                 "45s every-12-frame rotation records GameSessionTracker summary");
+                        }
+
+                        // P1-1 (Astra 76e063b): DxgKrnl 184 (tier 3) -> 171 (tier 4) must stay live at 60 FPS (360/360)
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * 1200;
+                            for (int f = 0; f < 120; f++) // 2s @ 60 Hz on tier 3 (184)
+                                ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 3, 0UL);
+                            int live360 = 0;
+                            for (int f = 0; f < 480; f++) // 8s @ 60 Hz on tier 4 (171)
+                            {
+                                ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 4, 0UL);
+                                if (f >= 120 && Math.Abs(ft.ComputeCurrentFps(tCur, freq) - 60) <= 2)
+                                    live360++;
+                            }
+                            Check(live360 == 360,
+                                "DxgKrnl 184 -> 171 stays live at ~60 FPS for all 360 checks (got " + live360 + "/360)");
+                        }
+
+                        // P1-2 (Astra 76e063b): 60 FPS DXGI -> 10 FPS on D3D9 (2), DxgKrnl 184 (3), DxgKrnl 171 (4)
+                        foreach (int slowTier in new int[] { 2, 3, 4 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (1250 + slowTier * 20);
+                            for (int f = 0; f < 120; f++) // 2s @ 60 Hz DXGI
+                                ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 1, 0x1010UL);
+                            for (int f = 0; f < 40; f++) // 4s @ 10 Hz slowTier
+                                ft.RecordPresentEvent(4242u, tCur += freq / 10, freq, slowTier, slowTier == 2 ? 0x2020UL : 0UL);
+                            int slowFps = ft.ComputeCurrentFps(tCur + (freq / 20), freq);
+                            Check(slowFps >= 9 && slowFps <= 11,
+                                "60 FPS DXGI -> 10 FPS tier " + slowTier + " reports ~10 FPS (got " + slowFps + ")");
+                        }
+
+                        // P1-3 (Astra 76e063b): 120 FPS primary + 60 FPS helper opened during 251/260/275/300ms stall recovers to 120 FPS
+                        foreach (int stallMs in new int[] { 251, 260, 275, 300 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (1350 + stallMs);
+                            for (int f = 0; f < 120; f++)
+                                ft.RecordPresentEvent(4242u, tCur += freq / 120, freq, 1, 0xF120UL);
+                            long nextHelperS = tCur + freq / 120;
+                            long stallEndS = tCur + (freq * stallMs / 1000);
+                            while (nextHelperS <= stallEndS)
+                            {
+                                ft.RecordPresentEvent(4242u, nextHelperS, freq, 1, 0xF060UL);
+                                nextHelperS += freq / 60;
+                            }
+                            tCur = stallEndS;
+                            for (int f = 0; f < 120; f++)
+                            {
+                                tCur += freq / 120;
+                                while (nextHelperS <= tCur) { ft.RecordPresentEvent(4242u, nextHelperS, freq, 1, 0xF060UL); nextHelperS += freq / 60; }
+                                ft.RecordPresentEvent(4242u, tCur, freq, 1, 0xF120UL);
+                            }
+                            int recFps = ft.ComputeCurrentFps(tCur + (freq / 120), freq);
+                            Check(recFps >= 115 && recFps <= 125,
+                                "120 FPS primary recovers from " + stallMs + "ms stall with helper opened mid-stall (got " + recFps + ")");
+                        }
+
+                        // P1-4 (Astra 76e063b): After churn, two fixed surfaces at 20/24/25/28/30/60 Hz never double FPS
+                        foreach (int postHz in new int[] { 20, 24, 25, 28, 30, 60 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (1800 + postHz * 10);
+                            // Trigger churn
+                            for (int f = 0; f < postHz * 2; f++)
+                                ft.RecordPresentEvent(4242u, tCur += freq / postHz, freq, 1, (ulong)(0xC100 + f));
+                            // Settle onto two fixed surfaces at postHz each for 3 seconds
+                            for (int f = 0; f < postHz * 3; f++)
+                            {
+                                ft.RecordPresentEvent(4242u, tCur += freq / (postHz * 2), freq, 1, 0xD111UL);
+                                ft.RecordPresentEvent(4242u, tCur += freq / (postHz * 2), freq, 1, 0xD222UL);
+                            }
+                            int settledFps = ft.ComputeCurrentFps(tCur + (freq / (postHz * 2)), freq);
+                            Check(Math.Abs(settledFps - postHz) <= 2,
+                                "Post-churn dual fixed " + postHz + " Hz surfaces report ~" + postHz + " FPS (got " + settledFps + ")");
+                        }
+
+                        // P1-5 (Astra 76e063b): 5-frame and 12-frame rotation at 30 FPS has zero fake frametimes and 180/180 steady acceptance
+                        foreach (int period in new int[] { 5, 12 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (2600 + period * 10);
+                            float maxRotDt = 0f;
+                            int steadyAcc = 0, steadyBlank = 0;
+                            for (int f = 0; f < 360; f++) // 180 warmup + 180 steady
+                            {
+                                tCur += freq / 30;
+                                float dt = ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0xBC00 + (f / period)));
+                                ft.RecordPresentEvent(4242u, tCur + (freq / 10000), freq, 3, 0UL);
+                                if (dt > maxRotDt) maxRotDt = dt;
+                                if (f >= 180)
+                                {
+                                    if (dt > 0f) steadyAcc++;
+                                    if (ft.ComputeCurrentFps(tCur, freq) <= 0) steadyBlank++;
+                                }
+                            }
+                            Check(maxRotDt < 40f && steadyAcc == 180 && steadyBlank == 0,
+                                "Rotation period " + period + " has no fake frametime and 180/180 steady acceptance (maxDt=" + maxRotDt + ", acc=" + steadyAcc + ", blank=" + steadyBlank + ")");
                         }
 
                     }
