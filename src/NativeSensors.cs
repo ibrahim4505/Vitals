@@ -661,6 +661,7 @@ namespace TempPulse
         public bool FpsTrackingActive { get; set; }
         public bool FpsRequiresAdmin { get; set; }
         public string EtwFilterStatus { get; set; }
+        public string LastFpsGap { get; set; }
 
         public bool IsAdmin { get; set; }
         public bool PawnIoActive { get; set; }

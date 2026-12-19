@@ -966,6 +966,7 @@ namespace TempPulse
             var snap = _engine.Snapshot;
             int fps = _fpsTracker.GetCurrentFps();
             snap.Fps = fps;
+            snap.LastFpsGap = _fpsTracker.LastFpsGap;
             snap.FpsTrackingActive = _fpsTracker.IsRunning;
             snap.FpsRequiresAdmin = _fpsTracker.RequiresAdmin;
             snap.EtwFilterStatus = _fpsTracker.IsRunning ? _fpsTracker.EtwFilterStatus : null;
@@ -1030,6 +1031,8 @@ namespace TempPulse
 
             try
             {
+                if (!_fpsTracker.IsRunning) _fpsTracker.RecoverExitedTrace(System.Diagnostics.Stopwatch.GetTimestamp());
+
                 // Instant HUD, Taskbar Widget & Panel repaint
                 _overlay.RefreshData();
                 _taskbarWidget.RefreshData();

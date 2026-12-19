@@ -60,9 +60,14 @@ namespace TempPulse
         private int _lowCount;
 
         private volatile uint _foregroundPid;
-        private long _lastDxgiTick;
-        private long _lastD3d9Tick;
-        private long _lastDxg184Tick;
+        private int _activeTier;
+        private long _lastInputTick;
+        internal volatile string LastFpsGap;
+        private long _previousDxgi, _previousD3d9, _previousKernel;
+        private long _retryAfter;
+        private long _sessionStartedQpc;
+        private int _restartAttempts;
+        private volatile bool _traceExited;
 
         private ulong _sessionHandle;
         private ulong _traceHandle = ulong.MaxValue;
@@ -90,10 +95,11 @@ namespace TempPulse
         private readonly int[] _surfLastRate = new int[16];
         private readonly long[] _surfLastTicks = new long[16];
         private readonly long[] _surfFirstTicks = new long[16];
+        private readonly long[] _surfOriginTicks = new long[16];
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private long _surfWindowStartTick;
-        private int _surfUniqueChurnCount;
+        private int _postSilenceNewKeys;
         private bool _surfChurnFallback;
 
         internal static string FormatProviderFilterState(uint status, bool filtered)
@@ -128,6 +134,25 @@ namespace TempPulse
             StartSession();
         }
 
+        // Called only on the UI thread that owns the session mutex. Do not
+        // restart on idle scenes, unsupported games, failed startup or exit.
+        internal void RecoverExitedTrace(long now)
+        {
+            if (!_traceExited || IsRunning || _disposed || RequiresAdmin) return;
+            if (_sessionStartedQpc > 0 && (now - _sessionStartedQpc) >= Stopwatch.Frequency * 60)
+            {
+                _restartAttempts = 0;
+                _sessionStartedQpc = 0;
+            }
+            if (_restartAttempts >= 3) return;
+            if (_retryAfter == 0)
+                _retryAfter = now + (Stopwatch.Frequency << _restartAttempts);
+            if (now < _retryAfter || (_traceThread != null && _traceThread.IsAlive)) return;
+            _retryAfter = 0;
+            _restartAttempts++;
+            OnSystemResume();
+        }
+
         public void OnSystemResume()
         {
             if (_disposed || IsRunning || RequiresAdmin) return;
@@ -141,8 +166,12 @@ namespace TempPulse
             }
             catch { }
             _traceThread = null;
+            lock (_lock) ResetHistory();
+            _retryAfter = 0;
+            _traceExited = false;
             ReleaseOwnerMutex();
             StartSession();
+            if (!IsRunning && !RequiresAdmin && !_disposed) _traceExited = true;
         }
 
         internal static bool CleanupStaleHandles(
@@ -188,12 +217,26 @@ namespace TempPulse
             lock (_lock)
             {
                 if (_frameCount == 0)
+                {
+                    if (_lastInputTick > 0 && (nowQpc - _lastInputTick) < freq / 2)
+                        LastFpsGap = "present-filtered";
                     return -1;
+                }
 
                 int lastIdx = (_frameHead - 1 + _frameTicks.Length) % _frameTicks.Length;
                 long newest = _frameTicks[lastIdx];
                 long ageTicks = nowQpc - newest;
                 if (ageTicks < 0) ageTicks = 0;
+
+                // Keep just the most recent gap reason across Alt+Tab for support.
+                // No process name, PID, per-frame logging or new hardware queries.
+                if (ageTicks > maxStaleTicks)
+                {
+                    int before = (lastIdx + _frameTicks.Length - 1) % _frameTicks.Length;
+                    if (_frameCount == 1 || ageTicks > lowFpsGraceTicks || newest - _frameTicks[before] <= windowTicks)
+                        LastFpsGap = _lastInputTick > newest && nowQpc - _lastInputTick < freq / 2
+                            ? "present-filtered" : "no-target-present";
+                }
 
                 if (ageTicks > lowFpsGraceTicks)
                     return -1;
@@ -238,7 +281,7 @@ namespace TempPulse
                 if (ageTicks > maxStaleTicks)
                     return -1;
 
-                long effectiveEnd = ageTicks > (freq / 2) ? nowQpc : newest;
+                long effectiveEnd = ageTicks > (freq / 2) ? newest + (ageTicks - (freq / 2)) : newest;
                 double spanSec = (double)(effectiveEnd - oldest) / freq;
                 if (spanSec <= 0.005)
                     return -1;
@@ -280,7 +323,8 @@ namespace TempPulse
                     // Order is irrelevant for a percentile. Only sort when new samples arrive.
                     Array.Copy(_lowBuf, _sortScratch, _lowCount);
                     Array.Sort(_sortScratch, 0, _lowCount);
-                    float p99Ms = _sortScratch[(int)(_lowCount * 0.99)];
+                    int p99Idx = Math.Min(_lowCount - 1, Math.Max(0, (int)Math.Ceiling(_lowCount * 0.99) - 1));
+                    float p99Ms = _sortScratch[p99Idx];
                     _cachedLow = Math.Max(1, (int)Math.Round(1000.0 / p99Ms));
                     _lowDirty = false;
                 }
@@ -291,7 +335,9 @@ namespace TempPulse
         private void ResetHistory()
         {
             _frameHead = _frameCount = _ftHead = _ftCount = _lowHead = _lowCount = 0;
-            _lastFrameQpc = _lastDxgiTick = _lastD3d9Tick = _lastDxg184Tick = 0;
+            _lastFrameQpc = _previousDxgi = _previousD3d9 = _previousKernel = 0;
+            _activeTier = 0;
+            _lastInputTick = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
             ResetSurfaceTrackingLocked();
@@ -463,6 +509,7 @@ namespace TempPulse
                     return;
                 }
 
+                _sessionStartedQpc = Stopwatch.GetTimestamp();
                 IsRunning = true;
                 _traceThread = new Thread(TraceLoop)
                 {
@@ -498,7 +545,15 @@ namespace TempPulse
             {
                 if (!_disposed) AppSettings.LogError("ETW.Trace", ex);
             }
-            finally { IsRunning = false; }
+            finally
+            {
+                IsRunning = false;
+                if (!_disposed)
+                {
+                    LastFpsGap = "trace-ended";
+                    _traceExited = true;
+                }
+            }
         }
 
         private void OnEventRecord(IntPtr eventRecordPtr)
@@ -584,7 +639,7 @@ namespace TempPulse
             _primarySurface = 0UL;
             _primarySurfaceLastTick = 0;
             _surfWindowStartTick = 0;
-            _surfUniqueChurnCount = 0;
+            _postSilenceNewKeys = 0;
             _surfChurnFallback = false;
             for (int i = 0; i < _surfKeys.Length; i++)
             {
@@ -593,17 +648,17 @@ namespace TempPulse
                 _surfLastRate[i] = 0;
                 _surfLastTicks[i] = 0;
                 _surfFirstTicks[i] = 0;
+                _surfOriginTicks[i] = 0;
             }
         }
 
         private bool AcceptSurfaceLocked(ulong surfaceKey, long frameQpc, long freq)
         {
-            if (surfaceKey == 0UL || _surfChurnFallback) return true;
+            if (surfaceKey == 0UL) return true;
             if (_surfWindowStartTick == 0 || (frameQpc - _surfWindowStartTick) >= freq)
             {
                 bool hadWindow = _surfWindowStartTick != 0;
                 _surfWindowStartTick = frameQpc;
-                _surfUniqueChurnCount = 0;
                 for (int i = 0; i < _surfKeys.Length; i++)
                 {
                     if ((frameQpc - _surfLastTicks[i]) > freq * 2)
@@ -613,6 +668,7 @@ namespace TempPulse
                         _surfLastRate[i] = 0;
                         _surfLastTicks[i] = 0;
                         _surfFirstTicks[i] = 0;
+                        _surfOriginTicks[i] = 0;
                     }
                     else if (_surfKeys[i] != 0UL)
                     {
@@ -651,48 +707,59 @@ namespace TempPulse
             {
                 _surfKeys[slot] = surfaceKey;
                 _surfFirstTicks[slot] = frameQpc;
-                _surfUniqueChurnCount++;
+                _surfOriginTicks[slot] = frameQpc;
+                if (_primarySurface != 0UL) _postSilenceNewKeys++;
             }
             _surfCounts[slot]++;
             _surfLastTicks[slot] = frameQpc;
 
-            // Only trigger persistent churn fallback when >= 0.25s elapsed, >24 unique keys appeared in this window,
-            // AND no surface repeated (checked across both current window counts and previous window rates).
-            if ((frameQpc - _surfWindowStartTick) >= (freq / 4) && _surfUniqueChurnCount > 24)
+            if (_surfChurnFallback)
             {
-                int maxCount = 0;
-                for (int i = 0; i < _surfCounts.Length; i++)
+                if (isNewKey || _surfCounts[slot] < 8)
                 {
-                    if (_surfCounts[i] > maxCount) maxCount = _surfCounts[i];
-                    if (_surfLastRate[i] > maxCount) maxCount = _surfLastRate[i];
-                }
-                if (maxCount <= 1)
-                {
-                    _surfChurnFallback = true;
-                    _primarySurface = 0UL;
-                    ResetFrameBuffersOnlyLocked();
+                    _postSilenceNewKeys = 0;
                     return true;
                 }
+                _surfChurnFallback = false;
+                _primarySurface = surfaceKey;
+                _primarySurfaceLastTick = frameQpc;
+                _postSilenceNewKeys = 0;
+                return true;
             }
 
             if (_primarySurface == 0UL)
             {
                 _primarySurface = surfaceKey;
                 _primarySurfaceLastTick = frameQpc;
+                _postSilenceNewKeys = 0;
                 return true;
             }
             if (_primarySurface == surfaceKey)
             {
                 _primarySurfaceLastTick = frameQpc;
+                _postSilenceNewKeys = 0;
                 return true;
             }
 
-            // Switch if the previous primary went silent (> 1.5s).
-            if ((frameQpc - _primarySurfaceLastTick) > (freq * 15 / 10))
+            long silence = frameQpc - _primarySurfaceLastTick;
+            // Enter churn fallback if primary went silent (>= 125ms) and >= 3 distinct new keys arrived
+            // (covers 1-frame churn AND 2..5-frame rotating key clusters at any FPS without losing frametime history).
+            if (silence >= freq / 8 && _postSilenceNewKeys >= 3)
+            {
+                _surfChurnFallback = true;
+                _primarySurface = 0UL;
+                _postSilenceNewKeys = 0;
+                return true;
+            }
+
+            // Switch to a genuinely rebuilt swapchain (started AFTER primary went silent) or after >1.5s silence.
+            if ((silence >= freq / 8 && _surfCounts[slot] >= 6 && _surfOriginTicks[slot] > _primarySurfaceLastTick) ||
+                (silence > freq * 15 / 10 && !isNewKey))
             {
                 _primarySurface = surfaceKey;
                 _primarySurfaceLastTick = frameQpc;
-                ResetFrameBuffersOnlyLocked();
+                _postSilenceNewKeys = 0;
+                _frameHead = _frameCount = 0;
                 return true;
             }
 
@@ -720,7 +787,7 @@ namespace TempPulse
                     {
                         _primarySurface = surfaceKey;
                         _primarySurfaceLastTick = frameQpc;
-                        ResetFrameBuffersOnlyLocked();
+                        _postSilenceNewKeys = 0;
                         return true;
                     }
                 }
@@ -740,42 +807,35 @@ namespace TempPulse
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
                 return 0f;
-            long tierTimeout = freq * 2;
+            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > 4) return 0f;
             float rawFrameMs = 0f;
             lock (_lock)
             {
                 if (_foregroundPid == 0 || processId != _foregroundPid)
                     return 0f;
 
-                if (tier == 1)
+                // Never let delayed events change the selected source or surface.
+                if (frameQpc <= _lastFrameQpc) return 0f;
+                if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
+                long previous = tier == 1 ? _previousDxgi : tier == 2 ? _previousD3d9 : _previousKernel;
+                if (tier == 1) _previousDxgi = frameQpc;
+                else if (tier == 2) _previousD3d9 = frameQpc;
+                else if (tier == 3) _previousKernel = frameQpc;
+
+                if (_activeTier != tier)
                 {
-                    _lastDxgiTick = frameQpc;
-                }
-                else if (tier == 2)
-                {
-                    if (_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout)
+                    // Prefer the runtime, but sparse runtime helper presents (e.g. 4 Hz)
+                    // must not steal from or starve a continuous kernel stream (e.g. 60 Hz).
+                    if (_activeTier != 0 && frameQpc - _lastFrameQpc < freq / 3 &&
+                        (tier > _activeTier || previous == 0 || frameQpc - previous > freq / 12))
                         return 0f;
-                    _lastD3d9Tick = frameQpc;
-                }
-                else if (tier == 3)
-                {
-                    if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
-                        (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout))
-                        return 0f;
-                    _lastDxg184Tick = frameQpc;
-                }
-                else
-                {
-                    if ((_lastDxgiTick != 0 && (frameQpc - _lastDxgiTick) < tierTimeout) ||
-                        (_lastD3d9Tick != 0 && (frameQpc - _lastD3d9Tick) < tierTimeout) ||
-                        (_lastDxg184Tick != 0 && (frameQpc - _lastDxg184Tick) < tierTimeout))
-                        return 0f;
+                    _activeTier = tier;
+                    ResetSurfaceTrackingLocked();
                 }
 
                 if (!AcceptSurfaceLocked(surfaceKey, frameQpc, freq))
                     return 0f;
 
-                if (_lastFrameQpc > 0 && frameQpc <= _lastFrameQpc) return 0f;
                 if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
                     ResetFrameBuffersOnlyLocked();
 

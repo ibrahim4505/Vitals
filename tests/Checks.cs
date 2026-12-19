@@ -20,7 +20,7 @@ namespace TempPulse
             IsRunning = true;
         }
 
-        internal void Present(long ticks)
+        internal void Present(long ticks, ulong key = 0, uint flags = 0)
         {
             var data = new byte[128];
             BitConverter.GetBytes(_foregroundPid).CopyTo(data, 12);
@@ -28,7 +28,19 @@ namespace TempPulse
             DxgiProviderGuid.ToByteArray().CopyTo(data, 24);
             data[40] = 42;
             var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
-            try { OnEventRecord(pin.AddrOfPinnedObject()); }
+            try
+            {
+                IntPtr record = pin.AddrOfPinnedObject();
+                if (key != 0)
+                {
+                    // x64 EVENT_RECORD + 16-byte DXGI Present_Start payload.
+                    Marshal.WriteInt16(record, 86, 16);
+                    Marshal.WriteIntPtr(record, 96, IntPtr.Add(record, 112));
+                    Marshal.WriteInt64(record, 112, unchecked((long)key));
+                    Marshal.WriteInt32(record, 120, unchecked((int)flags));
+                }
+                OnEventRecord(record);
+            }
             finally { pin.Free(); }
         }
     }
@@ -2174,6 +2186,7 @@ class Checks
                         typeof(FpsTracker).GetField("_surfLastRate", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfLastTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_surfFirstTicks", bf).SetValue(ft, new long[16]);
+                        typeof(FpsTracker).GetField("_surfOriginTicks", bf).SetValue(ft, new long[16]);
                         typeof(FpsTracker).GetField("_foregroundPid", bf).SetValue(ft, 4242u);
                         long freq = 10000000L; // 10 MHz
 
@@ -2463,6 +2476,214 @@ class Checks
                         int fps17 = ft.ComputeCurrentFps(last17 + (freq / 60), freq);
                         Check(fps17 >= 55 && fps17 <= 65,
                             "17 concurrent 60 FPS surfaces report ~60 FPS (got " + fps17 + ")");
+                        // Live cadence around the reported 34 -> 30 -> "--" dropout.
+                        // Check every sample after acquisition, not just the final FPS.
+                        foreach (int replayHz in new int[] { 10, 15, 20, 23, 24, 25, 30, 34, 60, 144 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * 300;
+                            for (int f = 0; f < 68; f++) ft.RecordPresentEvent(4242u, tCur += freq / 34, freq, 1, 1);
+                            for (int f = 0; f < 30; f++) ft.RecordPresentEvent(4242u, tCur += freq / 30, freq, 1, 1);
+                            bool live = true;
+                            for (int f = 0; f < replayHz * 7; f++)
+                            {
+                                tCur += freq / replayHz;
+                                float dt = ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(100 + f));
+                                if (f >= replayHz && (Math.Abs(ft.ComputeCurrentFps(tCur, freq) - replayHz) > 1 ||
+                                    Math.Abs(dt - 1000.0 / replayHz) > 0.1)) live = false;
+                            }
+                            Check(live, "No blank counter or lost frame samples through key churn at " + replayHz + " Hz");
+                        }
+
+                        // A changing stream can settle on two fixed swapchains without a PID change.
+                        for (int f = 0; f < 90; f++)
+                        {
+                            ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 1, 2);
+                            ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 1, 3);
+                        }
+                        Check(ft.ComputeCurrentFps(tCur, freq) == 30, "Churn recovery stops summing stable surfaces");
+                        for (int f = 0; f < 180; f++)
+                        {
+                            tCur += freq / 30;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(10000 + f / 12));
+                            if ((f % 12) == 11)
+                                Check(ft.ComputeCurrentFps(tCur, freq) == 30, "Rebuilt surface recovered at frame " + f);
+                        }
+
+                        foreach (int next in new int[] { 2, 3, 4 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            for (int f = 0; f < 60; f++) ft.RecordPresentEvent(4242u, tCur += freq / 30, freq, 1, 1);
+                            bool live = true;
+                            for (int f = 0; f < 180; f++)
+                            {
+                                tCur += freq / 30;
+                                if (f % 30 == 0) ft.RecordPresentEvent(4242u, tCur - 100, freq, 1, 1);
+                                ft.RecordPresentEvent(4242u, tCur, freq, next, next == 2 ? 2UL : 0UL);
+                                if (f > 30 && ft.ComputeCurrentFps(tCur, freq) != 30) live = false;
+                            }
+                            Check(live, "Sparse runtime presents do not starve active tier " + next);
+                            for (int f = 0; f < 120; f++)
+                            {
+                                ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 1, 3);
+                                ft.RecordPresentEvent(4242u, tCur + 100, freq, next, 0);
+                            }
+                            Check(ft.ComputeCurrentFps(tCur, freq) == 60, "Runtime resumes without double counting tier " + next);
+                        }
+                        Check(ft.RecordPresentEvent(4242u, tCur - freq, freq, 1, 9) == 0 &&
+                            ft.ComputeCurrentFps(tCur, freq) == 60, "Late present cannot reset current history");
+                        Check(ft.ComputeCurrentFps(tCur + 3 * freq, freq) == -1, "Real stop still clears FPS");
+                        Check(ft.LastFpsGap == "no-target-present", "Real stop distinguished from filtered presents");
+                        etwSnap.LastFpsGap = ft.LastFpsGap;
+                        Check(HardwareReport.Format(etwSnap, new ReportState(), "Windows").Contains("no-target-present"),
+                            "Report keeps the last FPS gap after switching windows");
+                        var callbackTracker = new FpsTracker(4242u);
+                        long realFreq = Stopwatch.Frequency;
+                        long endTick = Stopwatch.GetTimestamp();
+                        for (int f = 0; f < 120; f++)
+                        {
+                            long presentTime = endTick - (119 - f) * realFreq / 24;
+                            callbackTracker.Present(presentTime - realFreq / 48, 1UL, FpsTracker.DXGI_PRESENT_TEST);
+                            callbackTracker.Present(presentTime, (ulong)(100 + f));
+                        }
+                        Check(callbackTracker.ComputeCurrentFps(endTick, realFreq) == 24,
+                            "DXGI callback ignores test presents and follows changing payloads");
+                        float[] graph = new float[60];
+                        int samples, low;
+                        float current;
+                        callbackTracker.CopyFrameTimes(graph, out samples, out current, out low, 24);
+                        Check(samples == 60 && low == 24 && Math.Abs(current - 41.667f) < 0.1f,
+                            "24 FPS graph, 1% low and frame time remain populated");
+                        callbackTracker.Dispose();
+
+                        var retryTracker = new FpsTracker(4242u);
+                        var retryField = typeof(FpsTracker).GetField("_retryAfter", bf);
+                        var exitField = typeof(FpsTracker).GetField("_traceExited", bf);
+                        exitField.SetValue(retryTracker, true);
+                        retryTracker.RecoverExitedTrace(endTick);
+                        Check((long)retryField.GetValue(retryTracker) == 0, "Do not disturb a running trace");
+                        typeof(FpsTracker).GetField("_running", bf).SetValue(retryTracker, false);
+                        retryTracker.RecoverExitedTrace(endTick);
+                        Check((long)retryField.GetValue(retryTracker) == endTick + realFreq, "Exited trace waits before retry");
+                        retryField.SetValue(retryTracker, 0L);
+                        typeof(FpsTracker).GetField("_restartAttempts", bf).SetValue(retryTracker, 3);
+                        retryTracker.RecoverExitedTrace(endTick);
+                        Check((long)retryField.GetValue(retryTracker) == 0, "Trace retry budget is bounded");
+                        // Finding 8: Stable run >= 60s resets _restartAttempts budget
+                        typeof(FpsTracker).GetField("_sessionStartedQpc", bf).SetValue(retryTracker, endTick - realFreq * 61);
+                        retryTracker.RecoverExitedTrace(endTick);
+                        Check((int)typeof(FpsTracker).GetField("_restartAttempts", bf).GetValue(retryTracker) == 0 &&
+                            (long)retryField.GetValue(retryTracker) > 0, "Trace retry budget resets after >=60s stable run");
+                        retryTracker.Dispose();
+
+                        // Finding 1: 120 FPS game + 60 FPS helper + 150ms stall must recover to 120 FPS (not lock onto 60 FPS helper)
+                        for (int rep = 0; rep < 3; rep++)
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (400 + rep * 20);
+                            long nextHelper = tCur + freq / 60;
+                            for (int f = 0; f < 120; f++) // 1s at 120 FPS + 60 FPS helper
+                            {
+                                tCur += freq / 120;
+                                while (nextHelper <= tCur) { ft.RecordPresentEvent(4242u, nextHelper, freq, 1, 0x6001UL); nextHelper += freq / 60; }
+                                ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x1201UL);
+                            }
+                            // 150ms stall on 120 FPS surface while 60 FPS helper continues
+                            long stallEnd = tCur + (freq * 15 / 100);
+                            while (nextHelper <= stallEnd) { ft.RecordPresentEvent(4242u, nextHelper, freq, 1, 0x6001UL); nextHelper += freq / 60; }
+                            tCur = stallEnd;
+                            for (int f = 0; f < 120; f++) // 1s back at 120 FPS
+                            {
+                                tCur += freq / 120;
+                                while (nextHelper <= tCur) { ft.RecordPresentEvent(4242u, nextHelper, freq, 1, 0x6001UL); nextHelper += freq / 60; }
+                                ft.RecordPresentEvent(4242u, tCur, freq, 1, 0x1201UL);
+                            }
+                            int fpsAfterStall = ft.ComputeCurrentFps(tCur + (freq / 120), freq);
+                            Check(fpsAfterStall >= 115 && fpsAfterStall <= 125,
+                                "120 FPS game with 60 FPS helper recovers after 150ms stall (got " + fpsAfterStall + ")");
+                        }
+
+                        // Finding 2: 2-5 frame rotating key clusters (every 3 frames) at 30/60/120 FPS + DxgKrnl
+                        foreach (int clusterHz in new int[] { 30, 60, 120 })
+                        {
+                            typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                            tCur = freq * (500 + clusterHz);
+                            int nonBlank = 0;
+                            for (int f = 0; f < clusterHz * 3; f++)
+                            {
+                                tCur += freq / clusterHz;
+                                ft.RecordPresentEvent(4242u, tCur, freq, 1, (ulong)(0xC000 + (f / 3)));
+                                ft.RecordPresentEvent(4242u, tCur + 50, freq, 3, 0UL);
+                                if (f >= clusterHz && ft.ComputeCurrentFps(tCur, freq) > 0) nonBlank++;
+                            }
+                            int clusterFps = ft.ComputeCurrentFps(tCur, freq);
+                            Check(nonBlank >= clusterHz * 2 - 2 && Math.Abs(clusterFps - clusterHz) <= 2,
+                                "Every-3-frame key rotation at " + clusterHz + " Hz stays live (fps=" + clusterFps + ", live=" + nonBlank + ")");
+                        }
+
+                        // Finding 3: 100ms stutter every 12 frames with changing surface keys preserves stutters, 1% Low, and avg FPS
+                        typeof(FpsTracker).GetField("_running", bf).SetValue(ft, true);
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        long realNow = Stopwatch.GetTimestamp();
+                        long realF = Stopwatch.Frequency;
+                        tCur = realNow - realF * 10;
+                        int acceptedStutters = 0;
+                        for (int f = 0; f < 240; f++)
+                        {
+                            bool isStutter = (f > 0 && (f % 12) == 0);
+                            tCur += isStutter ? (realF / 10) : (realF / 30);
+                            float dt = ft.RecordPresentEvent(4242u, tCur, realF, 1, (ulong)(0xD000 + (f / 4)));
+                            if (dt >= 90f) acceptedStutters++;
+                        }
+                        float[] stGraph = new float[60];
+                        int stCount, stLow; float stCur;
+                        ft.CopyFrameTimes(stGraph, out stCount, out stCur, out stLow, 26);
+                        Check(stCount > 0 && acceptedStutters >= 18 && stLow > 0 && stLow <= 12,
+                            "Surface transitions preserve 100ms stutters and 1% Low (stutters=" + acceptedStutters + ", low=" + stLow + ")");
+
+                        // Finding 4: No cliff between 500ms and 501ms in ComputeCurrentFps
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 800;
+                        for (int f = 0; f < 60; f++) ft.RecordPresentEvent(4242u, tCur += freq / 60, freq, 1, 1);
+                        int fps500 = ft.ComputeCurrentFps(tCur + (freq * 500 / 1000), freq);
+                        int fps501 = ft.ComputeCurrentFps(tCur + (freq * 501 / 1000), freq);
+                        Check(fps500 == 60 && fps501 == 60,
+                            "ComputeCurrentFps has no 500ms->501ms cliff (500ms=" + fps500 + ", 501ms=" + fps501 + ")");
+
+                        // Finding 5: HUD 1% Low matches GameSessionTracker 1-based Ceil(N * 0.99) percentile
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = Stopwatch.GetTimestamp() - realF * 2;
+                        for (int f = 0; f < 101; f++)
+                        {
+                            tCur += (f == 100) ? (realF / 10) : (realF / 100); // 100 intervals: 99 @ 10ms, 1 spike @ 100ms
+                            ft.RecordPresentEvent(4242u, tCur, realF, 1, 1);
+                        }
+                        float[] pGraph = new float[60];
+                        int pCount, pLow; float pCur;
+                        ft.CopyFrameTimes(pGraph, out pCount, out pCur, out pLow, 92);
+                        Check(pLow == 92, "HUD 1% Low uses Ceil(N*0.99) matching GameSessionTracker (got " + pLow + ")");
+
+                        // Finding 6: LastFpsGap populated even when _frameCount < 2
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        ft.LastFpsGap = null;
+                        tCur = freq * 850;
+                        ft.RecordPresentEvent(4242u, tCur, freq, 1, 1); // only 1 frame
+                        ft.ComputeCurrentFps(tCur + freq * 2, freq);
+                        Check(ft.LastFpsGap == "no-target-present", "LastFpsGap populated when _frameCount == 1 (got " + ft.LastFpsGap + ")");
+
+                        // Finding 7: Sparse 4 Hz DXGI helper does not starve steady 60 Hz DxgKrnl stream
+                        typeof(FpsTracker).GetMethod("ResetHistory", bf).Invoke(ft, null);
+                        tCur = freq * 900;
+                        for (int f = 0; f < 120; f++)
+                        {
+                            tCur += freq / 60;
+                            ft.RecordPresentEvent(4242u, tCur, freq, 3, 0UL);
+                            if ((f % 15) == 0) ft.RecordPresentEvent(4242u, tCur + 50, freq, 1, 0x9999UL);
+                        }
+                        int fpsKernel = ft.ComputeCurrentFps(tCur + (freq / 60), freq);
+                        Check(fpsKernel >= 58 && fpsKernel <= 62,
+                            "Sparse 4 Hz DXGI helper does not starve 60 Hz DxgKrnl stream (got " + fpsKernel + ")");
+
                     }
 
                     // Package 2 (v0.8.7): HWiNFO staleness, Dual NVIDIA PCI Bus ID matching, RTX 50 D3 sleep Hot Spot N/A
