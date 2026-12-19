@@ -754,6 +754,7 @@ namespace TempPulse
         private bool _nvmlWasActive;
         // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
         private bool _nvidiaDeferred;
+        private DeferredNvidiaGate _deferredGate;
         private bool _nvmlMemV2Unsupported;
         private IntPtr _nvmlDevice = IntPtr.Zero;
         private int _nvmlPciBusId = -1;
@@ -2802,30 +2803,83 @@ namespace TempPulse
             InitGenericGpuFallback(adapters);
         }
 
+        // Decides when a deferred NVIDIA start may run. Pure state, no hardware access.
+        // power: 0 = unknown, 1 = D0, 2..4 = D1..D3 (same encoding as DevicePower).
+        internal struct DeferredNvidiaGate
+        {
+            internal const int MaxInitAttempts = 3;
+            internal const int UnknownGraceSeconds = 10;
+            internal const int RetrySeconds = 5;
+            private bool _unknown;
+            private long _unknownSince, _retryAt;
+            private int _failures;
+
+            public int Failures { get { return _failures; } }
+
+            // True on the first unknown reading of a run, so the caller can re-locate the device node once.
+            public bool Observe(long now, int power, out bool start)
+            {
+                bool firstUnknown = false;
+                start = false;
+                if (power >= 2 && power <= 4) { _unknown = false; return false; }
+                if (power == 0)
+                {
+                    // A dGPU already seen in D1..D3 must not be woken by one failed CM read.
+                    // Only a persistent loss of power data falls back to the previous immediate start.
+                    if (!_unknown) { _unknown = true; _unknownSince = now; firstUnknown = true; }
+                    if (now - _unknownSince < UnknownGraceSeconds * Stopwatch.Frequency) return firstUnknown;
+                }
+                else _unknown = false;
+                start = _failures == 0 || now >= _retryAt;
+                return firstUnknown;
+            }
+
+            // Returns true when NVML should be given up for this session (same as a startup failure).
+            public bool InitFailed(long now)
+            {
+                _failures++;
+                _retryAt = now + RetrySeconds * Stopwatch.Frequency;
+                return _failures >= MaxInitAttempts;
+            }
+        }
+
         // Runs while _nvidiaDeferred. Returns true when this poll should continue on the normal path.
         private bool CompleteDeferredNvidiaInit(long nowTicks)
         {
             int power = DevicePower();
             _report.PowerState = power;
-            if (power >= 2 && power <= 4)
+            bool start;
+            if (_deferredGate.Observe(nowTicks, power, out start))
+                LocateNvidiaNode(); // One CM re-lookup per unknown run; never wakes the dGPU.
+            if (!start)
             {
-                _nvmlGpuSleeping = true;
-                ClearGpuReadings("Uyku modunda");
-                LogGpu(nowTicks, power, GpuState.Sleeping, -1, -1);
+                if (power >= 2 && power <= 4 || _nvmlGpuSleeping)
+                {
+                    _nvmlGpuSleeping = true;
+                    ClearGpuReadings("Uyku modunda");
+                }
+                LogGpu(nowTicks, power, power >= 2 && power <= 4 ? GpuState.Sleeping : GpuState.Unknown, -1, -1);
                 return false;
             }
 
-            // D0, or power data no longer readable: start exactly as the immediate startup path did.
-            _nvidiaDeferred = false;
+            // D0 (or power data lost for UnknownGraceSeconds): start as the immediate startup path did.
             InitNvml();
             if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero)
             {
+                _nvidiaDeferred = false;
                 if (Snapshot.GpuProblemCode == 0 && _nvApiFan == null)
                     _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
+            }
+            else if (!_deferredGate.InitFailed(nowTicks))
+            {
+                // A failure right at the D3->D0 edge may be transient; retry on a later D0 poll.
+                LogGpu(nowTicks, power, GpuState.Unknown, -1, -1);
+                return false;
             }
             else
             {
                 // Same backends as an NVML failure at startup.
+                _nvidiaDeferred = false;
                 InitNonNvmlGpuBackends(EnumerateDisplayAdapters());
             }
             Snapshot.Gpu.Name = _gpuName;

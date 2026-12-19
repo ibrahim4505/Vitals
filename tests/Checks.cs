@@ -730,6 +730,36 @@ class Checks
               NativeSensorEngine.PowerStateFromData(pd, 0, 3, 4) == 0, "failed, wrong-type or short power data is unknown");
         BitConverter.GetBytes(5).CopyTo(pd, 4);
         Check(NativeSensorEngine.PowerStateFromData(pd, 0, 3, 56) == 0, "out-of-range power state is unknown");
+
+        DeferredGateChecks();
+    }
+
+    static void DeferredGateChecks()
+    {
+        long hz = Stopwatch.Frequency, t = 1000 * hz;
+        bool start;
+        var gate = new NativeSensorEngine.DeferredNvidiaGate();
+        Check(!gate.Observe(t, 4, out start) && !start, "deferred gate waits in D3");
+        Check(gate.Observe(t + hz / 2, 0, out start) && !start, "one failed CM read after D3 does not start NVML (re-locate once)");
+        Check(!gate.Observe(t + hz, 0, out start) && !start, "re-locate is requested once per unknown run");
+        Check(!gate.Observe(t + 2 * hz, 4, out start) && !start, "power data back in D3 keeps waiting");
+        Check(gate.Observe(t + 3 * hz, 0, out start) && !start, "a new unknown run re-locates again");
+        Check(!gate.Observe(t + 3 * hz + NativeSensorEngine.DeferredNvidiaGate.UnknownGraceSeconds * hz - 1, 0, out start) && !start, "unknown below the grace period waits");
+        gate.Observe(t + 3 * hz + NativeSensorEngine.DeferredNvidiaGate.UnknownGraceSeconds * hz, 0, out start);
+        Check(start, "persistently unknown power falls back to the previous immediate start");
+
+        gate = new NativeSensorEngine.DeferredNvidiaGate();
+        gate.Observe(t, 1, out start);
+        Check(start, "D0 starts NVML at once");
+        Check(!gate.InitFailed(t), "first deferred NVML failure is retried");
+        gate.Observe(t + hz, 1, out start);
+        Check(!start, "retry waits for the retry interval");
+        gate.Observe(t + NativeSensorEngine.DeferredNvidiaGate.RetrySeconds * hz, 1, out start);
+        Check(start, "retry runs on a later D0 poll");
+        Check(!gate.InitFailed(t + 5 * hz), "second failure still retried");
+        gate.Observe(t + 6 * hz, 4, out start);
+        Check(!start, "no retry while the dGPU sleeps again");
+        Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
     static void Main()
