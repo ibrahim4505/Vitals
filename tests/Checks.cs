@@ -864,6 +864,9 @@ class Checks
         Check(x.Decide(t + 5100, hz, 40, true, 6100, 44) == S, "pair rule still skips when NVAPI disagrees");
         Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 3060 Laptop GPU") == 0, "Ampere core channel 0 (measured)");
         Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 5070") == 1, "Blackwell core channel 1");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("GeForce RTX 4060 Laptop GPU") == 0 && NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 2070") == 0,
+            "Ada and Turing core channel 0 (LibreHardwareMonitor mapping, not measured here)");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel(null) == -1, "no name: no cross-check");
         Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA RTX A2000") == -1, "unmapped GPU: no cross-check");
 
         // No power support at all: the temperature rule alone.

@@ -1071,8 +1071,8 @@ namespace TempPulse
             _gpuPoll.Reset();
             LocateNvidiaNode();
             // Suspend is a D3 the poll never saw: the first D0 read after resume arms like a wake edge.
-            _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
+            else _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
@@ -3384,6 +3384,8 @@ namespace TempPulse
             public bool FromWake { get { return _fromWake; } }
             // Set when a hold window ends; the caller logs and clears it.
             public string Note;
+            // Raw NVAPI core value behind crossC, for the note only (NaN when none).
+            public float CrossRaw = float.NaN;
 
             public void Arm(long now, bool fromWake)
             {
@@ -3463,7 +3465,7 @@ namespace TempPulse
             {
                 _armed = false;
                 Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "settle={0} first={1}C/{2}mW held={3} ms={4}", reason, _snapshotTemp, _snapshotMw, _held, ms);
+                    "settle={0} first={1}C/{2}mW held={3} ms={4} nvapi={5:0.00}", reason, _snapshotTemp, _snapshotMw, _held, ms, CrossRaw);
                 return SettleVerdict.Publish;
             }
         }
@@ -3571,9 +3573,13 @@ namespace TempPulse
                 {
                     int crossC = -1;
                     float coreC;
+                    _wakeSettle.CrossRaw = float.NaN;
                     if (_wakeSettle.MayHold(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw)
                         && _nvApiFan != null && _nvApiFan.TryReadCoreTemp(_gpuName, out coreC))
+                    {
                         crossC = (int)Math.Round(coreC, MidpointRounding.AwayFromZero);
+                        _wakeSettle.CrossRaw = coreC;
+                    }
                     SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw, crossC);
                     if (_wakeSettle.Note != null)
                     {
