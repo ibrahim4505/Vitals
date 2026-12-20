@@ -778,6 +778,12 @@ class Checks
         Check(!(bool)t.GetField("_nvmlInitialized", bf).GetValue(engine)
             && (IntPtr)t.GetField("_nvmlDevice", bf).GetValue(engine) == IntPtr.Zero,
             "adapter return after a timed-out removal drops the pre-removal NVML handle");
+        // Reviewer round 1: the abandoned init must be shut down once the driver is back, or NVML's init count
+        // never reaches zero and nvmlInit_v2 keeps the state of the adapter instance that went away.
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 0, "abandoned NVML init is shut down on the return");
+        t.GetField("_nvmlInitialized", bf).SetValue(engine, true);
+        t.GetMethod("AbandonUnreleasedNvidiaSession", bf).Invoke(engine, null);
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 1, "abandoning a live NVML init is counted");
     }
 
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).

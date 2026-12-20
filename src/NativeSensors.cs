@@ -752,6 +752,7 @@ namespace TempPulse
 
         // NVIDIA NVML, AMD ADL2 & Intel IGCL
         private bool _nvmlInitialized;
+        private int _nvmlAbandoned; // Poll thread. Inits dropped without nvmlShutdown while the adapter was going away.
         private bool _nvmlWasActive;
         // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
         private bool _nvidiaDeferred;
@@ -2954,6 +2955,13 @@ namespace TempPulse
             // A timed-out removal callback left the old session in place, and the return arrived before a poll
             // could drop it: its handle belongs to the adapter instance that went away.
             AbandonUnreleasedNvidiaSession();
+            // The driver is back: balance every init that was abandoned (reviewer round 1). NVML counts inits, and
+            // nvmlInit_v2 with a non-zero count keeps the state of the adapter instance that went away.
+            while (_nvmlAbandoned > 0)
+            {
+                _nvmlAbandoned--;
+                try { nvmlShutdown(); } catch { }
+            }
             _nvidiaRemoved = false;
             _nvidiaRemovedTicks = _nvidiaRecheckTicks = 0;
             _lastNvmlReinitTicks = 0;
@@ -2966,6 +2974,7 @@ namespace TempPulse
         {
             if (_nvmlInitialized || _nvmlDevice != IntPtr.Zero)
             {
+                if (_nvmlInitialized) _nvmlAbandoned++;
                 _nvmlInitialized = false;
                 _nvmlDevice = IntPtr.Zero;
             }
