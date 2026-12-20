@@ -801,7 +801,7 @@ class Checks
         t.GetField("_nvmlAbandoned", bf).SetValue(engine, 3);
         t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
         Check(calls == 1, "failed nvmlShutdown is not retried in a loop: " + calls + " calls");
-        Check((string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "rc=999 left=3",
+        Check((string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "rc=999 left=3 ok=0",
             "failed nvmlShutdown is reported with its code and the unbalanced count: " + t.GetField("_nvmlShutdownResult", bf).GetValue(engine));
         Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 0, "failed nvmlShutdown is not retried at the next return");
         calls = 0;

@@ -2989,11 +2989,11 @@ namespace TempPulse
             {
                 int rc;
                 try { rc = CallNvmlShutdown(); }
-                catch (Exception ex) { _nvmlShutdownResult = ex.GetType().Name + " left=" + _nvmlAbandoned; _nvmlAbandoned = 0; break; }
+                catch (Exception ex) { _nvmlShutdownResult = ex.GetType().Name + " left=" + _nvmlAbandoned + " ok=" + balanced; _nvmlAbandoned = 0; break; }
                 if (rc == 0) { _nvmlAbandoned--; balanced++; continue; }
                 _nvmlShutdownResult = rc == 1
                     ? "uninitialized after " + balanced
-                    : "rc=" + rc.ToString(System.Globalization.CultureInfo.InvariantCulture) + " left=" + _nvmlAbandoned;
+                    : "rc=" + rc.ToString(System.Globalization.CultureInfo.InvariantCulture) + " left=" + _nvmlAbandoned + " ok=" + balanced;
                 _nvmlAbandoned = 0;
             }
             if (_nvmlShutdownResult == null && balanced > 0) _nvmlShutdownResult = "ok=" + balanced;
