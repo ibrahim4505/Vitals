@@ -2583,7 +2583,7 @@ namespace TempPulse
         // The snapshot pair came back in D0: this reading is not shown, and no NVML-derived value from an earlier poll
         // is left standing as if it were current. After 40 C/20 W -> 41 C/85 W -> 40 C/20 W it showed 85 W, then
         // 100 % load, 1800 MHz, 4 GB VRAM and the NVML fan cache for a GPU that may be idle (Astra, ea102fb/a8bd7c1).
-        // Kept: the GPU temperature (within the pair's own step), its history and the power statistics (no sample is
+        // Kept: the last live GPU temperature (temperature moves slowly between ~1 s polls, and in the stale-snapshot case the last live value is the right one), its history and the power statistics (no sample is
         // added), and fan values from other sources such as ASUS ACPI/EC. No hardware is queried here; the next valid
         // poll sets every field again.
         private void ApplySnapshotPairSkip()
