@@ -3375,8 +3375,11 @@ namespace TempPulse
         internal sealed class WakeSettle
         {
             internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
-            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossDisagreed;
-            private long _since;
+            // NVML gives whole degrees and crossC is NVAPI rounded: one degree apart is the same reading
+            // (quantization), two or more is a contradiction. A cross value older than this is not evidence.
+            internal const int ContradictC = 2, CrossFreshSeconds = 2;
+            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossContradicts;
+            private long _since, _crossTicks;
             private int _snapshotTemp, _held, _lastKnownPower;
             private uint _snapshotMw;
 
@@ -3394,8 +3397,16 @@ namespace TempPulse
                 _since = now;
                 _hasSnapshot = false;
                 _powerMoved = false;
-                _crossDisagreed = false;
+                _crossContradicts = false;
+                _crossTicks = 0;
                 _held = 0;
+            }
+
+            private void ObserveCross(long now, int temp, int crossC)
+            {
+                if (crossC < 0) return;
+                _crossTicks = now;
+                _crossContradicts = Math.Abs(crossC - temp) >= ContradictC;
             }
 
             // 1 = D0, 2..4 = D1..D3, 0 = unknown (same encoding as DevicePower). Unknown is skipped, so
@@ -3440,17 +3451,19 @@ namespace TempPulse
                         _snapshotMw = mw;
                         _held = 1;
                         if (crossC == temp) return Settle("cross", 0);
-                        _crossDisagreed = crossC >= 0;
+                        ObserveCross(now, temp, crossC);
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
                     if (temp != _snapshotTemp) return Settle("temp", ms);
                     if (crossC == temp) return Settle("cross", ms);
-                    if (crossC >= 0) _crossDisagreed = true;
-                    // The bound only stands in for a missing cross-check. While the independent sensor contradicted
-                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3).
-                    if (ms <= MaxHoldSeconds * 1000L || _crossDisagreed)
+                    ObserveCross(now, temp, crossC);
+                    // The bound only stands in for a missing cross-check. While the latest fresh NVAPI value contradicts
+                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3). No time cap: a cap
+                    // would publish the contradicted value on time alone, which is the P1-3 failure itself.
+                    bool contradicted = _crossContradicts && now - _crossTicks <= CrossFreshSeconds * freq;
+                    if (ms <= MaxHoldSeconds * 1000L || contradicted)
                     {
                         _held++;
                         return SettleVerdict.Blank;

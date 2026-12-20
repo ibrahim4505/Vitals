@@ -894,6 +894,20 @@ class Checks
         agree.Arm(t, true);
         agree.Decide(t, hz, 75, true, 6100, 35);
         Check(agree.Decide(t + 20000, hz, 75, true, 6100, 75) == P, "NVAPI agreeing later publishes");
+        // Reviewer round 1: NVML integer vs rounded NVAPI differ by one at a steady temperature; that is not a
+        // contradiction, so the 10 s bound still applies (no open-ended blank on an idle dGPU in D0).
+        var off = new NativeSensorEngine.WakeSettle();
+        off.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 12 * hz && v == B; tc += 500) v = off.Decide(tc, hz, 40, true, 15000, 41);
+        Check(v == P && tc - t <= 11 * hz, "NVAPI one degree off a steady NVML value: published at the bound");
+        // NVAPI contradicts, then stops answering: after its last value is stale the bound applies again.
+        var gone = new NativeSensorEngine.WakeSettle();
+        gone.Arm(t, true);
+        gone.Decide(t, hz, 75, true, 6100, 35);
+        v = B;
+        for (tc = t + 500; tc <= t + 20 * hz && v == B; tc += 500) v = gone.Decide(tc, hz, 75, true, 6100, -1);
+        Check(v == P && tc - t <= 11 * hz, "NVAPI silent after one contradiction: the bound applies");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
