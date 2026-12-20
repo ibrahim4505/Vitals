@@ -3315,6 +3315,18 @@ class Checks
             AppSettings.AppendBoundedLog(path, new string('x', 200) + "\r\n", limit);
             Check(new System.IO.FileInfo(path).Length == before && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
                 "oversized line leaves both files untouched");
+
+            // Rotated copy locked by another program: the full log is truncated, logging goes on.
+            for (int i = 57; i < 60; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit, "log is full before the locked rotation");
+            using (new System.IO.FileStream(rotated, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                AppSettings.AppendBoundedLog(path, "L60 Lock\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 1 && cur[0] == "L60 Lock" && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "locked rotated log: log is truncated with the new line, rotated copy untouched");
+            AppSettings.AppendBoundedLog(path, "L61 Free\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 2 && cur[1] == "L61 Free", "logging continues after a failed rotation");
         }
         finally
         {
