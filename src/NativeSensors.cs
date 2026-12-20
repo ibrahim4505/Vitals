@@ -1069,8 +1069,9 @@ namespace TempPulse
             _lastGpuCounterRefreshTicks = 0;
             _lastNvmlReinitTicks = 0;
             _gpuPoll.Reset();
-            _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
             LocateNvidiaNode();
+            // A D3->D0 edge arms through ObservePower; arm here only when the power state cannot be read.
+            if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
@@ -2528,7 +2529,7 @@ namespace TempPulse
                 else
                 {
                     _nvmlWasActive = true;
-                    _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // first readings after a start may be the cached snapshot
+                    if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // unknown power state: the first read may be the snapshot
                     _nvmlFanV2Unsupported = false;
                     _nvmlFanUnsupported = false;
                     _nvmlFanFailStreak = 0;
@@ -3222,6 +3223,7 @@ namespace TempPulse
         {
             int power = DevicePower();
             _report.PowerState = power;
+            _wakeSettle.ObservePower(power, nowTicks); // the deferred start happens at a D3->D0 edge
             bool start;
             if (_deferredGate.Observe(nowTicks, power, out start))
                 LocateNvidiaNode(); // One CM re-lookup per unknown run; never wakes the dGPU.
@@ -3368,7 +3370,7 @@ namespace TempPulse
 
         internal sealed class WakeSettle
         {
-            internal const int MaxHoldSeconds = 10;
+            internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
             private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake;
             private long _since;
             private int _snapshotTemp, _held, _lastKnownPower;
@@ -3405,6 +3407,7 @@ namespace TempPulse
                     if (!_hasSnapshot)
                     {
                         _hasSnapshot = true;
+                        _since = now; // the bound counts from the first read, not from Arm
                         _snapshotTemp = temp;
                         _snapshotHasPower = powerOk;
                         _snapshotMw = mw;
@@ -3433,7 +3436,9 @@ namespace TempPulse
                         "settle=bound first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved);
                 }
                 // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
-                if (_hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw)
+                // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
+                if (_hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw
+                    && now - _since <= SkipWindowSeconds * freq)
                     return SettleVerdict.Skip;
                 return SettleVerdict.Publish;
             }
@@ -3540,7 +3545,6 @@ namespace TempPulse
                 bool powerOk = powerRc == 0 && powerMw > 0u && powerMw < 1500000u;
                 if (!_isDesktop)
                 {
-                    bool fromWake = _wakeSettle.FromWake;
                     SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw);
                     if (_wakeSettle.Note != null)
                     {
@@ -3551,8 +3555,8 @@ namespace TempPulse
                     {
                         // Still the possible snapshot: show nothing, as during the sleep before it.
                         _nvmlGpuSleeping = true;
-                        if (Snapshot.Gpu.Available)
-                            ClearGpuReadings(fromWake ? "Uyku modunda" : "GPU okunuyor");
+                        if (Snapshot.Gpu.Available) ClearGpuReadings("Uyku modunda");
+                        else Snapshot.Gpu.SetUnavailable("Uyku modunda");
                         _gpuPoll.Observe(nowTicks, true);
                         LogGpu(nowTicks, devicePower, GpuState.Sleeping, rt, rps);
                         return;

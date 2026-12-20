@@ -826,6 +826,16 @@ class Checks
         Check(l.Decide(t + 11000, hz, 40, true, 7400) == P, "live reading with the same temperature is published");
         Check(l.Decide(t + 12000, hz, 40, true, 6100) == S, "snapshot pair skipped later too");
 
+        Check(l.Decide(t + 30000, hz, 40, true, 6100) == S, "pair skipped until the window ends");
+        Check(l.Decide(t + 30000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz, hz, 40, true, 6100) == P,
+            "a power value frozen at the snapshot mW is published after the skip window");
+
+        // The bound counts from the first read, not from Arm (reviewer: late first Ready read).
+        var late = new NativeSensorEngine.WakeSettle();
+        late.Arm(t, false);
+        Check(late.Decide(t + 20000, hz, 42, true, 6100) == B, "late first read is the snapshot");
+        Check(late.Decide(t + 20500, hz, 42, true, 6100) == B && late.Armed, "a stale read 0.5 s later is still held");
+
         // No power support at all: the temperature rule alone.
         var n = new NativeSensorEngine.WakeSettle();
         n.Arm(t, true);
