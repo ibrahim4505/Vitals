@@ -762,6 +762,50 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
+    // 1.5-2.9 s late and the 0.8 s window read ~half the real FPS. 100 ms delivered in ~0.17 s.
+    static void FpsFlushChecks()
+    {
+        uint mode, flush;
+        FpsTracker.SelectFlush(19045, false, out mode, out flush);
+        Check((mode & FpsTracker.EVENT_TRACE_USE_MS_FLUSH_TIMER) != 0 && (mode & 0x100u) != 0 && flush == 100u,
+            "Windows 10: real-time session with a 100 ms flush timer");
+        FpsTracker.SelectFlush(9200, false, out mode, out flush);
+        Check((mode & FpsTracker.EVENT_TRACE_USE_MS_FLUSH_TIMER) != 0 && flush == 100u, "Windows 8 (9200) supports the millisecond timer");
+        FpsTracker.SelectFlush(7601, false, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "Windows 7 keeps the one-second timer (100 would mean 100 s)");
+        FpsTracker.SelectFlush(0, false, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "unknown Windows build keeps the one-second timer");
+        FpsTracker.SelectFlush(22631, true, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "StartTrace rejecting the flag falls back to the previous settings");
+
+        // With delivery at the timer's pace the window must read the true rate.
+        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
+        set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[5]);
+        set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
+        set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
+        set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
+        long f = 10000000L, period = f / 60, batch = f * 3 * FpsTracker.MsFlushTimerMs / 1000; // 3x the timer, above measured p99
+        long next = f, deliver = f + batch;
+        var pending = new System.Collections.Generic.Queue<long>();
+        int samples = 0, exact = 0;
+        for (long now = f; now < f * 11; now += f / 1000)
+        {
+            while (next <= now) { pending.Enqueue(next); next += period; }
+            if (now >= deliver) { while (pending.Count > 0) ft.RecordPresentEvent(4242u, pending.Dequeue(), f, 1, 0xAAUL); deliver += batch; }
+            if (now >= f * 2 && (now - f) % (f / 10) == 0)
+            {
+                samples++;
+                int v = ft.ComputeCurrentFps(now, f);
+                if (v >= 57 && v <= 63) exact++;
+            }
+        }
+        Check(samples > 50 && exact == samples, "60 FPS delivered in " + (3 * FpsTracker.MsFlushTimerMs) + " ms batches reads 57-63 in every sample (" + exact + "/" + samples + ")");
+    }
+
     // NVML faults inside nvml.dll if called while PnP removes the NVIDIA adapter (measured, uncatchable AV).
     // Only a QUERYREMOVE on an open device handle arrives before the driver stops.
     static void NvidiaRemovalChecks()
@@ -883,6 +927,7 @@ class Checks
 
         OptimusStartupChecks();
         NvidiaRemovalChecks();
+        FpsFlushChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
