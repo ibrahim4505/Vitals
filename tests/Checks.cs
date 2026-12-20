@@ -762,6 +762,54 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    // Cached NVML idle snapshot after an Optimus wake. Sequences are measured power readings (mW).
+    static void WakeSettleChecks()
+    {
+        long hz = 1000, t = 1000000;
+        var s = new NativeSensorEngine.WakeSettle();
+        Check(!s.Watching && !s.Hold(t, hz, true, 21000), "never armed: every reading published");
+
+        // 2026-12-20 cold wake: 42 C / 6.100 W snapshot, then fresh 36 C at ~21 W.
+        s.ObservePower(4, 1, t);
+        Check(s.Hold(t, hz, true, 6100), "first reading after D3->D0 is held (snapshot)");
+        Check(s.Hold(t + 1000, hz, true, 21175), "one fresh-looking reading is not yet proof");
+        Check(!s.Hold(t + 2000, hz, true, 21249), "second distinct reading is published");
+        Check(!s.Armed, "settled");
+        Check(s.Hold(t + 3000, hz, true, 6100), "snapshot coming back in D0 is held");
+        Check(!s.Hold(t + 4000, hz, true, 21302), "next real reading is published");
+
+        // 2026-12-19 19:25: 75 C at 6.104 W, then 75 C at 13.544 W, then D3: nothing may be published.
+        s.ObservePower(1, 4, t + 5000);
+        s.ObservePower(4, 1, t + 9000);
+        Check(s.Hold(t + 9000, hz, true, 6104) && s.Hold(t + 11000, hz, true, 13544), "short wake: 75 C pair never published");
+
+        // 2026-12-19 18:21: 75 C / 6.104 W, then fresh 34 C / 20.695 W.
+        s.ObservePower(4, 1, t + 20000);
+        Check(s.Hold(t + 20000, hz, true, 6104), "18:21 snapshot held");
+        Check(s.Hold(t + 21000, hz, true, 20695), "18:21 first fresh-looking held");
+        Check(s.Hold(t + 22000, hz, true, 20695), "an unchanged repeat is not a second distinct reading");
+        Check(!s.Hold(t + 23000, hz, true, 20711), "18:21 published once the value moves");
+
+        // No power support: previous behaviour.
+        s.ObservePower(4, 1, t + 30000);
+        Check(!s.Hold(t + 30000, hz, false, 0) && !s.Armed, "no power reading: nothing held");
+
+        // A GPU whose power never moves is shown after the bound and not held afterwards.
+        var c = new NativeSensorEngine.WakeSettle();
+        c.Arm(t);
+        bool heldLate = false;
+        for (int i = 0; i <= NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1; i++) heldLate = c.Hold(t + i * hz, hz, true, 15000);
+        Check(!heldLate && !c.Armed, "constant power is published after " + NativeSensorEngine.WakeSettle.MaxHoldSeconds + " s");
+        Check(!c.Hold(t + 20 * hz, hz, true, 15000), "constant power stays published");
+
+        // Only a real D0 edge arms.
+        var e = new NativeSensorEngine.WakeSettle();
+        e.ObservePower(0, 1, t); e.ObservePower(1, 1, t);
+        Check(!e.Armed, "unknown->D0 and D0->D0 do not arm");
+        e.ObservePower(2, 1, t);
+        Check(e.Armed, "D1->D0 arms");
+    }
+
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
     // 1.5-2.9 s late and the 0.8 s window read ~half the real FPS. 100 ms delivered in ~0.17 s.
     static void FpsFlushChecks()
@@ -944,6 +992,7 @@ class Checks
         OptimusStartupChecks();
         NvidiaRemovalChecks();
         FpsFlushChecks();
+        WakeSettleChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
