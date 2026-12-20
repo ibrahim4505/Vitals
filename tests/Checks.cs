@@ -3327,6 +3327,18 @@ class Checks
             AppSettings.AppendBoundedLog(path, "L61 Free\r\n", limit);
             cur = System.IO.File.ReadAllLines(path);
             Check(cur.Length == 2 && cur[1] == "L61 Free", "logging continues after a failed rotation");
+
+            // Active log held open by a reader without delete sharing (Neon, Windows ExtraQa): the move fails,
+            // and the previous archive must survive the failed rotation.
+            for (int i = 62; i < 70; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit, "log is full before the reader-locked rotation");
+            using (new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+                AppSettings.AppendBoundedLog(path, "L70 Read\r\n", limit);
+            Check(System.IO.File.Exists(rotated) && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "a failed rotation keeps the previous diagnostics.1.log");
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur[cur.Length - 1] == "L70 Read" && new System.IO.FileInfo(path).Length <= limit,
+                "the new line is still written within the limit");
         }
         finally
         {

@@ -476,9 +476,11 @@ namespace TempPulse
             {
                 try
                 {
+                    // One step: a failed rotation leaves the previous archive in place (Neon/Astra: active log
+                    // held open without delete sharing deleted .1 first, then failed the move).
                     string rotated = RotatedLogPath(path);
-                    if (File.Exists(rotated)) File.Delete(rotated);
-                    File.Move(path, rotated);
+                    if (File.Exists(rotated)) File.Replace(path, rotated, null);
+                    else File.Move(path, rotated);
                 }
                 catch (IOException) { append = false; }
                 catch (UnauthorizedAccessException) { append = false; }
