@@ -762,6 +762,24 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    // Removal callback timed out on the poll lock (NVML not released), then the adapter came back before
+    // the poll serviced the removal: the return must not keep the pre-removal NVML handle.
+    static void NvidiaReturnChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var t = typeof(NativeSensorEngine);
+        var engine = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        t.GetField("_gpuPoll", bf).SetValue(engine, new NativeSensorEngine.GpuPollPolicy());
+        t.GetField("_nvmlInitialized", bf).SetValue(engine, true);
+        t.GetField("_nvmlDevice", bf).SetValue(engine, new IntPtr(777));
+        t.GetField("_nvidiaRemoved", bf).SetValue(engine, true);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(!(bool)t.GetField("_nvidiaRemoved", bf).GetValue(engine), "adapter return clears the removal");
+        Check(!(bool)t.GetField("_nvmlInitialized", bf).GetValue(engine)
+            && (IntPtr)t.GetField("_nvmlDevice", bf).GetValue(engine) == IntPtr.Zero,
+            "adapter return after a timed-out removal drops the pre-removal NVML handle");
+    }
+
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
@@ -1059,6 +1077,7 @@ class Checks
         NvidiaRemovalChecks();
         FpsFlushChecks();
         WakeSettleChecks();
+        NvidiaReturnChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
