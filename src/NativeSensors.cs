@@ -3392,15 +3392,19 @@ namespace TempPulse
         // the possible snapshot, and readings are held until the temperature differs from it (bounded). Later, a
         // reading equal to the whole snapshot pair (temperature and exact mW) is skipped without clearing anything.
         // Cross-check (h2, hot sleep, 9/9 wakes): NVAPI's core sensor read the live temperature at the same moment
-        // (51.3 while NVML said 40, next NVML 51). A reading equal to the rounded NVAPI core value is real and is
-        // published at once, so a steady temperature is not hidden until the bound.
+        // (51.3 while NVML said 40, next NVML 51). A reading within one degree of the rounded NVAPI core value is
+        // real and is published at once, so a steady temperature is not hidden until the bound. Two degrees or more
+        // apart holds it past the bound while that NVAPI value is fresh, up to ContradictedCapSeconds.
         internal enum SettleVerdict { Publish, Blank, Skip }
 
         internal sealed class WakeSettle
         {
             internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
-            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake;
-            private long _since;
+            // NVML gives whole degrees and crossC is NVAPI rounded: one degree apart is the same reading
+            // (quantization), two or more is a contradiction. A cross value older than this is not evidence.
+            internal const int ContradictC = 2, CrossFreshSeconds = 2, ContradictedCapSeconds = 120;
+            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossContradicts;
+            private long _since, _crossTicks;
             private int _snapshotTemp, _held, _lastKnownPower;
             private uint _snapshotMw;
 
@@ -3418,7 +3422,21 @@ namespace TempPulse
                 _since = now;
                 _hasSnapshot = false;
                 _powerMoved = false;
+                _crossContradicts = false;
+                _crossTicks = 0;
                 _held = 0;
+            }
+
+            private static bool CrossAgrees(int temp, int crossC)
+            {
+                return crossC >= 0 && Math.Abs(crossC - temp) < ContradictC;
+            }
+
+            private void ObserveCross(long now, int temp, int crossC)
+            {
+                if (crossC < 0) return;
+                _crossTicks = now;
+                _crossContradicts = Math.Abs(crossC - temp) >= ContradictC;
             }
 
             // 1 = D0, 2..4 = D1..D3, 0 = unknown (same encoding as DevicePower). Unknown is skipped, so
@@ -3436,9 +3454,11 @@ namespace TempPulse
                 return _armed || SkipPair(now, freq, temp, powerOk, mw);
             }
 
-            public bool IsSnapshotPower(long now, long freq, bool powerOk, uint mw)
+            // The stale power value comes with the snapshot temperature (B4: confirmed 40 C, 6.100 W); a live reading
+            // at another temperature that happens to hit the same mW is real power (Astra P1-2).
+            public bool IsSnapshotPower(long now, long freq, int temp, bool powerOk, uint mw)
             {
-                return _hasSnapshot && _snapshotHasPower && powerOk && mw == _snapshotMw && now - _since <= SkipWindowSeconds * freq;
+                return SkipPair(now, freq, temp, powerOk, mw);
             }
 
             private bool SkipPair(long now, long freq, int temp, bool powerOk, uint mw)
@@ -3460,14 +3480,21 @@ namespace TempPulse
                         _snapshotHasPower = powerOk;
                         _snapshotMw = mw;
                         _held = 1;
-                        if (crossC == temp) return Settle("cross", 0);
+                        if (CrossAgrees(temp, crossC)) return Settle("cross", 0);
+                        ObserveCross(now, temp, crossC);
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
                     if (temp != _snapshotTemp) return Settle("temp", ms);
-                    if (crossC == temp) return Settle("cross", ms);
-                    if (ms <= MaxHoldSeconds * 1000L)
+                    if (CrossAgrees(temp, crossC)) return Settle("cross", ms);
+                    ObserveCross(now, temp, crossC);
+                    // The bound only stands in for a missing cross-check. While the latest fresh NVAPI value contradicts
+                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3), up to a hard cap far
+                    // above the measured snapshot lifetime (<= 6 s): without one, a GPU whose NVAPI core channel reads a
+                    // fixed offset (unverified mapping) would show no temperature, load, clock, power or VRAM at all.
+                    bool contradicted = _crossContradicts && now - _crossTicks <= CrossFreshSeconds * freq;
+                    if (ms <= MaxHoldSeconds * 1000L || (contradicted && ms <= ContradictedCapSeconds * 1000L))
                     {
                         _held++;
                         return SettleVerdict.Blank;
@@ -3477,11 +3504,12 @@ namespace TempPulse
                     _armed = false;
                     if (!_powerMoved) _hasSnapshot = false;
                     Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "settle=bound first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved);
+                        "settle={4} ms={5} first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved,
+                        contradicted ? "cap-contradicted" : "bound", ms);
                 }
                 // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
                 // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
-                if (crossC != temp && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
+                if (!CrossAgrees(temp, crossC) && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
                 return SettleVerdict.Publish;
             }
 
@@ -3672,8 +3700,8 @@ namespace TempPulse
                 }
 
                 // A temperature confirmed by NVAPI can come with the snapshot power value (B4: 40 C real, 6.100 W stale):
-                // that power value is neither shown nor recorded.
-                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, powerOk, powerMw);
+                // that power value is neither shown nor recorded, and an older value is not left standing in its place.
+                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw);
                 if (powerOk && !snapshotPower)
                 {
                     float watts = powerMw / 1000f;
@@ -3682,7 +3710,7 @@ namespace TempPulse
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
-                else if (!powerOk)
+                else
                 {
                     Snapshot.GpuPowerWatts = 0f;
                     Snapshot.GpuPowerAvailable = false;
