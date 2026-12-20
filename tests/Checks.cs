@@ -850,9 +850,9 @@ class Checks
         Check(x.Decide(t + 2000, hz, 43, true, 6100, 43) == P && !x.Armed, "steady temperature confirmed by NVAPI is published on the first read");
         Check(x.Note != null && x.Note.StartsWith("settle=cross"), "cross settle is logged: " + x.Note);
         // B4: the confirmed temperature came with the snapshot power value; that power value is not published.
-        Check(x.IsSnapshotPower(t + 2000, hz, true, 6100) && !x.IsSnapshotPower(t + 2100, hz, true, 21013),
+        Check(x.IsSnapshotPower(t + 2000, hz, 43, true, 6100) && !x.IsSnapshotPower(t + 2100, hz, 43, true, 21013),
             "snapshot mW is recognised, a live mW is not");
-        Check(!x.IsSnapshotPower(t + 2000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz + 1, hz, true, 6100),
+        Check(!x.IsSnapshotPower(t + 2000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz + 1, hz, 43, true, 6100),
             "snapshot mW only within the window");
         // Steady but unconfirmed first, confirmed on a later read.
         x.ObservePower(4, t + 3000); x.ObservePower(1, t + 4000);
@@ -874,6 +874,26 @@ class Checks
         n.Arm(t, true);
         Check(n.Decide(t, hz, 42, false, 0, -1) == B && n.Decide(t + 500, hz, 36, false, 0, -1) == P, "no power reading: temperature rule only");
         Check(n.Decide(t + 1000, hz, 42, false, 0, -1) == P, "no power reading: no pair rule");
+
+        // Astra P1-2 (25c2de1 audit): 40 C / 20 W snapshot, live 41 C / 85 W, then live 41 C / 20 W.
+        var pw = new NativeSensorEngine.WakeSettle();
+        pw.Arm(t, true);
+        Check(pw.Decide(t, hz, 40, true, 20000, -1) == B && pw.Decide(t + 500, hz, 41, true, 85000, -1) == P, "P1-2 setup: snapshot held, 41 C published");
+        Check(!pw.IsSnapshotPower(t + 1000, hz, 41, true, 20000), "a live 20 W at another temperature is not the snapshot power");
+        Check(pw.IsSnapshotPower(t + 1000, hz, 40, true, 20000), "the snapshot pair itself is still recognised");
+
+        // Astra P1-3: NVML stuck at 75 C while NVAPI reads 35 C; time alone must not publish it.
+        var dis = new NativeSensorEngine.WakeSettle();
+        dis.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 60 * hz && v == B; tc += 500) v = dis.Decide(tc, hz, 75, true, 6100, 35);
+        Check(v == B && dis.Armed, "NVML 75 C contradicted by NVAPI 35 C for 60 s is not published on time alone");
+        Check(dis.Decide(t + 61000, hz, 75, true, 6100, -1) == B, "an NVAPI read failure after a contradiction does not let the bound publish it");
+        Check(dis.Decide(t + 61500, hz, 36, true, 9000, 35) == P && !dis.Armed, "a moved NVML temperature is published");
+        var agree = new NativeSensorEngine.WakeSettle();
+        agree.Arm(t, true);
+        agree.Decide(t, hz, 75, true, 6100, 35);
+        Check(agree.Decide(t + 20000, hz, 75, true, 6100, 75) == P, "NVAPI agreeing later publishes");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events

@@ -3375,7 +3375,7 @@ namespace TempPulse
         internal sealed class WakeSettle
         {
             internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
-            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake;
+            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossDisagreed;
             private long _since;
             private int _snapshotTemp, _held, _lastKnownPower;
             private uint _snapshotMw;
@@ -3394,6 +3394,7 @@ namespace TempPulse
                 _since = now;
                 _hasSnapshot = false;
                 _powerMoved = false;
+                _crossDisagreed = false;
                 _held = 0;
             }
 
@@ -3412,9 +3413,11 @@ namespace TempPulse
                 return _armed || SkipPair(now, freq, temp, powerOk, mw);
             }
 
-            public bool IsSnapshotPower(long now, long freq, bool powerOk, uint mw)
+            // The stale power value comes with the snapshot temperature (B4: confirmed 40 C, 6.100 W); a live reading
+            // at another temperature that happens to hit the same mW is real power (Astra P1-2).
+            public bool IsSnapshotPower(long now, long freq, int temp, bool powerOk, uint mw)
             {
-                return _hasSnapshot && _snapshotHasPower && powerOk && mw == _snapshotMw && now - _since <= SkipWindowSeconds * freq;
+                return SkipPair(now, freq, temp, powerOk, mw);
             }
 
             private bool SkipPair(long now, long freq, int temp, bool powerOk, uint mw)
@@ -3437,13 +3440,17 @@ namespace TempPulse
                         _snapshotMw = mw;
                         _held = 1;
                         if (crossC == temp) return Settle("cross", 0);
+                        _crossDisagreed = crossC >= 0;
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
                     if (temp != _snapshotTemp) return Settle("temp", ms);
                     if (crossC == temp) return Settle("cross", ms);
-                    if (ms <= MaxHoldSeconds * 1000L)
+                    if (crossC >= 0) _crossDisagreed = true;
+                    // The bound only stands in for a missing cross-check. While the independent sensor contradicted
+                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3).
+                    if (ms <= MaxHoldSeconds * 1000L || _crossDisagreed)
                     {
                         _held++;
                         return SettleVerdict.Blank;
@@ -3648,8 +3655,8 @@ namespace TempPulse
                 }
 
                 // A temperature confirmed by NVAPI can come with the snapshot power value (B4: 40 C real, 6.100 W stale):
-                // that power value is neither shown nor recorded.
-                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, powerOk, powerMw);
+                // that power value is neither shown nor recorded, and an older value is not left standing in its place.
+                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw);
                 if (powerOk && !snapshotPower)
                 {
                     float watts = powerMw / 1000f;
@@ -3658,7 +3665,7 @@ namespace TempPulse
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
-                else if (!powerOk)
+                else
                 {
                     Snapshot.GpuPowerWatts = 0f;
                     Snapshot.GpuPowerAvailable = false;
