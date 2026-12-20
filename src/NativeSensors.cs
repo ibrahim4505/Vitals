@@ -691,7 +691,7 @@ namespace TempPulse
         private readonly AsusAcpiFanReader _asusFanReader;
         private readonly PawnIoSuperIoFan _superIoFan;
         private readonly PawnIoLaptopEcFan _laptopEcFan;
-        private NvApiFanReader _nvApiFan; // Created with NVML; deferred while an Optimus dGPU sleeps.
+        private NvApiFanReader _nvApiFan; // Created with NVML (deferred while an Optimus dGPU sleeps); dropped before a PnP removal, rebuilt on reconnect.
         private readonly UniversalFanReader _universalFan;
         private int _installedDimms;
         private long _lastMemoryThermalTicks;
@@ -2529,6 +2529,7 @@ namespace TempPulse
                     _nvmlFanV2Unsupported = false;
                     _nvmlFanUnsupported = false;
                     _nvmlFanFailStreak = 0;
+                    EnsureNvidiaRemovalWatch();
                 }
             }
             catch (Exception ex)
@@ -2589,6 +2590,325 @@ namespace TempPulse
                 return;
             _lastNvmlReinitTicks = now;
             InitNvml();
+            // The NVAPI reader is dropped before a PnP removal; its GPU handle does not survive a restart.
+            if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero && _nvApiFan == null && Snapshot.GpuProblemCode == 0)
+                _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
+        }
+
+        // ---- NVIDIA adapter removal (driver restart, driver update, disable in Device Manager) ----
+        // Measured on an FX506HM (f90ff10 and later): an NVML call while PnP stops the dGPU faults inside nvml.dll
+        // (AccessViolationException, not catchable, process exit). Interface and instance notifications arrive
+        // ~170 ms after that fault. A QUERYREMOVE on an open handle to the adapter interface arrives before it, and
+        // PnP waits for the callback. Opening, holding and closing that handle did not wake an Optimus dGPU (3/3).
+        private delegate uint CmNotifyCallback(IntPtr notify, IntPtr context, int action, IntPtr eventData, uint eventDataSize);
+
+        [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+        private static extern uint CM_Register_Notification(byte[] filter, IntPtr context, CmNotifyCallback callback, out IntPtr notify);
+
+        [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+        private static extern uint CM_Unregister_Notification(IntPtr notify);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint CM_Get_Device_Interface_List_SizeW(out uint length, ref Guid interfaceClass, string deviceId, uint flags);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint CM_Get_Device_Interface_ListW(ref Guid interfaceClass, string deviceId, [Out] char[] buffer, uint length, uint flags);
+
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern IntPtr OpenDeviceInterface(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", EntryPoint = "CloseHandle", ExactSpelling = true)]
+        private static extern bool CloseDeviceInterface(IntPtr handle);
+
+        internal const string DisplayAdapterInterfaceGuid = "5B45201D-F2F2-4F3B-85BB-30FF1F953599"; // GUID_DEVINTERFACE_DISPLAY_ADAPTER
+        internal const int CmNotifyFilterSize = 416; // sizeof(CM_NOTIFY_FILTER) on x64
+        internal const int CmActionInterfaceArrival = 0, CmActionQueryRemove = 2, CmActionQueryRemoveFailed = 3,
+            CmActionRemovePending = 4, CmActionRemoveComplete = 5;
+        private const int RemovalLockWaitMs = 10000;
+
+        internal enum RemovalStep { None, Release, Reopen }
+
+        internal static RemovalStep ClassifyHandleEvent(int action)
+        {
+            switch (action)
+            {
+                case CmActionQueryRemove:
+                case CmActionRemovePending:   // also after a surprise removal without QUERYREMOVE
+                case CmActionRemoveComplete:
+                    return RemovalStep.Release;
+                case CmActionQueryRemoveFailed: // another component vetoed: the adapter stays
+                    return RemovalStep.Reopen;
+                default:
+                    return RemovalStep.None;
+            }
+        }
+
+        // CM_NOTIFY_FILTER: cbSize, Flags, FilterType, Reserved, then the union at offset 16.
+        internal static byte[] BuildInterfaceClassFilter(Guid interfaceClass)
+        {
+            var f = new byte[CmNotifyFilterSize];
+            BitConverter.GetBytes(CmNotifyFilterSize).CopyTo(f, 0);
+            BitConverter.GetBytes(0).CopyTo(f, 8); // CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE
+            interfaceClass.ToByteArray().CopyTo(f, 16);
+            return f;
+        }
+
+        internal static byte[] BuildDeviceHandleFilter(IntPtr handle)
+        {
+            var f = new byte[CmNotifyFilterSize];
+            BitConverter.GetBytes(CmNotifyFilterSize).CopyTo(f, 0);
+            BitConverter.GetBytes(1).CopyTo(f, 8); // CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE
+            BitConverter.GetBytes(handle.ToInt64()).CopyTo(f, 16);
+            return f;
+        }
+
+        internal static bool IsNvidiaInterface(string path)
+        {
+            return !string.IsNullOrEmpty(path) && path.IndexOf("VEN_10DE", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static List<string> SplitMultiSz(char[] buffer)
+        {
+            var list = new List<string>();
+            if (buffer == null) return list;
+            int start = 0;
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                if (buffer[i] != '\0') continue;
+                if (i == start) break;
+                list.Add(new string(buffer, start, i - start));
+                start = i + 1;
+            }
+            return list;
+        }
+
+        private sealed class NvidiaHandleWatch
+        {
+            public IntPtr File = IntPtr.Zero;
+            public IntPtr Notify = IntPtr.Zero;
+        }
+
+        private readonly object _nvidiaWatchLock = new object();
+        private readonly Dictionary<int, NvidiaHandleWatch> _nvidiaWatches = new Dictionary<int, NvidiaHandleWatch>();
+        private int _nvidiaWatchSeq;
+        private CmNotifyCallback _cmCallback; // Kept alive for the native callbacks.
+        private IntPtr _adapterArrivalNotify = IntPtr.Zero;
+        private volatile bool _nvidiaRemoved; // NVML released for a PnP removal; no NVML/NVAPI calls until the adapter returns.
+        private volatile bool _nvidiaArrived; // An NVIDIA adapter interface arrived, or a removal was vetoed.
+        private long _nvidiaRemovedTicks, _nvidiaRecheckTicks; // Poll thread only.
+        internal const int RemovalRecheckSeconds = 5;
+
+        // Wait out the removal itself, then look again at most every RemovalRecheckSeconds.
+        internal static bool ShouldRecheckAfterRemoval(long now, long removedAt, long lastCheck, long frequency)
+        {
+            long gap = frequency * RemovalRecheckSeconds;
+            return now - removedAt >= gap && (lastCheck == 0 || now - lastCheck >= gap);
+        }
+
+        private static List<string> EnumerateNvidiaAdapterInterfaces()
+        {
+            var result = new List<string>();
+            Guid g = new Guid(DisplayAdapterInterfaceGuid);
+            uint len;
+            if (CM_Get_Device_Interface_List_SizeW(out len, ref g, null, 0) != 0 || len < 2) return result;
+            var buf = new char[len];
+            if (CM_Get_Device_Interface_ListW(ref g, null, buf, len, 0) != 0) return result;
+            foreach (string path in SplitMultiSz(buf))
+                if (IsNvidiaInterface(path)) result.Add(path);
+            return result;
+        }
+
+        // Poll thread or constructor only, after NVML is up. No polling: everything after this is event driven.
+        private void EnsureNvidiaRemovalWatch()
+        {
+            if (_disposed) return;
+            try
+            {
+                if (_cmCallback == null)
+                {
+                    _cmCallback = OnNvidiaAdapterEvent;
+                    IntPtr n;
+                    if (CM_Register_Notification(BuildInterfaceClassFilter(new Guid(DisplayAdapterInterfaceGuid)), IntPtr.Zero, _cmCallback, out n) == 0)
+                        _adapterArrivalNotify = n;
+                }
+                bool watching = false;
+                lock (_nvidiaWatchLock)
+                    foreach (NvidiaHandleWatch w in _nvidiaWatches.Values)
+                        if (w.File != IntPtr.Zero) { watching = true; break; }
+                if (!watching) RefreshNvidiaHandleWatches();
+            }
+            catch (Exception ex)
+            {
+                // EntryPointNotFoundException before Windows 8: keep the previous behaviour.
+                AppSettings.LogError("GPU.Watch", ex);
+            }
+        }
+
+        private void RefreshNvidiaHandleWatches()
+        {
+            DropNvidiaHandleWatches();
+            foreach (string path in EnumerateNvidiaAdapterInterfaces())
+            {
+                IntPtr file = OpenDeviceInterface(path, 0, 3 /* share read|write */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
+                if (file == IntPtr.Zero || file == new IntPtr(-1)) continue;
+                var watch = new NvidiaHandleWatch { File = file };
+                int id;
+                lock (_nvidiaWatchLock)
+                {
+                    id = ++_nvidiaWatchSeq;
+                    _nvidiaWatches[id] = watch;
+                }
+                IntPtr n;
+                if (CM_Register_Notification(BuildDeviceHandleFilter(file), new IntPtr(id), _cmCallback, out n) == 0)
+                {
+                    watch.Notify = n;
+                }
+                else
+                {
+                    lock (_nvidiaWatchLock) _nvidiaWatches.Remove(id);
+                    CloseWatchFile(watch);
+                }
+            }
+        }
+
+        // Never from a CM callback: CM_Unregister_Notification waits for running callbacks.
+        private void DropNvidiaHandleWatches()
+        {
+            List<NvidiaHandleWatch> old;
+            lock (_nvidiaWatchLock)
+            {
+                old = new List<NvidiaHandleWatch>(_nvidiaWatches.Values);
+                _nvidiaWatches.Clear();
+            }
+            foreach (NvidiaHandleWatch w in old)
+            {
+                if (w.Notify != IntPtr.Zero)
+                {
+                    try { CM_Unregister_Notification(w.Notify); } catch { }
+                    w.Notify = IntPtr.Zero;
+                }
+                CloseWatchFile(w);
+            }
+        }
+
+        private void CloseWatchFile(NvidiaHandleWatch w)
+        {
+            IntPtr file;
+            lock (_nvidiaWatchLock)
+            {
+                file = w.File;
+                w.File = IntPtr.Zero;
+            }
+            if (file != IntPtr.Zero) CloseDeviceInterface(file);
+        }
+
+        private void StopNvidiaRemovalWatch()
+        {
+            IntPtr classNotify = System.Threading.Interlocked.Exchange(ref _adapterArrivalNotify, IntPtr.Zero);
+            if (classNotify != IntPtr.Zero)
+            {
+                try { CM_Unregister_Notification(classNotify); } catch { }
+            }
+            DropNvidiaHandleWatches();
+        }
+
+        private uint OnNvidiaAdapterEvent(IntPtr notify, IntPtr context, int action, IntPtr data, uint size)
+        {
+            try
+            {
+                if (context == IntPtr.Zero)
+                {
+                    // CM_NOTIFY_EVENT_DATA for an interface: FilterType, Reserved, ClassGuid, SymbolicLink at offset 24.
+                    if (action == CmActionInterfaceArrival && data != IntPtr.Zero && size > 24 &&
+                        IsNvidiaInterface(Marshal.PtrToStringUni(new IntPtr(data.ToInt64() + 24))))
+                        _nvidiaArrived = true;
+                    return 0;
+                }
+
+                NvidiaHandleWatch watch;
+                lock (_nvidiaWatchLock) _nvidiaWatches.TryGetValue(context.ToInt32(), out watch);
+                RemovalStep step = ClassifyHandleEvent(action);
+                if (step == RemovalStep.Release)
+                {
+                    ReleaseNvidiaForRemoval();
+                    if (watch != null) CloseWatchFile(watch); // Required for the removal to proceed.
+                }
+                else if (step == RemovalStep.Reopen)
+                {
+                    if (watch != null) CloseWatchFile(watch);
+                    _nvidiaArrived = true;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        // CM callback thread. Waits for an in-flight poll so no NVML or NVAPI call overlaps the removal.
+        private void ReleaseNvidiaForRemoval()
+        {
+            bool locked = false;
+            try
+            {
+                System.Threading.Monitor.TryEnter(_pollDisposeLock, RemovalLockWaitMs, ref locked);
+                _nvidiaRemoved = true;
+                if (locked && !_disposed && (_nvmlInitialized || _nvApiFan != null))
+                {
+                    _nvmlGpuSleeping = true;
+                    ReleaseNvml();
+                    if (_nvApiFan != null)
+                    {
+                        try { _nvApiFan.Dispose(); } catch { }
+                        _nvApiFan = null;
+                    }
+                    AppSettings.LogThermal("GPU.Removal", "NVML released before PnP removal");
+                }
+            }
+            finally
+            {
+                if (locked) System.Threading.Monitor.Exit(_pollDisposeLock);
+            }
+        }
+
+        // Poll thread. Returns true while the adapter is away and no NVIDIA call may run.
+        private bool ServiceNvidiaRemoval()
+        {
+            if (_nvidiaArrived)
+            {
+                _nvidiaArrived = false;
+                RefreshNvidiaHandleWatches();
+                if (_nvidiaRemoved)
+                {
+                    _nvidiaRemoved = false;
+                    _nvidiaRemovedTicks = _nvidiaRecheckTicks = 0;
+                    _lastNvmlReinitTicks = 0; // Reconnect at the next allowed poll (D0 on Optimus laptops).
+                    _gpuPoll.Reset();
+                    LocateNvidiaNode();
+                    AppSettings.LogThermal("GPU.Return", "NVIDIA adapter back; reconnecting NVML");
+                }
+            }
+            if (!_nvidiaRemoved) return false;
+            long now = Stopwatch.GetTimestamp();
+            if (_nvidiaRemovedTicks == 0) _nvidiaRemovedTicks = now;
+            if (ShouldRecheckAfterRemoval(now, _nvidiaRemovedTicks, _nvidiaRecheckTicks, Stopwatch.Frequency))
+            {
+                // Another NVIDIA adapter may still be present (multi-GPU, one disabled for good): no arrival will come.
+                _nvidiaRecheckTicks = now;
+                if (EnumerateNvidiaAdapterInterfaces().Count > 0) _nvidiaArrived = true;
+            }
+            if (_nvmlInitialized || _nvmlDevice != IntPtr.Zero)
+            {
+                // The callback could not take the poll lock in time. Do not call into a driver that is going away.
+                _nvmlInitialized = false;
+                _nvmlDevice = IntPtr.Zero;
+            }
+            if (_nvApiFan != null)
+            {
+                try { _nvApiFan.Dispose(); } catch { }
+                _nvApiFan = null;
+            }
+            _nvmlGpuSleeping = true;
+            ClearGpuReadings("GPU yeniden bağlanıyor");
+            return true;
         }
 
         internal enum GpuState { Ready, Sleeping, Lost, Unknown }
@@ -2999,6 +3319,7 @@ namespace TempPulse
 
         private void PollNvml()
         {
+            if (ServiceNvidiaRemoval()) return;
             // A stopped adapter must not inherit activity from the working iGPU.
             if (Snapshot.GpuProblemCode != 0) return;
             long nowTicks = Stopwatch.GetTimestamp();
@@ -5344,6 +5665,8 @@ namespace TempPulse
         public void Dispose()
         {
             if (_disposed) return;
+            // Outside the poll lock: unregistering waits for a running CM callback, which may wait for that lock.
+            StopNvidiaRemovalWatch();
             lock (_pollDisposeLock)
             {
                 if (_disposed) return;

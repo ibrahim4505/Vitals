@@ -762,6 +762,38 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    // NVML faults inside nvml.dll if called while PnP removes the NVIDIA adapter (measured, uncatchable AV).
+    // Only a QUERYREMOVE on an open device handle arrives before the driver stops.
+    static void NvidiaRemovalChecks()
+    {
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemove) == NativeSensorEngine.RemovalStep.Release, "QUERYREMOVE releases NVML before the driver stops");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemovePending) == NativeSensorEngine.RemovalStep.Release &&
+              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete) == NativeSensorEngine.RemovalStep.Release, "surprise removal still releases NVML");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed) == NativeSensorEngine.RemovalStep.Reopen, "vetoed removal reopens and reconnects");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionInterfaceArrival) == NativeSensorEngine.RemovalStep.None &&
+              NativeSensorEngine.ClassifyHandleEvent(6) == NativeSensorEngine.RemovalStep.None, "other handle events are ignored");
+
+        Guid g = new Guid(NativeSensorEngine.DisplayAdapterInterfaceGuid);
+        byte[] cf = NativeSensorEngine.BuildInterfaceClassFilter(g);
+        Check(cf.Length == 416 && BitConverter.ToInt32(cf, 0) == 416 && BitConverter.ToInt32(cf, 4) == 0 && BitConverter.ToInt32(cf, 8) == 0, "class filter header (DEVICEINTERFACE)");
+        byte[] gb = new byte[16]; Array.Copy(cf, 16, gb, 0, 16);
+        Check(new Guid(gb) == g, "class filter carries GUID_DEVINTERFACE_DISPLAY_ADAPTER at offset 16");
+        byte[] hf = NativeSensorEngine.BuildDeviceHandleFilter(new IntPtr(0x1234));
+        Check(hf.Length == 416 && BitConverter.ToInt32(hf, 8) == 1 && BitConverter.ToInt64(hf, 16) == 0x1234, "handle filter (DEVICEHANDLE) carries the handle at offset 16");
+
+        Check(NativeSensorEngine.IsNvidiaInterface(@"\\?\PCI#VEN_10DE&DEV_2520&SUBSYS_16F21043&REV_A1#4&f03c69c&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"), "NVIDIA adapter interface");
+        Check(!NativeSensorEngine.IsNvidiaInterface(@"\\?\PCI#VEN_8086&DEV_9A68#3&11583659&0&10#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}") &&
+              !NativeSensorEngine.IsNvidiaInterface(null), "Intel or empty interface is not watched");
+        var parts = NativeSensorEngine.SplitMultiSz("a\0bc\0\0zz".ToCharArray());
+        Check(parts.Count == 2 && parts[0] == "a" && parts[1] == "bc", "multi-sz list stops at the empty string");
+        Check(NativeSensorEngine.SplitMultiSz(new char[] { '\0' }).Count == 0 && NativeSensorEngine.SplitMultiSz(null).Count == 0, "empty multi-sz");
+
+        const long F = 1000;
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(4999, 0, 0, F), "no interface recheck during the removal itself");
+        Check(NativeSensorEngine.ShouldRecheckAfterRemoval(5000, 0, 0, F), "first recheck 5 s after removal (surviving second NVIDIA GPU)");
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(9000, 0, 5000, F) && NativeSensorEngine.ShouldRecheckAfterRemoval(10000, 0, 5000, F), "rechecks at most every 5 s");
+    }
+
     static void Main()
     {
         UpdateChecks();
@@ -830,6 +862,7 @@ class Checks
         Check(NativeSensorEngine.ClassifyNvml(true, 0, 40, 3) == State.Ready, "optional pstate");
 
         OptimusStartupChecks();
+        NvidiaRemovalChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
