@@ -799,6 +799,38 @@ class Checks
         }
     }
 
+    // Astra P1-5 (25c2de1 audit): 120 FPS game surface, a stall, a 60 FPS helper surface that starts during
+    // the stall and keeps running. Once the game is back at 120 FPS the counter must follow the game.
+    static void FpsHelperSurfaceChecks()
+    {
+        long f = 10000000L;
+        int[] stallsMs = { 251, 300, 400, 500, 900 };
+        foreach (int stall in stallsMs)
+        {
+            int wrong = 0;
+            for (int phase = 0; phase < 20; phase++)
+            {
+                var ft = NewFpsTracker();
+                long game = f / 120, helper = f / 60;
+                long t = f;
+                for (int i = 0; i < 240; i++) { t += game; ft.RecordPresentEvent(4242u, t, f, 1, 0x6A11UL); }
+                long stallStart = t;
+                long resume = stallStart + stall * f / 1000;
+                long h = stallStart + f / 20 + phase * helper / 20; // helper starts 50 ms into the stall
+                long g = resume;
+                long end = resume + 2 * f;
+                while (g < end || h < end)
+                {
+                    if (h <= g) { ft.RecordPresentEvent(4242u, h, f, 1, 0x4E1FUL); h += helper; }
+                    else { ft.RecordPresentEvent(4242u, g, f, 1, 0x6A11UL); g += game; }
+                }
+                int fps = ft.ComputeCurrentFps(end, f);
+                if (fps < 110 || fps > 130) wrong++;
+            }
+            Check(wrong == 0, "120 FPS game back after a " + stall + " ms stall with a 60 FPS helper: " + wrong + "/20 read the helper");
+        }
+    }
+
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
@@ -1097,6 +1129,7 @@ class Checks
         FpsFlushChecks();
         WakeSettleChecks();
         FpsTierReturnChecks();
+        FpsHelperSurfaceChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;

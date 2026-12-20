@@ -844,7 +844,12 @@ namespace TempPulse
             {
                 if (_surfKeys[i] == _primarySurface) { primSlot = i; break; }
             }
-            if (primSlot >= 0 && _surfCounts[slot] >= 20)
+            // The last-window rate of a primary that stalled inside that window reads slow (Astra P1-5: a 120 FPS
+            // game back from a 500 ms stall read < 45 and lost to a 60 FPS helper for good). A primary whose latest
+            // frame interval is already faster than the slow limit is not slow.
+            bool primRunningFast = primSlot >= 0 && _surfPrevTicks[primSlot] > 0
+                && (_surfLastTicks[primSlot] - _surfPrevTicks[primSlot]) * 45 < freq;
+            if (primSlot >= 0 && _surfCounts[slot] >= 20 && !primRunningFast)
             {
                 long primSpan = frameQpc - _surfFirstTicks[primSlot];
                 long chalSpan = frameQpc - _surfFirstTicks[slot];
