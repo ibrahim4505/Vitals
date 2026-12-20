@@ -990,6 +990,22 @@ class Checks
         for (tc = t; tc <= t + 200 * hz && v == B; tc += hz) v = offset.Decide(tc, hz, 40, true, 15000, 47);
         Check(v == P && tc - t > 60 * hz && tc - t <= 122 * hz, "fixed NVAPI offset: published at the hard cap");
         Check(offset.Note != null && offset.Note.Contains("cap"), "hard-cap settle is noted");
+        // Astra (ea102fb): NVML moves 75 -> 76 while NVAPI stays at 35. A temperature change is not proof while a fresh
+        // NVAPI value still contradicts the new temperature; a change NVAPI agrees with still publishes.
+        var moved = new NativeSensorEngine.WakeSettle();
+        moved.Arm(t, true);
+        Check(moved.Decide(t, hz, 75, true, 6100, 35) == B, "75 C with NVAPI 35: held");
+        Check(moved.Decide(t + hz, hz, 76, true, 6100, 35) == B, "NVML 75 -> 76 with NVAPI still 35: still held");
+        Check(moved.Decide(t + 2 * hz, hz, 77, true, 6100, -1) == B, "NVML moves while the last NVAPI contradiction is fresh: held");
+        Check(moved.Decide(t + 3 * hz, hz, 36, true, 6100, 35) == P, "NVML moves to agree with NVAPI: published");
+        var movedOk = new NativeSensorEngine.WakeSettle();
+        movedOk.Arm(t, true);
+        movedOk.Decide(t, hz, 40, true, 6100, 51);
+        Check(movedOk.Decide(t + hz, hz, 51, true, 6100, 51) == P, "h2: NVML moves to the NVAPI value: published");
+        var movedNoCross = new NativeSensorEngine.WakeSettle();
+        movedNoCross.Arm(t, true);
+        movedNoCross.Decide(t, hz, 40, true, 6100, -1);
+        Check(movedNoCross.Decide(t + hz, hz, 41, true, 6100, -1) == P, "no NVAPI value: a temperature change publishes");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
