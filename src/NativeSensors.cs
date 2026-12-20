@@ -2747,7 +2747,22 @@ namespace TempPulse
                     _cmCallback = OnNvidiaAdapterEvent;
                     IntPtr n;
                     if (CM_Register_Notification(BuildInterfaceClassFilter(new Guid(DisplayAdapterInterfaceGuid)), IntPtr.Zero, _cmCallback, out n) == 0)
-                        _adapterArrivalNotify = n;
+                    {
+                        // Full fence: either Dispose's Exchange sees n, or this thread sees _watchStopping.
+                        System.Threading.Interlocked.Exchange(ref _adapterArrivalNotify, n);
+                        // Dispose runs StopNvidiaRemovalWatch outside the poll lock: if it took the (still empty)
+                        // registration while this call was in flight, nobody else would unregister this one. The class
+                        // callback never takes the poll lock, so unregistering here cannot wait on this thread.
+                        if (_watchStopping)
+                        {
+                            IntPtr late = System.Threading.Interlocked.Exchange(ref _adapterArrivalNotify, IntPtr.Zero);
+                            if (late != IntPtr.Zero)
+                            {
+                                try { CM_Unregister_Notification(late); } catch { }
+                            }
+                            return;
+                        }
+                    }
                 }
                 bool watching = false;
                 lock (_nvidiaWatchLock)
