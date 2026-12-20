@@ -793,6 +793,29 @@ class Checks
         t.GetField("_nvmlInitialized", bf).SetValue(engine, true);
         t.GetMethod("AbandonUnreleasedNvidiaSession", bf).Invoke(engine, null);
         Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 1, "abandoning a live NVML init is counted");
+
+        // Astra (ea102fb): a failed nvmlShutdown must not count as a balanced init, must be visible, and must not be
+        // retried without bound. Three abandoned inits, the driver returns 999 on the first shutdown.
+        int calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 999; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 3);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 1, "failed nvmlShutdown is not retried in a loop: " + calls + " calls");
+        Check((string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "rc=999 left=3",
+            "failed nvmlShutdown is reported with its code and the unbalanced count: " + t.GetField("_nvmlShutdownResult", bf).GetValue(engine));
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 0, "failed nvmlShutdown is not retried at the next return");
+        calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 0; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 2);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 2 && (string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "ok=2",
+            "successful nvmlShutdown balances every abandoned init");
+        calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 1; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 2);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 1 && (string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "uninitialized after 0",
+            "NVML_ERROR_UNINITIALIZED ends the balancing: the count is already zero");
     }
 
     static FpsTracker NewFpsTracker()
