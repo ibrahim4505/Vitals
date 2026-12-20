@@ -2628,8 +2628,9 @@ namespace TempPulse
 
         internal enum RemovalStep { None, Release, Reopen }
 
-        internal static RemovalStep ClassifyHandleEvent(int action)
+        internal static RemovalStep ClassifyHandleEvent(int action, bool knownWatch)
         {
+            if (!knownWatch) return RemovalStep.None;
             switch (action)
             {
                 case CmActionQueryRemove:
@@ -2660,6 +2661,16 @@ namespace TempPulse
             BitConverter.GetBytes(1).CopyTo(f, 8); // CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE
             BitConverter.GetBytes(handle.ToInt64()).CopyTo(f, 16);
             return f;
+        }
+
+        // CM_NOTIFY_EVENT_DATA for an interface: FilterType, Reserved, ClassGuid, then SymbolicLink at offset 24.
+        internal static string ReadInterfaceEventPath(IntPtr data, uint size)
+        {
+            if (data == IntPtr.Zero || size <= 26) return null;
+            int maxChars = (int)Math.Min((size - 24) / 2, 4096u);
+            string s = Marshal.PtrToStringUni(new IntPtr(data.ToInt64() + 24), maxChars);
+            int nul = s.IndexOf('\0');
+            return nul >= 0 ? s.Substring(0, nul) : s;
         }
 
         internal static bool IsNvidiaInterface(string path)
@@ -2695,6 +2706,8 @@ namespace TempPulse
         private IntPtr _adapterArrivalNotify = IntPtr.Zero;
         private volatile bool _nvidiaRemoved; // NVML released for a PnP removal; no NVML/NVAPI calls until the adapter returns.
         private volatile bool _nvidiaArrived; // An NVIDIA adapter interface arrived, or a removal was vetoed.
+        private volatile bool _watchStopping;  // Dispose started.
+        private volatile bool _watchUnavailable; // CM notifications missing (before Windows 8) or failed: no watches.
         private long _nvidiaRemovedTicks, _nvidiaRecheckTicks; // Poll thread only.
         internal const int RemovalRecheckSeconds = 5;
 
@@ -2721,7 +2734,7 @@ namespace TempPulse
         // Poll thread or constructor only, after NVML is up. No polling: everything after this is event driven.
         private void EnsureNvidiaRemovalWatch()
         {
-            if (_disposed) return;
+            if (_disposed || _watchStopping || _watchUnavailable) return;
             try
             {
                 if (_cmCallback == null)
@@ -2739,14 +2752,20 @@ namespace TempPulse
             }
             catch (Exception ex)
             {
-                // EntryPointNotFoundException before Windows 8: keep the previous behaviour.
+                // EntryPointNotFoundException before Windows 8: keep the previous behaviour, and never leave
+                // an adapter handle open without a notification (it would veto driver updates).
+                _watchUnavailable = true;
                 AppSettings.LogError("GPU.Watch", ex);
+                try { StopNvidiaRemovalWatch(false); } catch { }
             }
         }
 
+        // Poll thread. Old notifications are unregistered on a pool thread: a Release callback for one of them
+        // may be waiting for the poll lock this thread holds, and unregistering waits for that callback.
         private void RefreshNvidiaHandleWatches()
         {
-            DropNvidiaHandleWatches();
+            DropNvidiaHandleWatches(true);
+            if (_watchStopping || _watchUnavailable) return;
             foreach (string path in EnumerateNvidiaAdapterInterfaces())
             {
                 IntPtr file = OpenDeviceInterface(path, 0, 3 /* share read|write */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
@@ -2758,41 +2777,57 @@ namespace TempPulse
                     id = ++_nvidiaWatchSeq;
                     _nvidiaWatches[id] = watch;
                 }
-                IntPtr n;
-                if (CM_Register_Notification(BuildDeviceHandleFilter(file), new IntPtr(id), _cmCallback, out n) == 0)
-                {
-                    watch.Notify = n;
-                }
-                else
+                IntPtr n = IntPtr.Zero;
+                uint rc;
+                try { rc = CM_Register_Notification(BuildDeviceHandleFilter(file), new IntPtr(id), _cmCallback, out n); }
+                catch { rc = uint.MaxValue; }
+                bool registered = rc == 0;
+                if (registered)
+                    lock (_nvidiaWatchLock) watch.Notify = n;
+                if (!registered || _watchStopping)
                 {
                     lock (_nvidiaWatchLock) _nvidiaWatches.Remove(id);
+                    if (registered) UnregisterWatches(new List<IntPtr> { n }, false);
                     CloseWatchFile(watch);
                 }
             }
         }
 
         // Never from a CM callback: CM_Unregister_Notification waits for running callbacks.
-        private void DropNvidiaHandleWatches()
+        private void DropNvidiaHandleWatches(bool onPollThread)
         {
             List<NvidiaHandleWatch> old;
+            var notifies = new List<IntPtr>();
             lock (_nvidiaWatchLock)
             {
                 old = new List<NvidiaHandleWatch>(_nvidiaWatches.Values);
-                _nvidiaWatches.Clear();
-            }
-            foreach (NvidiaHandleWatch w in old)
-            {
-                if (w.Notify != IntPtr.Zero)
+                _nvidiaWatches.Clear(); // Late events for these watches are ignored from here on.
+                foreach (NvidiaHandleWatch w in old)
                 {
-                    try { CM_Unregister_Notification(w.Notify); } catch { }
+                    if (w.Notify != IntPtr.Zero) notifies.Add(w.Notify);
                     w.Notify = IntPtr.Zero;
                 }
-                CloseWatchFile(w);
             }
+            foreach (NvidiaHandleWatch w in old) CloseWatchFile(w);
+            UnregisterWatches(notifies, onPollThread);
+        }
+
+        private static void UnregisterWatches(List<IntPtr> notifies, bool deferred)
+        {
+            if (notifies.Count == 0) return;
+            System.Threading.WaitCallback work = delegate
+            {
+                foreach (IntPtr n in notifies)
+                {
+                    try { CM_Unregister_Notification(n); } catch { }
+                }
+            };
+            if (!deferred || !System.Threading.ThreadPool.QueueUserWorkItem(work)) work(null);
         }
 
         private void CloseWatchFile(NvidiaHandleWatch w)
         {
+            if (w == null) return;
             IntPtr file;
             lock (_nvidiaWatchLock)
             {
@@ -2802,14 +2837,15 @@ namespace TempPulse
             if (file != IntPtr.Zero) CloseDeviceInterface(file);
         }
 
-        private void StopNvidiaRemovalWatch()
+        private void StopNvidiaRemovalWatch(bool stopping)
         {
+            if (stopping) _watchStopping = true; // A poll still running after the 1 s join must not add new watches.
             IntPtr classNotify = System.Threading.Interlocked.Exchange(ref _adapterArrivalNotify, IntPtr.Zero);
             if (classNotify != IntPtr.Zero)
             {
                 try { CM_Unregister_Notification(classNotify); } catch { }
             }
-            DropNvidiaHandleWatches();
+            DropNvidiaHandleWatches(!stopping); // Not stopping = poll thread holding the poll lock.
         }
 
         private uint OnNvidiaAdapterEvent(IntPtr notify, IntPtr context, int action, IntPtr data, uint size)
@@ -2818,24 +2854,23 @@ namespace TempPulse
             {
                 if (context == IntPtr.Zero)
                 {
-                    // CM_NOTIFY_EVENT_DATA for an interface: FilterType, Reserved, ClassGuid, SymbolicLink at offset 24.
-                    if (action == CmActionInterfaceArrival && data != IntPtr.Zero && size > 24 &&
-                        IsNvidiaInterface(Marshal.PtrToStringUni(new IntPtr(data.ToInt64() + 24))))
+                    if (action == CmActionInterfaceArrival && IsNvidiaInterface(ReadInterfaceEventPath(data, size)))
                         _nvidiaArrived = true;
                     return 0;
                 }
 
                 NvidiaHandleWatch watch;
                 lock (_nvidiaWatchLock) _nvidiaWatches.TryGetValue(context.ToInt32(), out watch);
-                RemovalStep step = ClassifyHandleEvent(action);
+                // A late event for a dropped watch must not release an NVML session that already reconnected.
+                RemovalStep step = ClassifyHandleEvent(action, watch != null);
                 if (step == RemovalStep.Release)
                 {
                     ReleaseNvidiaForRemoval();
-                    if (watch != null) CloseWatchFile(watch); // Required for the removal to proceed.
+                    CloseWatchFile(watch); // Required for the removal to proceed.
                 }
                 else if (step == RemovalStep.Reopen)
                 {
-                    if (watch != null) CloseWatchFile(watch);
+                    CloseWatchFile(watch);
                     _nvidiaArrived = true;
                 }
             }
@@ -2850,6 +2885,7 @@ namespace TempPulse
             try
             {
                 System.Threading.Monitor.TryEnter(_pollDisposeLock, RemovalLockWaitMs, ref locked);
+                _nvidiaArrived = false; // An older arrival or veto must not reconnect in the middle of this removal.
                 _nvidiaRemoved = true;
                 if (locked && !_disposed && (_nvmlInitialized || _nvApiFan != null))
                 {
@@ -3027,7 +3063,13 @@ namespace TempPulse
         {
             byte[] buf = new byte[512];
             uint size = (uint)buf.Length, type;
-            if (CM_Get_DevNode_Registry_PropertyW(node, property, out type, buf, ref size, 0) != 0 || size < 2) return null;
+            uint rc = CM_Get_DevNode_Registry_PropertyW(node, property, out type, buf, ref size, 0);
+            if (rc == 0x1A /* CR_BUFFER_SMALL */ && size > (uint)buf.Length && size <= 65536)
+            {
+                buf = new byte[size];
+                rc = CM_Get_DevNode_Registry_PropertyW(node, property, out type, buf, ref size, 0);
+            }
+            if (rc != 0 || size < 2) return null;
             return Encoding.Unicode.GetString(buf, 0, (int)Math.Min(size, (uint)buf.Length)).TrimEnd('\0');
         }
 
@@ -5666,7 +5708,7 @@ namespace TempPulse
         {
             if (_disposed) return;
             // Outside the poll lock: unregistering waits for a running CM callback, which may wait for that lock.
-            StopNvidiaRemovalWatch();
+            StopNvidiaRemovalWatch(true);
             lock (_pollDisposeLock)
             {
                 if (_disposed) return;

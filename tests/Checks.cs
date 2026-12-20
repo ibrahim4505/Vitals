@@ -766,12 +766,30 @@ class Checks
     // Only a QUERYREMOVE on an open device handle arrives before the driver stops.
     static void NvidiaRemovalChecks()
     {
-        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemove) == NativeSensorEngine.RemovalStep.Release, "QUERYREMOVE releases NVML before the driver stops");
-        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemovePending) == NativeSensorEngine.RemovalStep.Release &&
-              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete) == NativeSensorEngine.RemovalStep.Release, "surprise removal still releases NVML");
-        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed) == NativeSensorEngine.RemovalStep.Reopen, "vetoed removal reopens and reconnects");
-        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionInterfaceArrival) == NativeSensorEngine.RemovalStep.None &&
-              NativeSensorEngine.ClassifyHandleEvent(6) == NativeSensorEngine.RemovalStep.None, "other handle events are ignored");
+        // Mapping only; the release itself is measured on hardware (pnputil /restart-device).
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemove, true) == NativeSensorEngine.RemovalStep.Release, "QUERYREMOVE maps to release");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemovePending, true) == NativeSensorEngine.RemovalStep.Release &&
+              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete, true) == NativeSensorEngine.RemovalStep.Release, "surprise removal events map to release");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed, true) == NativeSensorEngine.RemovalStep.Reopen, "vetoed removal maps to reopen");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionInterfaceArrival, true) == NativeSensorEngine.RemovalStep.None &&
+              NativeSensorEngine.ClassifyHandleEvent(6, true) == NativeSensorEngine.RemovalStep.None, "other handle events are ignored");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete, false) == NativeSensorEngine.RemovalStep.None &&
+              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed, false) == NativeSensorEngine.RemovalStep.None,
+              "late event for a dropped watch does not release a reconnected NVML");
+
+        string link = @"\\?\PCI#VEN_10DE&DEV_2520#4&f03c69c&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}";
+        byte[] ev = new byte[24 + (link.Length + 1) * 2];
+        System.Text.Encoding.Unicode.GetBytes(link).CopyTo(ev, 24);
+        IntPtr mem = System.Runtime.InteropServices.Marshal.AllocHGlobal(ev.Length + 8);
+        try
+        {
+            for (int i = 0; i < 8; i++) System.Runtime.InteropServices.Marshal.WriteByte(mem, ev.Length + i, (byte)'X');
+            System.Runtime.InteropServices.Marshal.Copy(ev, 0, mem, ev.Length);
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, (uint)ev.Length) == link, "interface event symlink read at offset 24, stops at NUL");
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, 26) == null && NativeSensorEngine.ReadInterfaceEventPath(IntPtr.Zero, 400) == null, "short or empty event data ignored");
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, 24 + 10) == link.Substring(0, 5), "never reads past the reported event size");
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(mem); }
 
         Guid g = new Guid(NativeSensorEngine.DisplayAdapterInterfaceGuid);
         byte[] cf = NativeSensorEngine.BuildInterfaceClassFilter(g);
@@ -789,9 +807,11 @@ class Checks
         Check(NativeSensorEngine.SplitMultiSz(new char[] { '\0' }).Count == 0 && NativeSensorEngine.SplitMultiSz(null).Count == 0, "empty multi-sz");
 
         const long F = 1000;
-        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(4999, 0, 0, F), "no interface recheck during the removal itself");
-        Check(NativeSensorEngine.ShouldRecheckAfterRemoval(5000, 0, 0, F), "first recheck 5 s after removal (surviving second NVIDIA GPU)");
-        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(9000, 0, 5000, F) && NativeSensorEngine.ShouldRecheckAfterRemoval(10000, 0, 5000, F), "rechecks at most every 5 s");
+        const long T0 = 7777777;
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 4999, T0, 0, F), "no interface recheck during the removal itself");
+        Check(NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 5000, T0, 0, F), "first recheck 5 s after removal (surviving second NVIDIA GPU)");
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 9000, T0, T0 + 5000, F) &&
+              NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
     static void Main()
