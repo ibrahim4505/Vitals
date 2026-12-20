@@ -1011,7 +1011,32 @@ class Checks
         var offsetMoving = new NativeSensorEngine.WakeSettle();
         offsetMoving.Arm(t, true);
         Check(offsetMoving.Decide(t, hz, 40, true, 15040, 47) == B, "offset GPU first read: held");
-        Check(offsetMoving.Decide(t + hz, hz, 41, true, 15041, 48) == P, "offset GPU, NVML and NVAPI move together: published");
+        Check(offsetMoving.Decide(t + hz, hz, 41, true, 15041, 48) == B, "offset GPU, a 1 C move of both is within NVAPI rounding: held");
+        Check(offsetMoving.Decide(t + 2 * hz, hz, 42, true, 15042, 49) == P, "offset GPU, NVML and NVAPI move 2 C together: published");
+        // Reviewer round 8: a 1 C NVAPI change is rounding jitter, and the two moves must match in size.
+        var jitter = new NativeSensorEngine.WakeSettle();
+        jitter.Arm(t, true);
+        jitter.Decide(t, hz, 75, true, 6100, 35);
+        Check(jitter.Decide(t + hz, hz, 76, true, 6100, 36) == B, "75/35 -> 76/36: NVAPI jitter does not count as moving together");
+        var lateCross = new NativeSensorEngine.WakeSettle();
+        lateCross.Arm(t, true);
+        lateCross.Decide(t, hz, 75, true, 6100, -1);
+        lateCross.Decide(t + hz, hz, 75, true, 6100, 35);
+        Check(lateCross.Decide(t + 2 * hz, hz, 76, true, 6100, 36) == B, "first NVAPI value captured late, then 1 C jitter: held");
+        var size = new NativeSensorEngine.WakeSettle();
+        size.Arm(t, true);
+        size.Decide(t, hz, 75, true, 6100, 35);
+        Check(size.Decide(t + hz, hz, 90, true, 6100, 36) == B, "NVML jumps 15 C on a 1 C NVAPI move: held");
+        var size2 = new NativeSensorEngine.WakeSettle();
+        size2.Arm(t, true);
+        size2.Decide(t, hz, 75, true, 6100, 35);
+        Check(size2.Decide(t + hz, hz, 90, true, 6100, 38) == B, "NVML moves 15 C, NVAPI 3 C: sizes differ, held");
+        var wobble = new NativeSensorEngine.WakeSettle();
+        wobble.Arm(t, true);
+        wobble.Decide(t, hz, 75, true, 6100, 35);
+        wobble.Decide(t + hz, hz, 75, true, 6100, 36);
+        wobble.Decide(t + 2 * hz, hz, 75, true, 6100, 35);
+        Check(wobble.Decide(t + 3 * hz, hz, 76, true, 6100, 36) == B, "NVAPI wobbles, then NVML moves 1 C: held");
         // NVAPI moving the other way does not count as moving together.
         var opposite = new NativeSensorEngine.WakeSettle();
         opposite.Arm(t, true);

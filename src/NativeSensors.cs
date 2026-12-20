@@ -3519,8 +3519,11 @@ namespace TempPulse
                     // other way (Astra, ea102fb: 75 -> 76 C with NVAPI at 35 C published 76 C). Both sensors moving the
                     // same way since the first NVAPI value is live data: a GPU whose NVAPI core channel reads a fixed
                     // offset publishes at once instead of waiting for the cap (reviewer round 7).
-                    bool movedTogether = _firstCrossC >= 0 && _hasCross
-                        && Math.Sign(_lastCrossC - _firstCrossC) == Math.Sign(temp - _snapshotTemp) && _lastCrossC != _firstCrossC;
+                    // NVAPI must move at least ContradictC (a 1 C change is rounding jitter) and the two moves must match in
+                    // size (reviewer round 8: 75/35 -> 76/36 and 75/35 -> 90/36 published).
+                    int nvmlMove = temp - _snapshotTemp, crossMove = _lastCrossC - _firstCrossC;
+                    bool movedTogether = _firstCrossC >= 0 && _hasCross && Math.Abs(crossMove) >= ContradictC
+                        && Math.Sign(crossMove) == Math.Sign(nvmlMove) && Math.Abs(nvmlMove - crossMove) < ContradictC;
                     if (temp != _snapshotTemp && (!contradicted || movedTogether)) return Settle("temp", ms);
                     // The bound only stands in for a missing cross-check. While the latest fresh NVAPI value contradicts
                     // this temperature it stays held until NVAPI agrees or both sensors move together (Astra P1-3), up to a hard cap far
