@@ -762,52 +762,75 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
-    // Cached NVML idle snapshot after an Optimus wake. Sequences are measured power readings (mW).
+    // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
+        const NativeSensorEngine.SettleVerdict P = NativeSensorEngine.SettleVerdict.Publish,
+            B = NativeSensorEngine.SettleVerdict.Blank, S = NativeSensorEngine.SettleVerdict.Skip;
         long hz = 1000, t = 1000000;
         var s = new NativeSensorEngine.WakeSettle();
-        Check(!s.Watching && !s.Hold(t, hz, true, 21000), "never armed: every reading published");
+        Check(s.Decide(t, hz, 36, true, 21000) == P, "never armed: every reading published");
 
-        // 2026-12-20 cold wake: 42 C / 6.100 W snapshot, then fresh 36 C at ~21 W.
-        s.ObservePower(4, 1, t);
-        Check(s.Hold(t, hz, true, 6100), "first reading after D3->D0 is held (snapshot)");
-        Check(s.Hold(t + 1000, hz, true, 21175), "one fresh-looking reading is not yet proof");
-        Check(!s.Hold(t + 2000, hz, true, 21249), "second distinct reading is published");
-        Check(!s.Armed, "settled");
-        Check(s.Hold(t + 3000, hz, true, 6100), "snapshot coming back in D0 is held");
-        Check(!s.Hold(t + 4000, hz, true, 21302), "next real reading is published");
+        // 2026-12-20 cold wake: 42 C / 6100 mW snapshot, 42 C / 13948 mW, then fresh 36 C at ~21 W.
+        s.ObservePower(4, t); s.ObservePower(1, t);
+        Check(s.Armed && s.FromWake, "D3->D0 arms");
+        Check(s.Decide(t, hz, 42, true, 6100) == B, "first reading after D3->D0 is blanked");
+        Check(s.Decide(t + 100, hz, 42, true, 13948) == B, "moving power with the same temperature is not fresh");
+        Check(s.Decide(t + 200, hz, 36, true, 21175) == P && !s.Armed, "a different temperature is published");
+        Check(s.Note != null && s.Note.Contains("settle=temp first=42C/6100mW held=2"), "settle is logged: " + s.Note);
+        s.Note = null;
+        Check(s.Decide(t + 3000, hz, 42, true, 6100) == S, "the snapshot pair coming back in D0 is skipped");
+        Check(s.Decide(t + 3100, hz, 42, true, 6101) == P, "same temperature, other mW: published (pair rule only)");
+        Check(s.Decide(t + 3200, hz, 36, true, 6100) == P, "same mW, other temperature: published (pair rule only)");
 
-        // 2026-12-19 19:25: 75 C at 6.104 W, then 75 C at 13.544 W, then D3: nothing may be published.
-        s.ObservePower(1, 4, t + 5000);
-        s.ObservePower(4, 1, t + 9000);
-        Check(s.Hold(t + 9000, hz, true, 6104) && s.Hold(t + 11000, hz, true, 13544), "short wake: 75 C pair never published");
+        // 2026-12-19 19:25 (reviewer case): 75 C at 6104 mW, then several reads in the ~13.5 W phase.
+        s.ObservePower(4, t + 5000); s.ObservePower(1, t + 9000);
+        Check(s.Decide(t + 9000, hz, 75, true, 6104) == B, "19:25 snapshot blanked");
+        bool any = false;
+        uint[] ramp = { 13544, 13610, 13702, 13801, 13950 };
+        for (int i = 0; i < ramp.Length; i++) any |= s.Decide(t + 9100 + i * 100, hz, 75, true, ramp[i]) != B;
+        Check(!any, "75 C is not published while only the power ramps");
+        Check(s.Decide(t + 9700, hz, 34, true, 20695) == P, "fresh 34 C after the ramp is published");
 
-        // 2026-12-19 18:21: 75 C / 6.104 W, then fresh 34 C / 20.695 W.
-        s.ObservePower(4, 1, t + 20000);
-        Check(s.Hold(t + 20000, hz, true, 6104), "18:21 snapshot held");
-        Check(s.Hold(t + 21000, hz, true, 20695), "18:21 first fresh-looking held");
-        Check(s.Hold(t + 22000, hz, true, 20695), "an unchanged repeat is not a second distinct reading");
-        Check(!s.Hold(t + 23000, hz, true, 20711), "18:21 published once the value moves");
+        // Power read failures while armed do not disarm (the next stale read stays held).
+        s.ObservePower(4, t + 20000); s.ObservePower(1, t + 21000);
+        Check(s.Decide(t + 21000, hz, 42, false, 0) == B, "failed power read on the first poll: blank");
+        Check(s.Decide(t + 21100, hz, 42, true, 6100) == B && s.Armed, "stale read after a failed power read is held");
+        Check(s.Decide(t + 21200, hz, 37, false, 0) == P, "a moved temperature is published without power");
 
-        // No power support: previous behaviour.
-        s.ObservePower(4, 1, t + 30000);
-        Check(!s.Hold(t + 30000, hz, false, 0) && !s.Armed, "no power reading: nothing held");
-
-        // A GPU whose power never moves is shown after the bound and not held afterwards.
-        var c = new NativeSensorEngine.WakeSettle();
-        c.Arm(t);
-        bool heldLate = false;
-        for (int i = 0; i <= NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1; i++) heldLate = c.Hold(t + i * hz, hz, true, 15000);
-        Check(!heldLate && !c.Armed, "constant power is published after " + NativeSensorEngine.WakeSettle.MaxHoldSeconds + " s");
-        Check(!c.Hold(t + 20 * hz, hz, true, 15000), "constant power stays published");
-
-        // Only a real D0 edge arms.
+        // D3 -> unknown -> D0 still arms; unknown -> D0 and D0 -> D0 do not.
         var e = new NativeSensorEngine.WakeSettle();
-        e.ObservePower(0, 1, t); e.ObservePower(1, 1, t);
+        e.ObservePower(1, t); e.ObservePower(0, t); e.ObservePower(1, t);
         Check(!e.Armed, "unknown->D0 and D0->D0 do not arm");
-        e.ObservePower(2, 1, t);
-        Check(e.Armed, "D1->D0 arms");
+        e.ObservePower(4, t); e.ObservePower(0, t); e.ObservePower(1, t);
+        Check(e.Armed, "D3->unknown->D0 arms");
+
+        // Bound, constant GPU: published after the bound and never skipped later.
+        var c = new NativeSensorEngine.WakeSettle();
+        c.Arm(t, false);
+        Check(!c.FromWake, "start/resume arm is not a wake");
+        NativeSensorEngine.SettleVerdict v = B;
+        long tc = t;
+        for (; tc <= t + (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz && v == B; tc += 500) v = c.Decide(tc, hz, 40, true, 15000);
+        Check(v == P && tc - t > NativeSensorEngine.WakeSettle.MaxHoldSeconds * hz && tc - t <= (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz,
+            "steady temperature is published right after " + NativeSensorEngine.WakeSettle.MaxHoldSeconds + " s");
+        Check(c.Note != null && c.Note.Contains("settle=bound") && c.Note.Contains("powerMoved=False"), "bound is logged: " + c.Note);
+        Check(c.Decide(tc + 5000, hz, 40, true, 15000) == P, "constant GPU stays published");
+
+        // Bound with live power: the exact snapshot pair is still skipped afterwards, other readings are not.
+        var l = new NativeSensorEngine.WakeSettle();
+        l.Arm(t, false);
+        l.Decide(t, hz, 40, true, 6100);
+        l.Decide(t + 1000, hz, 40, true, 7300);
+        Check(l.Decide(t + 10500, hz, 40, true, 6100) == S, "at the bound the snapshot pair itself is not published");
+        Check(l.Decide(t + 11000, hz, 40, true, 7400) == P, "live reading with the same temperature is published");
+        Check(l.Decide(t + 12000, hz, 40, true, 6100) == S, "snapshot pair skipped later too");
+
+        // No power support at all: the temperature rule alone.
+        var n = new NativeSensorEngine.WakeSettle();
+        n.Arm(t, true);
+        Check(n.Decide(t, hz, 42, false, 0) == B && n.Decide(t + 500, hz, 36, false, 0) == P, "no power reading: temperature rule only");
+        Check(n.Decide(t + 1000, hz, 42, false, 0) == P, "no power reading: no pair rule");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
