@@ -790,7 +790,41 @@ class Checks
         t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(engine, null);
         Check(!snap.GpuPowerAvailable && snap.GpuPowerWatts == 0f, "skipped snapshot pair does not leave the last power value standing");
         Check((int)t.GetField("_gpuPowerHistCount", bf).GetValue(engine) == 0, "skipped snapshot pair resets the power history");
-        Check(snap.GpuLoadAvailable && snap.GpuLoadPercent == 37f, "skipped snapshot pair keeps the other readings");
+
+        // Astra (a8bd7c1, fake-driver run): load 100 %, 1800 MHz, 4 GB VRAM and the NVML fan cache stayed on screen
+        // through a skipped pair. Every NVML-derived value is withdrawn; the ASUS ACPI/EC fan RPM, the GPU temperature,
+        // its history and the power statistics stay.
+        var e2 = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var s2 = new SystemSnapshot { GpuPowerStats = new RunningStats(), CpuPowerStats = new RunningStats(), Gpu = new SensorMetric("gpu", "GPU", "test") };
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(e2, new object[] { s2 });
+        s2.GpuPowerWatts = 85f; s2.GpuPowerAvailable = true; s2.GpuPowerStats.Record(85f);
+        s2.GpuLoadPercent = 100f; s2.GpuLoadAvailable = true;
+        s2.GpuClockMhz = 1800; s2.GpuClockAvailable = true;
+        s2.VramClockMhz = 7000; s2.VramClockAvailable = true;
+        s2.VramUsedGb = 4; s2.VramTotalGb = 6; s2.VramPercent = 66; s2.VramAvailable = true;
+        s2.GpuHotSpotC = 88f; s2.GpuHotSpotAvailable = true; s2.GpuHotSpotSource = "NVAPI";
+        s2.GpuVramTempC = 80f; s2.GpuVramTempAvailable = true; s2.GpuVramTempSource = "NVAPI";
+        s2.Gpu.UpdateTemp(41f, "Yük: %100  •  85.0 W");
+        s2.GpuFanRpm = 3200; s2.GpuFanPercent = 80; s2.GpuFanAvailable = true;
+        t.GetField("_nvmlFanPercent", bf).SetValue(e2, 80);
+        t.GetField("_gpuFanPctFromNvml", bf).SetValue(e2, true);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e2, null);
+        Check(!s2.GpuLoadAvailable && s2.GpuLoadPercent == 0f, "skip: GPU load withdrawn");
+        Check(!s2.GpuClockAvailable && s2.GpuClockMhz == 0 && !s2.VramClockAvailable && s2.VramClockMhz == 0, "skip: core and memory clocks withdrawn");
+        Check(!s2.VramAvailable && s2.VramUsedGb == 0, "skip: VRAM use withdrawn");
+        Check(!s2.GpuHotSpotAvailable && !s2.GpuVramTempAvailable, "skip: Hot Spot and VRAM temperature withdrawn");
+        Check((int)t.GetField("_nvmlFanPercent", bf).GetValue(e2) == -1 && s2.GpuFanPercent == -1, "skip: NVML fan percent withdrawn");
+        Check(s2.GpuFanAvailable && s2.GpuFanRpm == 3200, "skip: ASUS ACPI/EC fan RPM kept");
+        Check(s2.Gpu.Subtitle == "", "skip: GPU subtitle with load/power/VRAM text withdrawn");
+        Check(s2.Gpu.Available && s2.Gpu.History.Count == 1, "skip: GPU temperature and its history kept, no sample added");
+        Check(s2.GpuPowerStats.HasStats && s2.GpuPowerStats.Max == 85f && s2.GpuPowerStats.Avg == 85f, "skip: power statistics kept, no sample added");
+        // A fan percent from another source (NVAPI/ADL/HWiNFO) is not NVML-derived and stays.
+        var e3 = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var s3 = new SystemSnapshot { GpuPowerStats = new RunningStats(), CpuPowerStats = new RunningStats(), Gpu = new SensorMetric("gpu", "GPU", "test") };
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(e3, new object[] { s3 });
+        s3.GpuFanRpm = -1; s3.GpuFanPercent = 45; s3.GpuFanAvailable = true;
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e3, null);
+        Check(s3.GpuFanAvailable && s3.GpuFanPercent == 45, "skip: fan percent from a non-NVML source kept");
     }
 
     static void NvidiaReturnChecks()
