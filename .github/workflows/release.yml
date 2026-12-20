@@ -17,13 +17,48 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Tag matches the app version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $src = Get-Content -Raw ".\src\UpdateChecker.cs"
+          $m = [regex]::Match($src, 'internal const string CurrentVersion = "([^"]+)";')
+          if (-not $m.Success) { throw "CurrentVersion not found in src/UpdateChecker.cs" }
+          $version = $m.Groups[1].Value
+          if ($tag -cne "v$version") { throw "Tag $tag does not match CurrentVersion $version (expected v$version)" }
+          Write-Host "Tag $tag matches CurrentVersion $version"
+
       - name: Run unit and hardware regression checks
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run.ps1
 
+      - name: Run independent Windows audit
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Independent\Run-Audit.ps1 -Repo .
+
       - name: Build Vitals.exe
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Verify EXE size budget & PE32+ AMD64 header
+        shell: pwsh
+        run: |
+          $exe = Get-Item ".\Vitals.exe"
+          $kb = [math]::Round($exe.Length / 1KB, 1)
+          Write-Host "Vitals.exe size: $kb KB ($($exe.Length) bytes)"
+          if ($exe.Length -lt 200KB -or $exe.Length -gt 750KB) {
+            throw "Vitals.exe size ($kb KB) outside expected 200..750 KB lightweight budget."
+          }
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A -or $bytes[$peOff] -ne 0x50 -or $bytes[$peOff + 1] -ne 0x45) {
+            throw "Invalid PE signature in compiled Vitals.exe"
+          }
+          $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          $optMagic = [BitConverter]::ToUInt16($bytes, $peOff + 24)
+          if ($machine -ne 0x8664 -or $optMagic -ne 0x020B) {
+            throw ("Expected AMD64 PE32+ (0x8664 / 0x020B), got 0x{0:X4} / 0x{1:X4}" -f $machine, $optMagic)
+          }
 
       - name: Package release archive & SHA-256 checksums
         shell: pwsh

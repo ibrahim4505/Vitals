@@ -118,6 +118,7 @@ try {
         /platform:x64 `
         /optimize+ `
         /utf8output `
+        /codepage:65001 `
         "/win32icon:$iconPath" `
         "/out:$outExe" `
         $resourceArgs `
