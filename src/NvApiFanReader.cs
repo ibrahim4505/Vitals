@@ -493,6 +493,41 @@ namespace TempPulse
             return IsValidNvApiThermalC(c);
         }
 
+        /// Core channel: Blackwell 1, Turing/Ampere/Ada 0 (LibreHardwareMonitor mapping; channel 0 measured on an
+        /// RTX 3060 Laptop). -1 when the generation is not mapped.
+        internal static int ResolveNvidiaCoreChannel(string gpuName)
+        {
+            int hotSpot, vram;
+            ResolveNvidiaThermalChannels(gpuName, out hotSpot, out vram);
+            if (hotSpot < 0 && vram < 0) return -1;
+            return hotSpot < 0 ? 1 : 0;
+        }
+
+        /// Uncached core temperature, only to check an NVML reading right after a wake: measured on an RTX 3060
+        /// Laptop, NVAPI returned the live core temperature while NVML still returned its cached idle snapshot.
+        public bool TryReadCoreTemp(string gpuName, out float coreC)
+        {
+            coreC = 0f;
+            if (!IsThermalActive) return false;
+            int bit = ResolveNvidiaCoreChannel(gpuName);
+            if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
+            try
+            {
+                _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
+                _thermalSensors.Mask = 1u << bit;
+                if (_getThermalSensors(_gpuHandle, ref _thermalSensors) != 0) return false;
+                float c = _thermalSensors.Temperatures[bit + 8] / 256.0f;
+                if (!IsValidNvApiThermalC(c)) return false;
+                coreC = c;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppSettings.LogError("NVAPI.Core", ex);
+                return false;
+            }
+        }
+
         public void ResetOnResume()
         {
             if (_disposed || _gpuHandle == IntPtr.Zero) return;

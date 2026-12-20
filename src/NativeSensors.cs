@@ -3366,6 +3366,9 @@ namespace TempPulse
         // Not a threshold, only equality: after a wake, an NVML start or a resume the first temperature is taken as
         // the possible snapshot, and readings are held until the temperature differs from it (bounded). Later, a
         // reading equal to the whole snapshot pair (temperature and exact mW) is skipped without clearing anything.
+        // Cross-check (h2, hot sleep, 9/9 wakes): NVAPI's core sensor read the live temperature at the same moment
+        // (51.3 while NVML said 40, next NVML 51). A reading equal to the rounded NVAPI core value is real and is
+        // published at once, so a steady temperature is not hidden until the bound.
         internal enum SettleVerdict { Publish, Blank, Skip }
 
         internal sealed class WakeSettle
@@ -3400,7 +3403,20 @@ namespace TempPulse
                 _lastKnownPower = current;
             }
 
-            public SettleVerdict Decide(long now, long freq, int temp, bool powerOk, uint mw)
+            // True when Decide would hold or skip this reading, so the caller fetches the cross-check value only then.
+            public bool MayHold(long now, long freq, int temp, bool powerOk, uint mw)
+            {
+                return _armed || SkipPair(now, freq, temp, powerOk, mw);
+            }
+
+            private bool SkipPair(long now, long freq, int temp, bool powerOk, uint mw)
+            {
+                return _hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw
+                    && now - _since <= SkipWindowSeconds * freq;
+            }
+
+            // crossC: rounded independent core temperature, or -1 when none.
+            public SettleVerdict Decide(long now, long freq, int temp, bool powerOk, uint mw, int crossC)
             {
                 if (_armed)
                 {
@@ -3412,17 +3428,13 @@ namespace TempPulse
                         _snapshotHasPower = powerOk;
                         _snapshotMw = mw;
                         _held = 1;
+                        if (crossC == temp) return Settle("cross", 0);
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
-                    if (temp != _snapshotTemp)
-                    {
-                        _armed = false;
-                        Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                            "settle=temp first={0}C/{1}mW held={2} ms={3}", _snapshotTemp, _snapshotMw, _held, ms);
-                        return SettleVerdict.Publish;
-                    }
+                    if (temp != _snapshotTemp) return Settle("temp", ms);
+                    if (crossC == temp) return Settle("cross", ms);
                     if (ms <= MaxHoldSeconds * 1000L)
                     {
                         _held++;
@@ -3437,9 +3449,15 @@ namespace TempPulse
                 }
                 // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
                 // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
-                if (_hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw
-                    && now - _since <= SkipWindowSeconds * freq)
-                    return SettleVerdict.Skip;
+                if (crossC != temp && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
+                return SettleVerdict.Publish;
+            }
+
+            private SettleVerdict Settle(string reason, long ms)
+            {
+                _armed = false;
+                Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "settle={0} first={1}C/{2}mW held={3} ms={4}", reason, _snapshotTemp, _snapshotMw, _held, ms);
                 return SettleVerdict.Publish;
             }
         }
@@ -3545,7 +3563,12 @@ namespace TempPulse
                 bool powerOk = powerRc == 0 && powerMw > 0u && powerMw < 1500000u;
                 if (!_isDesktop)
                 {
-                    SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw);
+                    int crossC = -1;
+                    float coreC;
+                    if (_wakeSettle.MayHold(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw)
+                        && _nvApiFan != null && _nvApiFan.TryReadCoreTemp(_gpuName, out coreC))
+                        crossC = (int)Math.Round(coreC, MidpointRounding.AwayFromZero);
+                    SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw, crossC);
                     if (_wakeSettle.Note != null)
                     {
                         AppSettings.LogGpuSettle(_wakeSettle.Note);
