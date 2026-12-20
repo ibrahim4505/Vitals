@@ -447,12 +447,36 @@ namespace TempPulse
                     Directory.CreateDirectory(SettingsDir);
                     string path = Path.Combine(SettingsDir, "diagnostics.log");
                     string line = now.ToString("o") + " " + area + " " + details + Environment.NewLine;
-                    bool append = !File.Exists(path) || new FileInfo(path).Length + Encoding.UTF8.GetByteCount(line) <= 65536;
-                    using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
-                        writer.Write(line);
+                    AppendBoundedLog(path, line, DiagnosticsLogLimit);
                 }
             }
             catch { } // Diagnostics must also work with a read-only profile.
+        }
+
+        internal const long DiagnosticsLogLimit = 65536;
+
+        internal static string RotatedLogPath(string path)
+        {
+            return Path.Combine(Path.GetDirectoryName(path),
+                Path.GetFileNameWithoutExtension(path) + ".1" + Path.GetExtension(path));
+        }
+
+        // Appends one line. When the line would push the log past the limit, the current log
+        // replaces the single rotated copy (name.1.ext) and a fresh log starts, so older lines
+        // survive one rotation and the two files together never exceed 2 * limit bytes.
+        internal static void AppendBoundedLog(string path, string line, long limit)
+        {
+            long lineBytes = Encoding.UTF8.GetByteCount(line);
+            if (lineBytes > limit) return;
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length + lineBytes > limit)
+            {
+                string rotated = RotatedLogPath(path);
+                if (File.Exists(rotated)) File.Delete(rotated);
+                File.Move(path, rotated);
+            }
+            using (var writer = new StreamWriter(path, true, new UTF8Encoding(false)))
+                writer.Write(line);
         }
 
         internal static TrayIconStyle MigrateLegacyTrayStyle(int legacyStyle)
