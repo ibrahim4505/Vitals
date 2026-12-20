@@ -3271,7 +3271,66 @@ class Checks
                 try { if (System.IO.File.Exists(tmpProfPath)) System.IO.File.Delete(tmpProfPath); } catch { }
             }
         }
+        DiagnosticsLogRotationChecks();
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
+    }
+
+    static void DiagnosticsLogRotationChecks()
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VitalsDiagLog-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            string path = System.IO.Path.Combine(dir, "diagnostics.log");
+            string rotated = AppSettings.RotatedLogPath(path);
+            Check(System.IO.Path.GetFileName(rotated) == "diagnostics.1.log", "rotated log is diagnostics.1.log next to the log");
+            Check(AppSettings.DiagnosticsLogLimit == 65536, "diagnostics log limit stays 64 KB per file");
+
+            // 10-byte lines, 100-byte limit: exactly 10 lines fit; the 11th rotates.
+            const long limit = 100;
+            for (int i = 0; i < 10; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " GPU.\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit && !System.IO.File.Exists(rotated),
+                "log filled exactly to the limit does not rotate");
+            AppSettings.AppendBoundedLog(path, "L10 GPU.\r\n", limit);
+            string[] old = System.IO.File.ReadAllLines(rotated);
+            string[] cur = System.IO.File.ReadAllLines(path);
+            Check(old.Length == 10 && old[0] == "L00 GPU." && old[9] == "L09 GPU.",
+                "rotation at the limit keeps every earlier line in diagnostics.1.log");
+            Check(cur.Length == 1 && cur[0] == "L10 GPU.", "line past the limit starts a fresh log");
+
+            // Long run of unthrottled settle lines: newest lines survive, both files bounded.
+            for (int i = 11; i < 57; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            old = System.IO.File.ReadAllLines(rotated);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(new System.IO.FileInfo(path).Length <= limit && new System.IO.FileInfo(rotated).Length <= limit,
+                "log and rotated log each stay within the limit");
+            Check(System.IO.Directory.GetFiles(dir).Length == 2, "only one rotated copy is kept");
+            Check(cur[cur.Length - 1] == "L56 Sett", "newest line is the last line of the log");
+            Check(old.Length == 10 && old[0] == "L40 Sett" && old[9] == "L49 Sett" && cur[0] == "L50 Sett",
+                "rotated log holds the ten lines directly before the current log");
+
+            // A line larger than one file is dropped instead of breaking the bound.
+            long before = new System.IO.FileInfo(path).Length;
+            AppSettings.AppendBoundedLog(path, new string('x', 200) + "\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == before && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "oversized line leaves both files untouched");
+
+            // Rotated copy locked by another program: the full log is truncated, logging goes on.
+            for (int i = 57; i < 60; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit, "log is full before the locked rotation");
+            using (new System.IO.FileStream(rotated, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                AppSettings.AppendBoundedLog(path, "L60 Lock\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 1 && cur[0] == "L60 Lock" && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "locked rotated log: log is truncated with the new line, rotated copy untouched");
+            AppSettings.AppendBoundedLog(path, "L61 Free\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 2 && cur[1] == "L61 Free", "logging continues after a failed rotation");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
     }
 }
