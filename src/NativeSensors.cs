@@ -3368,8 +3368,9 @@ namespace TempPulse
         // the possible snapshot, and readings are held until the temperature differs from it (bounded). Later, a
         // reading equal to the whole snapshot pair (temperature and exact mW) is skipped without clearing anything.
         // Cross-check (h2, hot sleep, 9/9 wakes): NVAPI's core sensor read the live temperature at the same moment
-        // (51.3 while NVML said 40, next NVML 51). A reading equal to the rounded NVAPI core value is real and is
-        // published at once, so a steady temperature is not hidden until the bound.
+        // (51.3 while NVML said 40, next NVML 51). A reading within one degree of the rounded NVAPI core value is
+        // real and is published at once, so a steady temperature is not hidden until the bound. Two degrees or more
+        // apart holds it past the bound while that NVAPI value is fresh, up to ContradictedCapSeconds.
         internal enum SettleVerdict { Publish, Blank, Skip }
 
         internal sealed class WakeSettle
@@ -3479,8 +3480,8 @@ namespace TempPulse
                     _armed = false;
                     if (!_powerMoved) _hasSnapshot = false;
                     Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "settle={4} first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved,
-                        contradicted ? "cap-contradicted" : "bound");
+                        "settle={4} ms={5} first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved,
+                        contradicted ? "cap-contradicted" : "bound", ms);
                 }
                 // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
                 // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
