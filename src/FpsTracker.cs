@@ -101,6 +101,9 @@ namespace TempPulse
         private readonly long[] _surfPrevTicks = new long[16];
         private readonly long[] _surfFirstTicks = new long[16];
         private readonly long[] _surfOriginTicks = new long[16];
+        // Per-slot uninterrupted run (start tick, frame count). Created on first use, sized like _surfKeys.
+        private long[] _surfRunStart;
+        private int[] _surfRunFrames;
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private ulong _prevPrimarySurface;
@@ -734,6 +737,18 @@ namespace TempPulse
             _surfTotalHits[slot]++;
             _surfPrevTicks[slot] = isNewKey ? 0 : _surfLastTicks[slot];
             _surfLastTicks[slot] = frameQpc;
+            // Current uninterrupted run of this surface: a gap of 250 ms or more starts a new run.
+            if (_surfRunStart == null || _surfRunStart.Length != _surfKeys.Length)
+            {
+                _surfRunStart = new long[_surfKeys.Length];
+                _surfRunFrames = new int[_surfKeys.Length];
+            }
+            if (_surfPrevTicks[slot] == 0 || frameQpc - _surfPrevTicks[slot] >= freq / 4)
+            {
+                _surfRunStart[slot] = frameQpc;
+                _surfRunFrames[slot] = 1;
+            }
+            else _surfRunFrames[slot]++;
 
             if (_surfChurnFallback)
             {
@@ -844,12 +859,17 @@ namespace TempPulse
             {
                 if (_surfKeys[i] == _primarySurface) { primSlot = i; break; }
             }
-            // The last-window rate of a primary that stalled inside that window reads slow (Astra P1-5: a 120 FPS
-            // game back from a 500 ms stall read < 45 and lost to a 60 FPS helper for good). A primary whose latest
-            // frame interval is already faster than the slow limit is not slow.
-            bool primRunningFast = primSlot >= 0 && _surfPrevTicks[primSlot] > 0
-                && (_surfLastTicks[primSlot] - _surfPrevTicks[primSlot]) * 45 < freq;
-            if (primSlot >= 0 && _surfCounts[slot] >= 20 && !primRunningFast)
+            // The window rate of a primary that stalled inside that window reads slow (Astra P1-5: a 120 FPS game
+            // back from a 500 ms stall read < 45 and lost to a 60 FPS helper for good). Judge the primary on its
+            // current uninterrupted run instead: under 0.5 s it is not proven slow, and a run at 45 FPS or more is
+            // not slow. A run rate, not one interval, so a launcher presenting in bursts still reads slow.
+            bool primNotSlow = false;
+            if (primSlot >= 0 && _surfRunStart != null)
+            {
+                long runSpan = _surfLastTicks[primSlot] - _surfRunStart[primSlot];
+                primNotSlow = runSpan < freq / 2 || (long)(_surfRunFrames[primSlot] - 1) * freq >= 45L * runSpan;
+            }
+            if (primSlot >= 0 && _surfCounts[slot] >= 20 && !primNotSlow)
             {
                 long primSpan = frameQpc - _surfFirstTicks[primSlot];
                 long chalSpan = frameQpc - _surfFirstTicks[slot];

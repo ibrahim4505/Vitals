@@ -829,6 +829,28 @@ class Checks
             }
             Check(wrong == 0, "120 FPS game back after a " + stall + " ms stall with a 60 FPS helper: " + wrong + "/20 read the helper");
         }
+
+        // Reviewer round 1: a launcher that presents in bursts (two presents 1 ms apart, then ~50 ms idle,
+        // ~39 per second) locked first must still yield to a 144 FPS game that starts after it.
+        foreach (long burst in new long[] { f / 1000, f / 10000 })
+        {
+        int lost = 0;
+        for (int phase = 0; phase < 20; phase++)
+        {
+            var ft = NewFpsTracker();
+            long cycle = f * 51 / 1000, game = f / 144;
+            long l = f, g = f + f + phase * game / 20, end = f + 5 * f;
+            bool second = false;
+            while (l < end || g < end)
+            {
+                if (l <= g) { ft.RecordPresentEvent(4242u, l, f, 1, 0x1A7CUL); l += second ? cycle - burst : burst; second = !second; }
+                else { ft.RecordPresentEvent(4242u, g, f, 1, 0x6A44UL); g += game; }
+            }
+            int fps = ft.ComputeCurrentFps(end, f);
+            if (fps < 130 || fps > 158) lost++;
+        }
+        Check(lost == 0, "bursty 39 FPS launcher (" + (burst * 1000.0 / f).ToString("0.0") + " ms pairs) yields to a 144 FPS game: " + lost + "/20 stayed on the launcher");
+        }
     }
 
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
