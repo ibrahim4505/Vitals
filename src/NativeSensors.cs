@@ -1070,7 +1070,8 @@ namespace TempPulse
             _lastNvmlReinitTicks = 0;
             _gpuPoll.Reset();
             LocateNvidiaNode();
-            // A D3->D0 edge arms through ObservePower; arm here only when the power state cannot be read.
+            // Suspend is a D3 the poll never saw: the first D0 read after resume arms like a wake edge.
+            _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();

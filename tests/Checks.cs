@@ -804,6 +804,10 @@ class Checks
         Check(!e.Armed, "unknown->D0 and D0->D0 do not arm");
         e.ObservePower(4, t); e.ObservePower(0, t); e.ObservePower(1, t);
         Check(e.Armed, "D3->unknown->D0 arms");
+        // Resume: D0 before suspend, D0 after; the engine reports suspend as D3 (review round 3).
+        var r = new NativeSensorEngine.WakeSettle();
+        r.ObservePower(1, t); r.ObservePower(4, t); r.ObservePower(1, t + 100);
+        Check(r.Armed && r.FromWake, "resume with D0 on both sides arms");
 
         // Bound, constant GPU: published after the bound and never skipped later.
         var c = new NativeSensorEngine.WakeSettle();

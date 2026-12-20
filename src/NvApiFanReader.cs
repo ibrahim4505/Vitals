@@ -499,8 +499,9 @@ namespace TempPulse
         {
             int hotSpot, vram;
             ResolveNvidiaThermalChannels(gpuName, out hotSpot, out vram);
-            if (hotSpot < 0 && vram < 0) return -1;
-            return hotSpot < 0 ? 1 : 0;
+            if (hotSpot < 0 && vram < 0) return -1; // not a mapped consumer GeForce
+            if (MatchesGeForceSeries(gpuName.ToUpperInvariant(), "RTX", 50)) return 1;
+            return hotSpot == 1 ? 0 : -1; // Turing/Ampere/Ada: HotSpot 1, Core 0
         }
 
         /// Uncached core temperature, only to check an NVML reading right after a wake: measured on an RTX 3060
