@@ -455,6 +455,22 @@ namespace TempPulse
 
         internal const long DiagnosticsLogLimit = 65536;
 
+        // File.Replace with no backup can fail after deleting the archive (ERROR_UNABLE_TO_MOVE_REPLACEMENT, 1176);
+        // the full log is then the only copy, so move it into the archive slot once before truncating it.
+        // The caller starts a new file either way.
+        private static bool TryMoveAfterLostArchive(string path)
+        {
+            try
+            {
+                string rotated = RotatedLogPath(path);
+                if (File.Exists(rotated) || !File.Exists(path)) return false;
+                File.Move(path, rotated);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         internal static string RotatedLogPath(string path)
         {
             return Path.Combine(Path.GetDirectoryName(path),
@@ -482,8 +498,8 @@ namespace TempPulse
                     if (File.Exists(rotated)) File.Replace(path, rotated, null);
                     else File.Move(path, rotated);
                 }
-                catch (IOException) { append = false; }
-                catch (UnauthorizedAccessException) { append = false; }
+                catch (IOException) { TryMoveAfterLostArchive(path); append = false; }
+                catch (UnauthorizedAccessException) { TryMoveAfterLostArchive(path); append = false; }
             }
             using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
                 writer.Write(line);
