@@ -3435,9 +3435,9 @@ namespace TempPulse
             // NVML gives whole degrees and crossC is NVAPI rounded: one degree apart is the same reading
             // (quantization), two or more is a contradiction. A cross value older than this is not evidence.
             internal const int ContradictC = 2, CrossFreshSeconds = 2, ContradictedCapSeconds = 120;
-            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossContradicts;
+            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _hasCross;
             private long _since, _crossTicks;
-            private int _snapshotTemp, _held, _lastKnownPower;
+            private int _snapshotTemp, _held, _lastKnownPower, _lastCrossC, _firstCrossC = -1;
             private uint _snapshotMw;
 
             public bool Armed { get { return _armed; } }
@@ -3454,8 +3454,9 @@ namespace TempPulse
                 _since = now;
                 _hasSnapshot = false;
                 _powerMoved = false;
-                _crossContradicts = false;
+                _hasCross = false;
                 _crossTicks = 0;
+                _firstCrossC = -1;
                 _held = 0;
             }
 
@@ -3464,11 +3465,21 @@ namespace TempPulse
                 return crossC >= 0 && Math.Abs(crossC - temp) < ContradictC;
             }
 
-            private void ObserveCross(long now, int temp, int crossC)
+            private void ObserveCross(long now, int crossC)
             {
                 if (crossC < 0) return;
+                if (_firstCrossC < 0) _firstCrossC = crossC;
+                _hasCross = true;
                 _crossTicks = now;
-                _crossContradicts = Math.Abs(crossC - temp) >= ContradictC;
+                _lastCrossC = crossC;
+            }
+
+            // The latest NVAPI value is fresh and two degrees or more from this temperature (checked against the
+            // current NVML value, so a move of NVML alone does not end the contradiction).
+            private bool Contradicted(long now, long freq, int temp)
+            {
+                return _hasCross && now - _crossTicks <= CrossFreshSeconds * freq
+                    && Math.Abs(_lastCrossC - temp) >= ContradictC;
             }
 
             // 1 = D0, 2..4 = D1..D3, 0 = unknown (same encoding as DevicePower). Unknown is skipped, so
@@ -3513,19 +3524,28 @@ namespace TempPulse
                         _snapshotMw = mw;
                         _held = 1;
                         if (CrossAgrees(temp, crossC)) return Settle("cross", 0);
-                        ObserveCross(now, temp, crossC);
+                        ObserveCross(now, crossC);
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
-                    if (temp != _snapshotTemp) return Settle("temp", ms);
                     if (CrossAgrees(temp, crossC)) return Settle("cross", ms);
-                    ObserveCross(now, temp, crossC);
+                    ObserveCross(now, crossC);
+                    bool contradicted = Contradicted(now, freq, temp);
+                    // A moved temperature proves NVML is live unless NVAPI contradicts it and stayed put or moved the
+                    // other way (Astra, ea102fb: 75 -> 76 C with NVAPI at 35 C published 76 C). Both sensors moving the
+                    // same way since the first NVAPI value is live data: a GPU whose NVAPI core channel reads a fixed
+                    // offset publishes at once instead of waiting for the cap (reviewer round 7).
+                    // NVAPI must move at least ContradictC (a 1 C change is rounding jitter) and the two moves must match in
+                    // size (reviewer round 8: 75/35 -> 76/36 and 75/35 -> 90/36 published).
+                    int nvmlMove = temp - _snapshotTemp, crossMove = _lastCrossC - _firstCrossC;
+                    bool movedTogether = _firstCrossC >= 0 && _hasCross && Math.Abs(crossMove) >= ContradictC
+                        && Math.Sign(crossMove) == Math.Sign(nvmlMove) && Math.Abs(nvmlMove - crossMove) < ContradictC;
+                    if (temp != _snapshotTemp && (!contradicted || movedTogether)) return Settle("temp", ms);
                     // The bound only stands in for a missing cross-check. While the latest fresh NVAPI value contradicts
-                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3), up to a hard cap far
+                    // this temperature it stays held until NVAPI agrees or both sensors move together (Astra P1-3), up to a hard cap far
                     // above the measured snapshot lifetime (<= 6 s): without one, a GPU whose NVAPI core channel reads a
                     // fixed offset (unverified mapping) would show no temperature, load, clock, power or VRAM at all.
-                    bool contradicted = _crossContradicts && now - _crossTicks <= CrossFreshSeconds * freq;
                     if (ms <= MaxHoldSeconds * 1000L || (contradicted && ms <= ContradictedCapSeconds * 1000L))
                     {
                         _held++;

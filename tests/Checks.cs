@@ -1010,6 +1010,58 @@ class Checks
         for (tc = t; tc <= t + 200 * hz && v == B; tc += hz) v = offset.Decide(tc, hz, 40, true, 15000, 47);
         Check(v == P && tc - t > 60 * hz && tc - t <= 122 * hz, "fixed NVAPI offset: published at the hard cap");
         Check(offset.Note != null && offset.Note.Contains("cap"), "hard-cap settle is noted");
+        // Astra (ea102fb): NVML moves 75 -> 76 while NVAPI stays at 35. A temperature change is not proof while a fresh
+        // NVAPI value still contradicts the new temperature; a change NVAPI agrees with still publishes.
+        var moved = new NativeSensorEngine.WakeSettle();
+        moved.Arm(t, true);
+        Check(moved.Decide(t, hz, 75, true, 6100, 35) == B, "75 C with NVAPI 35: held");
+        Check(moved.Decide(t + hz, hz, 76, true, 6100, 35) == B, "NVML 75 -> 76 with NVAPI still 35: still held");
+        Check(moved.Decide(t + 2 * hz, hz, 77, true, 6100, -1) == B, "NVML moves while the last NVAPI contradiction is fresh: held");
+        Check(moved.Decide(t + 3 * hz, hz, 36, true, 6100, 35) == P, "NVML moves to agree with NVAPI: published");
+        var movedOk = new NativeSensorEngine.WakeSettle();
+        movedOk.Arm(t, true);
+        movedOk.Decide(t, hz, 40, true, 6100, 51);
+        Check(movedOk.Decide(t + hz, hz, 51, true, 6100, 51) == P, "h2: NVML moves to the NVAPI value: published");
+        var movedNoCross = new NativeSensorEngine.WakeSettle();
+        movedNoCross.Arm(t, true);
+        movedNoCross.Decide(t, hz, 40, true, 6100, -1);
+        Check(movedNoCross.Decide(t + hz, hz, 41, true, 6100, -1) == P, "no NVAPI value: a temperature change publishes");
+        // Reviewer round 7: a GPU whose NVAPI core channel reads a fixed +7 C offset, NVML and NVAPI rising together.
+        // Both sensors are live, so the moved temperature publishes at once instead of waiting for the 120 s cap.
+        var offsetMoving = new NativeSensorEngine.WakeSettle();
+        offsetMoving.Arm(t, true);
+        Check(offsetMoving.Decide(t, hz, 40, true, 15040, 47) == B, "offset GPU first read: held");
+        Check(offsetMoving.Decide(t + hz, hz, 41, true, 15041, 48) == B, "offset GPU, a 1 C move of both is within NVAPI rounding: held");
+        Check(offsetMoving.Decide(t + 2 * hz, hz, 42, true, 15042, 49) == P, "offset GPU, NVML and NVAPI move 2 C together: published");
+        // Reviewer round 8: a 1 C NVAPI change is rounding jitter, and the two moves must match in size.
+        var jitter = new NativeSensorEngine.WakeSettle();
+        jitter.Arm(t, true);
+        jitter.Decide(t, hz, 75, true, 6100, 35);
+        Check(jitter.Decide(t + hz, hz, 76, true, 6100, 36) == B, "75/35 -> 76/36: NVAPI jitter does not count as moving together");
+        var lateCross = new NativeSensorEngine.WakeSettle();
+        lateCross.Arm(t, true);
+        lateCross.Decide(t, hz, 75, true, 6100, -1);
+        lateCross.Decide(t + hz, hz, 75, true, 6100, 35);
+        Check(lateCross.Decide(t + 2 * hz, hz, 76, true, 6100, 36) == B, "first NVAPI value captured late, then 1 C jitter: held");
+        var size = new NativeSensorEngine.WakeSettle();
+        size.Arm(t, true);
+        size.Decide(t, hz, 75, true, 6100, 35);
+        Check(size.Decide(t + hz, hz, 90, true, 6100, 36) == B, "NVML jumps 15 C on a 1 C NVAPI move: held");
+        var size2 = new NativeSensorEngine.WakeSettle();
+        size2.Arm(t, true);
+        size2.Decide(t, hz, 75, true, 6100, 35);
+        Check(size2.Decide(t + hz, hz, 90, true, 6100, 38) == B, "NVML moves 15 C, NVAPI 3 C: sizes differ, held");
+        var wobble = new NativeSensorEngine.WakeSettle();
+        wobble.Arm(t, true);
+        wobble.Decide(t, hz, 75, true, 6100, 35);
+        wobble.Decide(t + hz, hz, 75, true, 6100, 36);
+        wobble.Decide(t + 2 * hz, hz, 75, true, 6100, 35);
+        Check(wobble.Decide(t + 3 * hz, hz, 76, true, 6100, 36) == B, "NVAPI wobbles, then NVML moves 1 C: held");
+        // NVAPI moving the other way does not count as moving together.
+        var opposite = new NativeSensorEngine.WakeSettle();
+        opposite.Arm(t, true);
+        opposite.Decide(t, hz, 75, true, 6100, 35);
+        Check(opposite.Decide(t + hz, hz, 76, true, 6100, 34) == B, "NVML up, NVAPI down and still contradicting: held");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
