@@ -851,6 +851,27 @@ class Checks
         }
         Check(lost == 0, "bursty 39 FPS launcher (" + (burst * 1000.0 / f).ToString("0.0") + " ms pairs) yields to a 144 FPS game: " + lost + "/20 stayed on the launcher");
         }
+
+        // Reviewer round 2: a sparse launcher (one present every 260-400 ms) locked first must yield to a 144 FPS
+        // game that starts after it, whatever the game's start phase within the launcher interval.
+        foreach (int gapMs in new[] { 260, 300, 400 })
+        {
+            int stuck = 0;
+            for (int phase = 0; phase < 20; phase++)
+            {
+                var ft = NewFpsTracker();
+                long gap = f * gapMs / 1000, game = f / 144;
+                long l = f, g = f + f + phase * gap / 20, end = f + 5 * f;
+                while (l < end || g < end)
+                {
+                    if (l <= g) { ft.RecordPresentEvent(4242u, l, f, 1, 0x1A7CUL); l += gap; }
+                    else { ft.RecordPresentEvent(4242u, g, f, 1, 0x6A44UL); g += game; }
+                }
+                int fps = ft.ComputeCurrentFps(end, f);
+                if (fps < 130 || fps > 158) stuck++;
+            }
+            Check(stuck == 0, "sparse launcher (" + gapMs + " ms) yields to a 144 FPS game: " + stuck + "/20 stayed on the launcher");
+        }
     }
 
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).

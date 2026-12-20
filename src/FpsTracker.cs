@@ -101,9 +101,17 @@ namespace TempPulse
         private readonly long[] _surfPrevTicks = new long[16];
         private readonly long[] _surfFirstTicks = new long[16];
         private readonly long[] _surfOriginTicks = new long[16];
-        // Per-slot uninterrupted run (start tick, frame count). Created on first use, sized like _surfKeys.
+        // Per-slot uninterrupted run (start tick, frame count) and whether the run before it was fast.
+        // Created on first use (the checks build trackers without running field initializers).
         private long[] _surfRunStart;
         private int[] _surfRunFrames;
+        private bool[] _surfPrevRunFast;
+
+        // At least 0.5 s long and at 45 FPS or more.
+        private static bool IsFastRun(long span, int frames, long freq)
+        {
+            return span >= freq / 2 && (long)(frames - 1) * freq >= 45L * span;
+        }
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
         private ulong _prevPrimarySurface;
@@ -737,14 +745,18 @@ namespace TempPulse
             _surfTotalHits[slot]++;
             _surfPrevTicks[slot] = isNewKey ? 0 : _surfLastTicks[slot];
             _surfLastTicks[slot] = frameQpc;
-            // Current uninterrupted run of this surface: a gap of 250 ms or more starts a new run.
-            if (_surfRunStart == null || _surfRunStart.Length != _surfKeys.Length)
+            // Current uninterrupted run of this surface: a gap of 250 ms or more starts a new run, and remembers
+            // whether the run it ends was a fast one.
+            if (_surfRunStart == null)
             {
                 _surfRunStart = new long[_surfKeys.Length];
                 _surfRunFrames = new int[_surfKeys.Length];
+                _surfPrevRunFast = new bool[_surfKeys.Length];
             }
             if (_surfPrevTicks[slot] == 0 || frameQpc - _surfPrevTicks[slot] >= freq / 4)
             {
+                _surfPrevRunFast[slot] = _surfPrevTicks[slot] != 0
+                    && IsFastRun(_surfPrevTicks[slot] - _surfRunStart[slot], _surfRunFrames[slot], freq);
                 _surfRunStart[slot] = frameQpc;
                 _surfRunFrames[slot] = 1;
             }
@@ -861,13 +873,16 @@ namespace TempPulse
             }
             // The window rate of a primary that stalled inside that window reads slow (Astra P1-5: a 120 FPS game
             // back from a 500 ms stall read < 45 and lost to a 60 FPS helper for good). Judge the primary on its
-            // current uninterrupted run instead: under 0.5 s it is not proven slow, and a run at 45 FPS or more is
-            // not slow. A run rate, not one interval, so a launcher presenting in bursts still reads slow.
+            // current uninterrupted run instead: a run at 45 FPS or more is not slow, and a run under 0.5 s is not
+            // proven slow only if the run before it was fast (a game back from a stall; a sparse launcher restarts
+            // its run on every frame and never had one). A run rate, not one interval, so a launcher presenting
+            // in bursts still reads slow.
             bool primNotSlow = false;
             if (primSlot >= 0 && _surfRunStart != null)
             {
                 long runSpan = _surfLastTicks[primSlot] - _surfRunStart[primSlot];
-                primNotSlow = runSpan < freq / 2 || (long)(_surfRunFrames[primSlot] - 1) * freq >= 45L * runSpan;
+                primNotSlow = runSpan < freq / 2 ? _surfPrevRunFast[primSlot]
+                    : IsFastRun(runSpan, _surfRunFrames[primSlot], freq);
             }
             if (primSlot >= 0 && _surfCounts[slot] >= 20 && !primNotSlow)
             {
