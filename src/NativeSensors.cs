@@ -752,6 +752,7 @@ namespace TempPulse
 
         // NVIDIA NVML, AMD ADL2 & Intel IGCL
         private bool _nvmlInitialized;
+        private int _nvmlAbandoned; // Poll thread. Inits dropped without nvmlShutdown while the adapter was going away.
         private bool _nvmlWasActive;
         // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
         private bool _nvidiaDeferred;
@@ -2928,10 +2929,7 @@ namespace TempPulse
                 RefreshNvidiaHandleWatches();
                 if (_nvidiaRemoved)
                 {
-                    _nvidiaRemoved = false;
-                    _nvidiaRemovedTicks = _nvidiaRecheckTicks = 0;
-                    _lastNvmlReinitTicks = 0; // Reconnect at the next allowed poll (D0 on Optimus laptops).
-                    _gpuPoll.Reset();
+                    ResetForNvidiaReturn();
                     LocateNvidiaNode();
                     AppSettings.LogThermal("GPU.Return", "NVIDIA adapter back; reconnecting NVML");
                 }
@@ -2945,9 +2943,38 @@ namespace TempPulse
                 _nvidiaRecheckTicks = now;
                 if (EnumerateNvidiaAdapterInterfaces().Count > 0) _nvidiaArrived = true;
             }
+            AbandonUnreleasedNvidiaSession();
+            _nvmlGpuSleeping = true;
+            ClearGpuReadings("GPU yeniden bağlanıyor");
+            return true;
+        }
+
+        // Poll thread, adapter back after a removal: reconnect from scratch at the next allowed poll (D0 on Optimus laptops).
+        private void ResetForNvidiaReturn()
+        {
+            // A timed-out removal callback left the old session in place, and the return arrived before a poll
+            // could drop it: its handle belongs to the adapter instance that went away.
+            AbandonUnreleasedNvidiaSession();
+            // The driver is back: balance every init that was abandoned (reviewer round 1). NVML counts inits, and
+            // nvmlInit_v2 with a non-zero count keeps the state of the adapter instance that went away.
+            while (_nvmlAbandoned > 0)
+            {
+                _nvmlAbandoned--;
+                try { nvmlShutdown(); } catch { }
+            }
+            _nvidiaRemoved = false;
+            _nvidiaRemovedTicks = _nvidiaRecheckTicks = 0;
+            _lastNvmlReinitTicks = 0;
+            _gpuPoll.Reset();
+        }
+
+        // Poll thread. The removal callback could not take the poll lock in time, so NVML/NVAPI were not
+        // released: drop the handles without calling into a driver that is going (or has gone) away.
+        private void AbandonUnreleasedNvidiaSession()
+        {
             if (_nvmlInitialized || _nvmlDevice != IntPtr.Zero)
             {
-                // The callback could not take the poll lock in time. Do not call into a driver that is going away.
+                if (_nvmlInitialized) _nvmlAbandoned++;
                 _nvmlInitialized = false;
                 _nvmlDevice = IntPtr.Zero;
             }
@@ -2956,9 +2983,6 @@ namespace TempPulse
                 try { _nvApiFan.Dispose(); } catch { }
                 _nvApiFan = null;
             }
-            _nvmlGpuSleeping = true;
-            ClearGpuReadings("GPU yeniden bağlanıyor");
-            return true;
         }
 
         internal enum GpuState { Ready, Sleeping, Lost, Unknown }
