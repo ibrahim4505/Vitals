@@ -3548,7 +3548,7 @@ namespace TempPulse
                     SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw);
                     if (_wakeSettle.Note != null)
                     {
-                        if (AppSettings.DiagnosticsEnabled) AppSettings.LogGpu(_wakeSettle.Note);
+                        AppSettings.LogGpuSettle(_wakeSettle.Note);
                         _wakeSettle.Note = null;
                     }
                     if (verdict == SettleVerdict.Blank)

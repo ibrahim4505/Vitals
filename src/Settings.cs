@@ -427,6 +427,12 @@ namespace TempPulse
             WriteDiagnostic("GPU", sample, 2);
         }
 
+        // One line per wake hold window; not throttled with the periodic GPU sample.
+        internal static void LogGpuSettle(string details)
+        {
+            WriteDiagnostic("GPU.Settle", details, 0);
+        }
+
         private static void WriteDiagnostic(string area, string details, int seconds)
         {
             if (!DiagnosticsEnabled) return;
