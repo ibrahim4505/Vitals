@@ -28,6 +28,9 @@ namespace TempPulse
 
         private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
         private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+        // Windows 8+: FlushTimer is read as milliseconds. Never sent before Windows 8, where 100 could mean 100 seconds.
+        internal const uint EVENT_TRACE_USE_MS_FLUSH_TIMER = 0x00000010;
+        private const uint ERROR_INVALID_PARAMETER = 87;
         private const uint EVENT_TRACE_CONTROL_STOP = 1;
         private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
 
@@ -435,8 +438,7 @@ namespace TempPulse
                     return;
                 }
 
-                var props = CreateSessionProperties();
-                uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                uint res = StartOwnTrace();
                 if (res == ERROR_ALREADY_EXISTS)
                 {
                     var queryProps = CreateSessionProperties();
@@ -451,10 +453,7 @@ namespace TempPulse
                     if (ShouldReclaimExistingSession(SessionName, _windowsSessionId, _ownsMutex, qRes, queryProps.Properties))
                     {
                         if (StopSessionByName())
-                        {
-                            props = CreateSessionProperties();
-                            res = StartTraceW(out _sessionHandle, SessionName, ref props);
-                        }
+                            res = StartOwnTrace();
                     }
                 }
 
@@ -967,6 +966,61 @@ namespace TempPulse
             return rawFrameMs;
         }
 
+        // Measured with a fixed-rate Present source: with a 1 s flush timer, events
+        // reached the consumer 1.5-2.9 s late in bursts, so the 0.8 s FPS window read about
+        // half the real rate and often went blank. A 100 ms timer brought delivery to ~0.17 s.
+        internal const uint MsFlushTimerMs = 100;
+        private static readonly int WindowsBuild = ReadWindowsBuild();
+        private bool _legacyFlush;
+
+        internal static void SelectFlush(int windowsBuild, bool forceLegacy, out uint modeFlags, out uint flushTimer)
+        {
+            // Unknown build (0) keeps the old one-second timer: a system that ignored the flag would read 100 as 100 s.
+            if (!forceLegacy && windowsBuild >= 9200)
+            {
+                modeFlags = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
+                flushTimer = MsFlushTimerMs;
+            }
+            else
+            {
+                modeFlags = EVENT_TRACE_REAL_TIME_MODE;
+                flushTimer = 1;
+            }
+        }
+
+        private static int ReadWindowsBuild()
+        {
+            // Environment.OSVersion reports 6.2 for unmanifested .NET Framework apps.
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    int build;
+                    if (key != null && int.TryParse(key.GetValue("CurrentBuildNumber") as string, out build) && build > 0)
+                        return build;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        // Both StartTraceW calls (first start and after reclaiming an orphan) go through here.
+        private uint StartOwnTrace()
+        {
+            var props = CreateSessionProperties();
+            uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            if (res == ERROR_INVALID_PARAMETER && !_legacyFlush)
+            {
+                // A system that rejects the millisecond timer keeps the previous settings for this run.
+                _legacyFlush = true;
+                AppSettings.LogError("ETW.FlushFallback", new System.ComponentModel.Win32Exception((int)res));
+                props = CreateSessionProperties();
+                res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            }
+            return res;
+        }
+
         private SessionPropertiesBuffer CreateSessionProperties()
         {
             var buf = new SessionPropertiesBuffer();
@@ -977,8 +1031,10 @@ namespace TempPulse
             buf.Properties.BufferSize = 8; // 8 KB low-latency buffers
             buf.Properties.MinimumBuffers = 2;
             buf.Properties.MaximumBuffers = 16;
-            buf.Properties.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-            buf.Properties.FlushTimer = 1;
+            uint mode, flush;
+            SelectFlush(WindowsBuild, _legacyFlush, out mode, out flush);
+            buf.Properties.LogFileMode = mode;
+            buf.Properties.FlushTimer = flush;
             buf.Properties.LoggerNameOffset = (uint)Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
             return buf;
         }
