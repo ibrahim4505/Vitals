@@ -717,6 +717,7 @@ namespace TempPulse
         private string _cachedFbVramTSource;
         private int _nvmlFanFailStreak;
         private int _nvmlFanPercent = -1;
+        private bool _gpuFanPctFromNvml; // The published GPU fan percent came from the NVML cache (fan poll).
         private bool _nvmlGpuSleeping;
         private readonly GpuPollPolicy _gpuPoll = new GpuPollPolicy();
         private readonly WakeSettle _wakeSettle = new WakeSettle();
@@ -2579,12 +2580,31 @@ namespace TempPulse
             _smoothedGpuWatts = -1f;
         }
 
-        // The snapshot pair came back in D0: this reading is not shown. The other readings keep their last values
-        // (the temperature differs by at most the pair's own step), but the last power value is not left standing:
-        // after 40 C/20 W -> 41 C/85 W -> 40 C/20 W it would show 85 W for a GPU that may be idle (Astra, ea102fb).
+        // The snapshot pair came back in D0: this reading is not shown, and no NVML-derived value from an earlier poll
+        // is left standing as if it were current. After 40 C/20 W -> 41 C/85 W -> 40 C/20 W it showed 85 W, then
+        // 100 % load, 1800 MHz, 4 GB VRAM and the NVML fan cache for a GPU that may be idle (Astra, ea102fb/a8bd7c1).
+        // Kept: the last live GPU temperature (temperature moves slowly between ~1 s polls, and in the stale-snapshot case the last live value is the right one), its history and the power statistics (no sample is
+        // added), and fan values from other sources such as ASUS ACPI/EC. No hardware is queried here; the next valid
+        // poll sets every field again.
         private void ApplySnapshotPairSkip()
         {
             ClearGpuPower();
+            Snapshot.GpuLoadPercent = 0f;
+            Snapshot.GpuLoadAvailable = false;
+            Snapshot.GpuClockMhz = Snapshot.VramClockMhz = 0;
+            Snapshot.GpuClockAvailable = Snapshot.VramClockAvailable = false;
+            Snapshot.VramUsedGb = Snapshot.VramPercent = Snapshot.VramTotalGb = 0;
+            Snapshot.VramAvailable = false;
+            Snapshot.GpuHotSpotAvailable = Snapshot.GpuVramTempAvailable = false;
+            Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
+            Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
+            _nvmlFanPercent = -1;
+            if (_gpuFanPctFromNvml)
+            {
+                _gpuFanPctFromNvml = false;
+                ClearGpuFanPercentIfNoRpm(Snapshot);
+            }
+            if (Snapshot.Gpu != null) Snapshot.Gpu.Subtitle = "";
         }
 
         private void ClearGpuReadings(string reason)
@@ -5048,6 +5068,7 @@ namespace TempPulse
             Snapshot.GpuFanRpm = gpuRpm;
             Snapshot.GpuFanPercent = gpuPct;
             Snapshot.GpuFanAvailable = (gpuRpm >= 0 || gpuPct >= 0);
+            _gpuFanPctFromNvml = gpuPct >= 0 && pctSource == "NVML";
         }
 
         private void TryReadFallbackFans(out int cpuRpm, out int gpuRpm, out int gpuPct,
