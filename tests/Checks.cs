@@ -1006,6 +1006,17 @@ class Checks
         movedNoCross.Arm(t, true);
         movedNoCross.Decide(t, hz, 40, true, 6100, -1);
         Check(movedNoCross.Decide(t + hz, hz, 41, true, 6100, -1) == P, "no NVAPI value: a temperature change publishes");
+        // Reviewer round 7: a GPU whose NVAPI core channel reads a fixed +7 C offset, NVML and NVAPI rising together.
+        // Both sensors are live, so the moved temperature publishes at once instead of waiting for the 120 s cap.
+        var offsetMoving = new NativeSensorEngine.WakeSettle();
+        offsetMoving.Arm(t, true);
+        Check(offsetMoving.Decide(t, hz, 40, true, 15040, 47) == B, "offset GPU first read: held");
+        Check(offsetMoving.Decide(t + hz, hz, 41, true, 15041, 48) == P, "offset GPU, NVML and NVAPI move together: published");
+        // NVAPI moving the other way does not count as moving together.
+        var opposite = new NativeSensorEngine.WakeSettle();
+        opposite.Arm(t, true);
+        opposite.Decide(t, hz, 75, true, 6100, 35);
+        Check(opposite.Decide(t + hz, hz, 76, true, 6100, 34) == B, "NVML up, NVAPI down and still contradicting: held");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
