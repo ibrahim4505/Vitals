@@ -2787,7 +2787,7 @@ namespace TempPulse
                 if (!registered || _watchStopping)
                 {
                     lock (_nvidiaWatchLock) _nvidiaWatches.Remove(id);
-                    if (registered) UnregisterWatches(new List<IntPtr> { n }, false);
+                    if (registered) UnregisterWatches(new List<IntPtr> { n }, true); // Poll thread holds the poll lock.
                     CloseWatchFile(watch);
                 }
             }
@@ -2865,7 +2865,7 @@ namespace TempPulse
                 RemovalStep step = ClassifyHandleEvent(action, watch != null);
                 if (step == RemovalStep.Release)
                 {
-                    ReleaseNvidiaForRemoval();
+                    ReleaseNvidiaForRemoval(context.ToInt32(), action == CmActionQueryRemove);
                     CloseWatchFile(watch); // Required for the removal to proceed.
                 }
                 else if (step == RemovalStep.Reopen)
@@ -2879,13 +2879,22 @@ namespace TempPulse
         }
 
         // CM callback thread. Waits for an in-flight poll so no NVML or NVAPI call overlaps the removal.
-        private void ReleaseNvidiaForRemoval()
+        private void ReleaseNvidiaForRemoval(int watchId, bool queryRemove)
         {
             bool locked = false;
             try
             {
                 System.Threading.Monitor.TryEnter(_pollDisposeLock, RemovalLockWaitMs, ref locked);
-                _nvidiaArrived = false; // An older arrival or veto must not reconnect in the middle of this removal.
+                if (locked)
+                {
+                    // The poll that held the lock may have dropped this watch and reconnected NVML already.
+                    bool known;
+                    lock (_nvidiaWatchLock) known = _nvidiaWatches.ContainsKey(watchId);
+                    if (!known) return;
+                }
+                // QUERYREMOVE starts a removal: an older arrival or veto must not reconnect in the middle of it.
+                // Later events of the same removal keep the flag; it may be the adapter coming back.
+                if (queryRemove) _nvidiaArrived = false;
                 _nvidiaRemoved = true;
                 if (locked && !_disposed && (_nvmlInitialized || _nvApiFan != null))
                 {
