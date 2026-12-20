@@ -719,6 +719,7 @@ namespace TempPulse
         private int _nvmlFanPercent = -1;
         private bool _nvmlGpuSleeping;
         private readonly GpuPollPolicy _gpuPoll = new GpuPollPolicy();
+        private readonly WakeSettle _wakeSettle = new WakeSettle();
         private readonly byte[] _powerData = new byte[128];
         private string _nvidiaInstance;
         private uint _nvidiaNode;
@@ -1069,6 +1070,9 @@ namespace TempPulse
             _lastNvmlReinitTicks = 0;
             _gpuPoll.Reset();
             LocateNvidiaNode();
+            // Suspend is a D3 the poll never saw: the first D0 read after resume arms like a wake edge.
+            if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
+            else _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
@@ -2526,6 +2530,7 @@ namespace TempPulse
                 else
                 {
                     _nvmlWasActive = true;
+                    if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // unknown power state: the first read may be the snapshot
                     _nvmlFanV2Unsupported = false;
                     _nvmlFanUnsupported = false;
                     _nvmlFanFailStreak = 0;
@@ -3219,6 +3224,7 @@ namespace TempPulse
         {
             int power = DevicePower();
             _report.PowerState = power;
+            _wakeSettle.ObservePower(power, nowTicks); // the deferred start happens at a D3->D0 edge
             bool start;
             if (_deferredGate.Observe(nowTicks, power, out start))
                 LocateNvidiaNode(); // One CM re-lookup per unknown run; never wakes the dGPU.
@@ -3353,6 +3359,117 @@ namespace TempPulse
             }
         }
 
+        // Measured on an FX506HM (RTX 3060 Laptop): while the Optimus dGPU is in a light sleep, NVML returns a
+        // cached idle snapshot instead of a sensor reading: a temperature that can be minutes or hours old with a
+        // fixed power value (6.100/6.104 W; ~13.5-14 W in the first half second of a wake). Seen in 21/21 wakes;
+        // a fresh reading followed within ~110 ms. The snapshot was 75 C on a ~35 C GPU and reached Min/Avg/Max.
+        // The power value is not a freshness signal: the stale temperature was also paired with a moving ~13.5-14 W.
+        // Not a threshold, only equality: after a wake, an NVML start or a resume the first temperature is taken as
+        // the possible snapshot, and readings are held until the temperature differs from it (bounded). Later, a
+        // reading equal to the whole snapshot pair (temperature and exact mW) is skipped without clearing anything.
+        // Cross-check (h2, hot sleep, 9/9 wakes): NVAPI's core sensor read the live temperature at the same moment
+        // (51.3 while NVML said 40, next NVML 51). A reading equal to the rounded NVAPI core value is real and is
+        // published at once, so a steady temperature is not hidden until the bound.
+        internal enum SettleVerdict { Publish, Blank, Skip }
+
+        internal sealed class WakeSettle
+        {
+            internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
+            private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake;
+            private long _since;
+            private int _snapshotTemp, _held, _lastKnownPower;
+            private uint _snapshotMw;
+
+            public bool Armed { get { return _armed; } }
+            public bool FromWake { get { return _fromWake; } }
+            // Set when a hold window ends; the caller logs and clears it.
+            public string Note;
+            // Raw NVAPI core value behind crossC, for the note only (NaN when none).
+            public float CrossRaw = float.NaN;
+
+            public void Arm(long now, bool fromWake)
+            {
+                _armed = true;
+                _fromWake = fromWake;
+                _since = now;
+                _hasSnapshot = false;
+                _powerMoved = false;
+                _held = 0;
+            }
+
+            // 1 = D0, 2..4 = D1..D3, 0 = unknown (same encoding as DevicePower). Unknown is skipped, so
+            // D3 -> unknown -> D0 still counts as a wake.
+            public void ObservePower(int current, long now)
+            {
+                if (current == 0) return;
+                if (current == 1 && _lastKnownPower >= 2 && _lastKnownPower <= 4) Arm(now, true);
+                _lastKnownPower = current;
+            }
+
+            // True when Decide would hold or skip this reading, so the caller fetches the cross-check value only then.
+            public bool MayHold(long now, long freq, int temp, bool powerOk, uint mw)
+            {
+                return _armed || SkipPair(now, freq, temp, powerOk, mw);
+            }
+
+            public bool IsSnapshotPower(long now, long freq, bool powerOk, uint mw)
+            {
+                return _hasSnapshot && _snapshotHasPower && powerOk && mw == _snapshotMw && now - _since <= SkipWindowSeconds * freq;
+            }
+
+            private bool SkipPair(long now, long freq, int temp, bool powerOk, uint mw)
+            {
+                return _hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw
+                    && now - _since <= SkipWindowSeconds * freq;
+            }
+
+            // crossC: rounded independent core temperature, or -1 when none.
+            public SettleVerdict Decide(long now, long freq, int temp, bool powerOk, uint mw, int crossC)
+            {
+                if (_armed)
+                {
+                    if (!_hasSnapshot)
+                    {
+                        _hasSnapshot = true;
+                        _since = now; // the bound counts from the first read, not from Arm
+                        _snapshotTemp = temp;
+                        _snapshotHasPower = powerOk;
+                        _snapshotMw = mw;
+                        _held = 1;
+                        if (crossC == temp) return Settle("cross", 0);
+                        return SettleVerdict.Blank;
+                    }
+                    if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
+                    long ms = (now - _since) * 1000 / freq;
+                    if (temp != _snapshotTemp) return Settle("temp", ms);
+                    if (crossC == temp) return Settle("cross", ms);
+                    if (ms <= MaxHoldSeconds * 1000L)
+                    {
+                        _held++;
+                        return SettleVerdict.Blank;
+                    }
+                    // Temperature never moved within the bound: it is the real one. Keep the pair rule only
+                    // if the power value was live, so a constant GPU is not skipped later.
+                    _armed = false;
+                    if (!_powerMoved) _hasSnapshot = false;
+                    Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "settle=bound first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved);
+                }
+                // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
+                // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
+                if (crossC != temp && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
+                return SettleVerdict.Publish;
+            }
+
+            private SettleVerdict Settle(string reason, long ms)
+            {
+                _armed = false;
+                Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "settle={0} first={1}C/{2}mW held={3} ms={4} nvapi={5:0.00}", reason, _snapshotTemp, _snapshotMw, _held, ms, CrossRaw);
+                return SettleVerdict.Publish;
+            }
+        }
+
         private void LogGpu(long now, int power, GpuState state, int rt, int rps)
         {
             if (!AppSettings.DiagnosticsEnabled) { _wakeTrace = new WakeTrace(); return; }
@@ -3380,6 +3497,7 @@ namespace TempPulse
             {
                 devicePower = DevicePower();
                 _report.PowerState = devicePower;
+                _wakeSettle.ObservePower(devicePower, nowTicks);
                 if (!_gpuPoll.ShouldRead(nowTicks, devicePower))
                 {
                     if (devicePower >= 2)
@@ -3448,6 +3566,44 @@ namespace TempPulse
                     return;
                 }
 
+                uint powerMw;
+                int powerRc = nvmlDeviceGetPowerUsage(_nvmlDevice, out powerMw);
+                bool powerOk = powerRc == 0 && powerMw > 0u && powerMw < 1500000u;
+                if (!_isDesktop)
+                {
+                    int crossC = -1;
+                    float coreC;
+                    _wakeSettle.CrossRaw = float.NaN;
+                    if (_wakeSettle.MayHold(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw)
+                        && _nvApiFan != null && _nvApiFan.TryReadCoreTemp(_gpuName, out coreC))
+                    {
+                        crossC = (int)Math.Round(coreC, MidpointRounding.AwayFromZero);
+                        _wakeSettle.CrossRaw = coreC;
+                    }
+                    SettleVerdict verdict = _wakeSettle.Decide(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw, crossC);
+                    if (_wakeSettle.Note != null)
+                    {
+                        AppSettings.LogGpuSettle(_wakeSettle.Note);
+                        _wakeSettle.Note = null;
+                    }
+                    if (verdict == SettleVerdict.Blank)
+                    {
+                        // Still the possible snapshot: show nothing, as during the sleep before it.
+                        _nvmlGpuSleeping = true;
+                        if (Snapshot.Gpu.Available) ClearGpuReadings("Uyku modunda");
+                        else Snapshot.Gpu.SetUnavailable("Uyku modunda");
+                        _gpuPoll.Observe(nowTicks, true);
+                        LogGpu(nowTicks, devicePower, GpuState.Sleeping, rt, rps);
+                        return;
+                    }
+                    if (verdict == SettleVerdict.Skip)
+                    {
+                        // The snapshot pair came back in D0: keep the last published values, clear nothing.
+                        LogGpu(nowTicks, devicePower, state, rt, rps);
+                        return;
+                    }
+                }
+
                 _nvmlGpuSleeping = false;
 
                 string sub = "";
@@ -3491,8 +3647,10 @@ namespace TempPulse
                     Snapshot.VramClockAvailable = false;
                 }
 
-                uint powerMw;
-                if (nvmlDeviceGetPowerUsage(_nvmlDevice, out powerMw) == 0 && powerMw > 0u && powerMw < 1500000u)
+                // A temperature confirmed by NVAPI can come with the snapshot power value (B4: 40 C real, 6.100 W stale):
+                // that power value is neither shown nor recorded.
+                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, powerOk, powerMw);
+                if (powerOk && !snapshotPower)
                 {
                     float watts = powerMw / 1000f;
                     Snapshot.GpuPowerWatts = watts;
@@ -3500,7 +3658,7 @@ namespace TempPulse
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
-                else
+                else if (!powerOk)
                 {
                     Snapshot.GpuPowerWatts = 0f;
                     Snapshot.GpuPowerAvailable = false;

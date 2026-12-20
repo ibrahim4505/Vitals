@@ -762,6 +762,120 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
+    static void WakeSettleChecks()
+    {
+        const NativeSensorEngine.SettleVerdict P = NativeSensorEngine.SettleVerdict.Publish,
+            B = NativeSensorEngine.SettleVerdict.Blank, S = NativeSensorEngine.SettleVerdict.Skip;
+        long hz = 1000, t = 1000000;
+        var s = new NativeSensorEngine.WakeSettle();
+        Check(s.Decide(t, hz, 36, true, 21000, -1) == P, "never armed: every reading published");
+
+        // 2026-12-20 cold wake: 42 C / 6100 mW snapshot, 42 C / 13948 mW, then fresh 36 C at ~21 W.
+        s.ObservePower(4, t); s.ObservePower(1, t);
+        Check(s.Armed && s.FromWake, "D3->D0 arms");
+        Check(s.Decide(t, hz, 42, true, 6100, -1) == B, "first reading after D3->D0 is blanked");
+        Check(s.Decide(t + 100, hz, 42, true, 13948, -1) == B, "moving power with the same temperature is not fresh");
+        Check(s.Decide(t + 200, hz, 36, true, 21175, -1) == P && !s.Armed, "a different temperature is published");
+        Check(s.Note != null && s.Note.Contains("settle=temp first=42C/6100mW held=2"), "settle is logged: " + s.Note);
+        s.Note = null;
+        Check(s.Decide(t + 3000, hz, 42, true, 6100, -1) == S, "the snapshot pair coming back in D0 is skipped");
+        Check(s.Decide(t + 3100, hz, 42, true, 6101, -1) == P, "same temperature, other mW: published (pair rule only)");
+        Check(s.Decide(t + 3200, hz, 36, true, 6100, -1) == P, "same mW, other temperature: published (pair rule only)");
+
+        // 2026-12-19 19:25 (reviewer case): 75 C at 6104 mW, then several reads in the ~13.5 W phase.
+        s.ObservePower(4, t + 5000); s.ObservePower(1, t + 9000);
+        Check(s.Decide(t + 9000, hz, 75, true, 6104, -1) == B, "19:25 snapshot blanked");
+        bool any = false;
+        uint[] ramp = { 13544, 13610, 13702, 13801, 13950 };
+        for (int i = 0; i < ramp.Length; i++) any |= s.Decide(t + 9100 + i * 100, hz, 75, true, ramp[i], -1) != B;
+        Check(!any, "75 C is not published while only the power ramps");
+        Check(s.Decide(t + 9700, hz, 34, true, 20695, -1) == P, "fresh 34 C after the ramp is published");
+
+        // Power read failures while armed do not disarm (the next stale read stays held).
+        s.ObservePower(4, t + 20000); s.ObservePower(1, t + 21000);
+        Check(s.Decide(t + 21000, hz, 42, false, 0, -1) == B, "failed power read on the first poll: blank");
+        Check(s.Decide(t + 21100, hz, 42, true, 6100, -1) == B && s.Armed, "stale read after a failed power read is held");
+        Check(s.Decide(t + 21200, hz, 37, false, 0, -1) == P, "a moved temperature is published without power");
+
+        // D3 -> unknown -> D0 still arms; unknown -> D0 and D0 -> D0 do not.
+        var e = new NativeSensorEngine.WakeSettle();
+        e.ObservePower(1, t); e.ObservePower(0, t); e.ObservePower(1, t);
+        Check(!e.Armed, "unknown->D0 and D0->D0 do not arm");
+        e.ObservePower(4, t); e.ObservePower(0, t); e.ObservePower(1, t);
+        Check(e.Armed, "D3->unknown->D0 arms");
+        // Resume: D0 before suspend, D0 after; the engine reports suspend as D3 (review round 3).
+        var r = new NativeSensorEngine.WakeSettle();
+        r.ObservePower(1, t); r.ObservePower(4, t); r.ObservePower(1, t + 100);
+        Check(r.Armed && r.FromWake, "resume with D0 on both sides arms");
+
+        // Bound, constant GPU: published after the bound and never skipped later.
+        var c = new NativeSensorEngine.WakeSettle();
+        c.Arm(t, false);
+        Check(!c.FromWake, "start/resume arm is not a wake");
+        NativeSensorEngine.SettleVerdict v = B;
+        long tc = t;
+        for (; tc <= t + (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz && v == B; tc += 500) v = c.Decide(tc, hz, 40, true, 15000, -1);
+        Check(v == P && tc - t > NativeSensorEngine.WakeSettle.MaxHoldSeconds * hz && tc - t <= (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz,
+            "steady temperature is published right after " + NativeSensorEngine.WakeSettle.MaxHoldSeconds + " s");
+        Check(c.Note != null && c.Note.Contains("settle=bound") && c.Note.Contains("powerMoved=False"), "bound is logged: " + c.Note);
+        Check(c.Decide(tc + 5000, hz, 40, true, 15000, -1) == P, "constant GPU stays published");
+
+        // Bound with live power: the exact snapshot pair is still skipped afterwards, other readings are not.
+        var l = new NativeSensorEngine.WakeSettle();
+        l.Arm(t, false);
+        l.Decide(t, hz, 40, true, 6100, -1);
+        l.Decide(t + 1000, hz, 40, true, 7300, -1);
+        Check(l.Decide(t + 10500, hz, 40, true, 6100, -1) == S, "at the bound the snapshot pair itself is not published");
+        Check(l.Decide(t + 11000, hz, 40, true, 7400, -1) == P, "live reading with the same temperature is published");
+        Check(l.Decide(t + 12000, hz, 40, true, 6100, -1) == S, "snapshot pair skipped later too");
+
+        Check(l.Decide(t + 30000, hz, 40, true, 6100, -1) == S, "pair skipped until the window ends");
+        Check(l.Decide(t + 30000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz, hz, 40, true, 6100, -1) == P,
+            "a power value frozen at the snapshot mW is published after the skip window");
+
+        // The bound counts from the first read, not from Arm (reviewer: late first Ready read).
+        var late = new NativeSensorEngine.WakeSettle();
+        late.Arm(t, false);
+        Check(late.Decide(t + 20000, hz, 42, true, 6100, -1) == B, "late first read is the snapshot");
+        Check(late.Decide(t + 20500, hz, 42, true, 6100, -1) == B && late.Armed, "a stale read 0.5 s later is still held");
+
+        // NVAPI cross-check, h2 (hot sleep, 2026-12-20): NVML 40 C / 6100 mW while NVAPI core read 51.3; next NVML 51.
+        var x = new NativeSensorEngine.WakeSettle();
+        x.ObservePower(4, t); x.ObservePower(1, t);
+        Check(x.Decide(t, hz, 40, true, 6100, 51) == B, "stale 40 C with NVAPI at 51 is held");
+        Check(x.Decide(t + 100, hz, 51, true, 21424, 52) == P, "fresh 51 C is published by the temperature rule");
+        // h2 edge 9: snapshot 43 C equals the real 43 (NVAPI 42.7 -> 43): published at once, not after the bound.
+        x.ObservePower(4, t + 1000); x.ObservePower(1, t + 2000);
+        Check(x.Decide(t + 2000, hz, 43, true, 6100, 43) == P && !x.Armed, "steady temperature confirmed by NVAPI is published on the first read");
+        Check(x.Note != null && x.Note.StartsWith("settle=cross"), "cross settle is logged: " + x.Note);
+        // B4: the confirmed temperature came with the snapshot power value; that power value is not published.
+        Check(x.IsSnapshotPower(t + 2000, hz, true, 6100) && !x.IsSnapshotPower(t + 2100, hz, true, 21013),
+            "snapshot mW is recognised, a live mW is not");
+        Check(!x.IsSnapshotPower(t + 2000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz + 1, hz, true, 6100),
+            "snapshot mW only within the window");
+        // Steady but unconfirmed first, confirmed on a later read.
+        x.ObservePower(4, t + 3000); x.ObservePower(1, t + 4000);
+        Check(x.Decide(t + 4000, hz, 40, true, 6100, 42) == B, "edge 1: stale 40 with NVAPI 41.8 held");
+        Check(x.Decide(t + 4100, hz, 40, true, 13498, -1) == B, "no NVAPI value: temperature rule");
+        Check(x.Decide(t + 4200, hz, 40, true, 21158, 40) == P, "same temperature confirmed by NVAPI later is published");
+        // The snapshot pair is not skipped when NVAPI confirms it.
+        Check(x.Decide(t + 5000, hz, 40, true, 6100, 40) == P, "pair rule yields to a confirming NVAPI value");
+        Check(x.Decide(t + 5100, hz, 40, true, 6100, 44) == S, "pair rule still skips when NVAPI disagrees");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 3060 Laptop GPU") == 0, "Ampere core channel 0 (measured)");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 5070") == 1, "Blackwell core channel 1");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("GeForce RTX 4060 Laptop GPU") == 0 && NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 2070") == 0,
+            "Ada and Turing core channel 0 (LibreHardwareMonitor mapping, not measured here)");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel(null) == -1, "no name: no cross-check");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA RTX A2000") == -1, "unmapped GPU: no cross-check");
+
+        // No power support at all: the temperature rule alone.
+        var n = new NativeSensorEngine.WakeSettle();
+        n.Arm(t, true);
+        Check(n.Decide(t, hz, 42, false, 0, -1) == B && n.Decide(t + 500, hz, 36, false, 0, -1) == P, "no power reading: temperature rule only");
+        Check(n.Decide(t + 1000, hz, 42, false, 0, -1) == P, "no power reading: no pair rule");
+    }
+
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
     // 1.5-2.9 s late and the 0.8 s window read ~half the real FPS. 100 ms delivered in ~0.17 s.
     static void FpsFlushChecks()
@@ -944,6 +1058,7 @@ class Checks
         OptimusStartupChecks();
         NvidiaRemovalChecks();
         FpsFlushChecks();
+        WakeSettleChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
