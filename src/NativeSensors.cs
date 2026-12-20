@@ -2563,6 +2563,23 @@ namespace TempPulse
                 snap.GpuFanAvailable = false;
         }
 
+        private void ClearGpuPower()
+        {
+            Snapshot.GpuPowerWatts = 0f;
+            Snapshot.GpuPowerAvailable = false;
+            _gpuPowerHistCount = 0;
+            _gpuPowerHistIdx = 0;
+            _smoothedGpuWatts = -1f;
+        }
+
+        // The snapshot pair came back in D0: this reading is not shown. The other readings keep their last values
+        // (the temperature differs by at most the pair's own step), but the last power value is not left standing:
+        // after 40 C/20 W -> 41 C/85 W -> 40 C/20 W it would show 85 W for a GPU that may be idle (Astra, ea102fb).
+        private void ApplySnapshotPairSkip()
+        {
+            ClearGpuPower();
+        }
+
         private void ClearGpuReadings(string reason)
         {
             Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
@@ -3665,7 +3682,7 @@ namespace TempPulse
                     }
                     if (verdict == SettleVerdict.Skip)
                     {
-                        // The snapshot pair came back in D0: keep the last published values, clear nothing.
+                        ApplySnapshotPairSkip();
                         LogGpu(nowTicks, devicePower, state, rt, rps);
                         return;
                     }
@@ -3725,14 +3742,7 @@ namespace TempPulse
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
-                else
-                {
-                    Snapshot.GpuPowerWatts = 0f;
-                    Snapshot.GpuPowerAvailable = false;
-                    _gpuPowerHistCount = 0;
-                    _gpuPowerHistIdx = 0;
-                    _smoothedGpuWatts = -1f;
-                }
+                else ClearGpuPower();
 
                 if (!_nvmlFanUnsupported)
                 {

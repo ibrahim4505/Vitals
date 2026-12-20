@@ -773,6 +773,26 @@ class Checks
 
     // Removal callback timed out on the poll lock (NVML not released), then the adapter came back before
     // the poll serviced the removal: the return must not keep the pre-removal NVML handle.
+    // Astra (ea102fb): 40 C/20 W held, 41 C/85 W published, then the 40 C/20 W pair again is skipped. The skipped
+    // reading must not leave 85 W standing; the other readings keep their values.
+    static void SnapshotSkipChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var t = typeof(NativeSensorEngine);
+        var engine = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var snap = new SystemSnapshot();
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(engine, new object[] { snap });
+        snap.GpuPowerWatts = 85f;
+        snap.GpuPowerAvailable = true;
+        snap.GpuLoadPercent = 37f;
+        snap.GpuLoadAvailable = true;
+        t.GetField("_gpuPowerHistCount", bf).SetValue(engine, 5);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(engine, null);
+        Check(!snap.GpuPowerAvailable && snap.GpuPowerWatts == 0f, "skipped snapshot pair does not leave the last power value standing");
+        Check((int)t.GetField("_gpuPowerHistCount", bf).GetValue(engine) == 0, "skipped snapshot pair resets the power history");
+        Check(snap.GpuLoadAvailable && snap.GpuLoadPercent == 37f, "skipped snapshot pair keeps the other readings");
+    }
+
     static void NvidiaReturnChecks()
     {
         var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -1176,6 +1196,7 @@ class Checks
         FpsFlushChecks();
         WakeSettleChecks();
         NvidiaReturnChecks();
+        SnapshotSkipChecks();
         FpsTierReturnChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
