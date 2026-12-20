@@ -825,6 +825,31 @@ class Checks
         s3.GpuFanRpm = -1; s3.GpuFanPercent = 45; s3.GpuFanAvailable = true;
         t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e3, null);
         Check(s3.GpuFanAvailable && s3.GpuFanPercent == 45, "skip: fan percent from a non-NVML source kept");
+
+        // Astra (ecf4994, 100 ms polls): the first valid read after a skip republished 60/65 C from the NVAPI 850 ms
+        // thermal cache although the GPU read 49/52 C. A skip empties the NVAPI and HWiNFO/Afterburner temperature
+        // caches; channel discovery, retry counters and the query rate limit stay.
+        var nvt = typeof(NvApiFanReader);
+        var nv = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(nvt);
+        nvt.GetField("_cachedHasHotSpot", bf).SetValue(nv, true);
+        nvt.GetField("_cachedHotSpotC", bf).SetValue(nv, 60f);
+        nvt.GetField("_cachedHasVramTemp", bf).SetValue(nv, true);
+        nvt.GetField("_cachedVramTempC", bf).SetValue(nv, 65f);
+        nvt.GetField("_lastThermalTicks", bf).SetValue(nv, 12345L);
+        nvt.GetField("_thermalProbed", bf).SetValue(nv, true);
+        nvt.GetField("_thermalMask", bf).SetValue(nv, 3u);
+        t.GetField("_nvApiFan", bf).SetValue(e3, nv);
+        t.GetField("_cachedFbHasHs", bf).SetValue(e3, true);
+        t.GetField("_cachedFbHsC", bf).SetValue(e3, 60f);
+        t.GetField("_cachedFbHasVramT", bf).SetValue(e3, true);
+        t.GetField("_cachedFbVramTC", bf).SetValue(e3, 65f);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e3, null);
+        Check(!(bool)nvt.GetField("_cachedHasHotSpot", bf).GetValue(nv) && !(bool)nvt.GetField("_cachedHasVramTemp", bf).GetValue(nv),
+            "skip: NVAPI Hot Spot / VRAM temperature cache emptied");
+        Check((long)nvt.GetField("_lastThermalTicks", bf).GetValue(nv) == 12345L && (bool)nvt.GetField("_thermalProbed", bf).GetValue(nv)
+            && (uint)nvt.GetField("_thermalMask", bf).GetValue(nv) == 3u, "skip: NVAPI rate limit and channel discovery kept");
+        Check(!(bool)t.GetField("_cachedFbHasHs", bf).GetValue(e3) && !(bool)t.GetField("_cachedFbHasVramT", bf).GetValue(e3),
+            "skip: HWiNFO/Afterburner temperature cache emptied");
     }
 
     static void NvidiaReturnChecks()
