@@ -3377,7 +3377,7 @@ namespace TempPulse
             internal const int MaxHoldSeconds = 10, SkipWindowSeconds = 30;
             // NVML gives whole degrees and crossC is NVAPI rounded: one degree apart is the same reading
             // (quantization), two or more is a contradiction. A cross value older than this is not evidence.
-            internal const int ContradictC = 2, CrossFreshSeconds = 2;
+            internal const int ContradictC = 2, CrossFreshSeconds = 2, ContradictedCapSeconds = 120;
             private bool _armed, _hasSnapshot, _snapshotHasPower, _powerMoved, _fromWake, _crossContradicts;
             private long _since, _crossTicks;
             private int _snapshotTemp, _held, _lastKnownPower;
@@ -3400,6 +3400,11 @@ namespace TempPulse
                 _crossContradicts = false;
                 _crossTicks = 0;
                 _held = 0;
+            }
+
+            private static bool CrossAgrees(int temp, int crossC)
+            {
+                return crossC >= 0 && Math.Abs(crossC - temp) < ContradictC;
             }
 
             private void ObserveCross(long now, int temp, int crossC)
@@ -3450,20 +3455,21 @@ namespace TempPulse
                         _snapshotHasPower = powerOk;
                         _snapshotMw = mw;
                         _held = 1;
-                        if (crossC == temp) return Settle("cross", 0);
+                        if (CrossAgrees(temp, crossC)) return Settle("cross", 0);
                         ObserveCross(now, temp, crossC);
                         return SettleVerdict.Blank;
                     }
                     if (powerOk && (!_snapshotHasPower || mw != _snapshotMw)) _powerMoved = true;
                     long ms = (now - _since) * 1000 / freq;
                     if (temp != _snapshotTemp) return Settle("temp", ms);
-                    if (crossC == temp) return Settle("cross", ms);
+                    if (CrossAgrees(temp, crossC)) return Settle("cross", ms);
                     ObserveCross(now, temp, crossC);
                     // The bound only stands in for a missing cross-check. While the latest fresh NVAPI value contradicts
-                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3). No time cap: a cap
-                    // would publish the contradicted value on time alone, which is the P1-3 failure itself.
+                    // this temperature it stays held until NVML moves or NVAPI agrees (Astra P1-3), up to a hard cap far
+                    // above the measured snapshot lifetime (<= 6 s): without one, a GPU whose NVAPI core channel reads a
+                    // fixed offset (unverified mapping) would show no temperature, load, clock, power or VRAM at all.
                     bool contradicted = _crossContradicts && now - _crossTicks <= CrossFreshSeconds * freq;
-                    if (ms <= MaxHoldSeconds * 1000L || contradicted)
+                    if (ms <= MaxHoldSeconds * 1000L || (contradicted && ms <= ContradictedCapSeconds * 1000L))
                     {
                         _held++;
                         return SettleVerdict.Blank;
@@ -3473,11 +3479,12 @@ namespace TempPulse
                     _armed = false;
                     if (!_powerMoved) _hasSnapshot = false;
                     Note = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                        "settle=bound first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved);
+                        "settle={4} first={0}C/{1}mW held={2} powerMoved={3}", _snapshotTemp, _snapshotMw, _held, _powerMoved,
+                        contradicted ? "cap-contradicted" : "bound");
                 }
                 // The snapshot came back while the device still reported D0 (measured, up to 6 s after an edge).
                 // Only near the wake, so a power value frozen at the snapshot mW cannot freeze the display.
-                if (crossC != temp && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
+                if (!CrossAgrees(temp, crossC) && SkipPair(now, freq, temp, powerOk, mw)) return SettleVerdict.Skip;
                 return SettleVerdict.Publish;
             }
 

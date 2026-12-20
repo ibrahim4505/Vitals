@@ -908,6 +908,18 @@ class Checks
         v = B;
         for (tc = t + 500; tc <= t + 20 * hz && v == B; tc += 500) v = gone.Decide(tc, hz, 75, true, 6100, -1);
         Check(v == P && tc - t <= 11 * hz, "NVAPI silent after one contradiction: the bound applies");
+        // Reviewer round 2: one degree apart is agreement for settling too (same quantization as ContradictC).
+        var near = new NativeSensorEngine.WakeSettle();
+        near.Arm(t, true);
+        Check(near.Decide(t, hz, 40, true, 15000, 41) == P, "NVAPI one degree off settles as agreement");
+        // A fixed NVAPI offset (mis-mapped core channel) at a steady NVML value: held, but not for ever. The cap is
+        // far above the measured snapshot lifetime (<= 6 s) and above the 60 s P1-3 hold checked above.
+        var offset = new NativeSensorEngine.WakeSettle();
+        offset.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 200 * hz && v == B; tc += hz) v = offset.Decide(tc, hz, 40, true, 15000, 47);
+        Check(v == P && tc - t > 60 * hz && tc - t <= 122 * hz, "fixed NVAPI offset: published at the hard cap");
+        Check(offset.Note != null && offset.Note.Contains("cap"), "hard-cap settle is noted");
     }
 
     // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
