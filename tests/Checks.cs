@@ -366,6 +366,8 @@ class Checks
                 GpuDiag = "nvml-rc=999" }, "10 (build 19045)");
             Check(waking.Contains("UNAVAILABLE (waking)") && !waking.Contains("SLEEPING") && !waking.Contains("nvml-rc=999"),
                 "GPU wake hold is reported as waking");
+            Check(!waking.Contains("Check sensor support for this GPU") && waking.Contains("GPU is waking"),
+                "GPU wake hold note is not a sensor-support diagnosis");
             s.Gpu.SetUnavailable("Uyku modunda");
             Check(text.Contains("OK (PawnIO)") && !text.Contains("ESTIMATED"), "hardware CPU power");
             Check(text.Contains("UNAVAILABLE (smbus=no-readable-dimm, slots=0)"), "RAM status and slots");

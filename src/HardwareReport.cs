@@ -519,6 +519,9 @@ namespace TempPulse
             else if (asleep)
                 note("GPU", en ? "The GPU is asleep. Readings resume when it wakes. No action needed."
                     : "Ekran kartı uykuda. Uyandığında ölçümler devam eder. İşlem yapmana gerek yok.");
+            else if (s.Gpu != null && !s.Gpu.Available && s.Gpu.UnavailableReason == "GPU uyanıyor")
+                note("GPU", en ? "The GPU is waking. Readings resume in a few seconds. No action needed."
+                    : "Ekran kartı uyanıyor. Ölçümler birkaç saniye içinde başlar. İşlem yapmana gerek yok.");
             else if (s.Gpu == null || !s.Gpu.Available)
                 note("GPU", s.Gpu != null && s.Gpu.UnavailableReason == "GPU yeniden bağlanıyor"
                     ? (en ? "Reconnecting. Reopen the report shortly." : "Bağlantı yenileniyor. Biraz sonra raporu yeniden aç.")
