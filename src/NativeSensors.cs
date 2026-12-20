@@ -3640,10 +3640,10 @@ namespace TempPulse
                     }
                     if (verdict == SettleVerdict.Blank)
                     {
-                        // Still the possible snapshot: show nothing, as during the sleep before it.
+                        // Still the possible snapshot: show nothing. The device is in D0, so not "asleep" (Astra audit).
                         _nvmlGpuSleeping = true;
-                        if (Snapshot.Gpu.Available) ClearGpuReadings("Uyku modunda");
-                        else Snapshot.Gpu.SetUnavailable("Uyku modunda");
+                        if (Snapshot.Gpu.Available) ClearGpuReadings("GPU uyanıyor");
+                        else Snapshot.Gpu.SetUnavailable("GPU uyanıyor");
                         _gpuPoll.Observe(nowTicks, true);
                         LogGpu(nowTicks, devicePower, GpuState.Sleeping, rt, rps);
                         return;
