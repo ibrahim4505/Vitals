@@ -924,7 +924,11 @@ namespace TempPulse
                     }
                     _activeTier = tier;
                     ResetSurfaceTrackingLocked();
-                    tierSwitchPrevTick = prevThisTier > 0 ? prevThisTier : -1;
+                    // The tier's own previous frame is the reference only while that tier was streaming. After it
+                    // was silent (another tier carried the frames), the gap since the last accepted frame is the real
+                    // one; its own old tick would add all the silent time (Astra P1-4: 1.4/5.4/30.4 s).
+                    if (prevThisTier <= 0) tierSwitchPrevTick = -1;
+                    else if (frameQpc - prevThisTier < freq / 3) tierSwitchPrevTick = prevThisTier;
                 }
 
                 long overridePrevTick;

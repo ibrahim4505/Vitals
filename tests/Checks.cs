@@ -762,6 +762,43 @@ class Checks
         Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
     }
 
+    static FpsTracker NewFpsTracker()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
+        set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[5]);
+        set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
+        set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
+        set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
+        return ft;
+    }
+
+    // Astra P1-4 (25c2de1 audit): 60 Hz kernel tier, runtime tier takes over for 1/5/30 s, a real 400 ms
+    // stall, then the kernel tier returns. The frame time across the return is the stall, not the whole
+    // time the kernel tier was silent.
+    static void FpsTierReturnChecks()
+    {
+        long f = 10000000L, period = f / 60;
+        int[] runtimeSeconds = { 1, 5, 30 };
+        foreach (int secs in runtimeSeconds)
+        {
+            var ft = NewFpsTracker();
+            long t = f;
+            for (int i = 0; i < 120; i++) { t += period; ft.RecordPresentEvent(4242u, t, f, 3, 0xD3UL); }
+            t += f / 2; // kernel tier silent long enough for the runtime tier to take over
+            long end = t + secs * f;
+            for (; t < end; t += period) ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL);
+            long lastRuntime = t - period;
+            long back = lastRuntime + f * 4 / 10; // real 400 ms stall
+            float ms = ft.RecordPresentEvent(4242u, back, f, 3, 0xD3UL);
+            Check(ms <= 401f, "kernel tier back after " + secs + " s of runtime frames: no " + ms.ToString("0") + " ms frame time beyond the 400 ms stall");
+            float next = ft.RecordPresentEvent(4242u, back + period, f, 3, 0xD3UL);
+            Check(next > 16f && next < 17.5f, "kernel cadence resumes after the return (" + next.ToString("0.0") + " ms)");
+        }
+    }
+
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
@@ -1059,6 +1096,7 @@ class Checks
         NvidiaRemovalChecks();
         FpsFlushChecks();
         WakeSettleChecks();
+        FpsTierReturnChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
