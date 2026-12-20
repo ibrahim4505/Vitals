@@ -753,6 +753,13 @@ namespace TempPulse
         // NVIDIA NVML, AMD ADL2 & Intel IGCL
         private bool _nvmlInitialized;
         private int _nvmlAbandoned; // Poll thread. Inits dropped without nvmlShutdown while the adapter was going away.
+        private Func<int> _nvmlShutdownHook; // Checks only: stands in for the driver call.
+        private string _nvmlShutdownResult; // Outcome of the last balancing, for the GPU.Return log line.
+
+        private int CallNvmlShutdown()
+        {
+            return _nvmlShutdownHook != null ? _nvmlShutdownHook() : nvmlShutdown();
+        }
         private bool _nvmlWasActive;
         // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
         private bool _nvidiaDeferred;
@@ -2963,7 +2970,8 @@ namespace TempPulse
                 {
                     ResetForNvidiaReturn();
                     LocateNvidiaNode();
-                    AppSettings.LogThermal("GPU.Return", "NVIDIA adapter back; reconnecting NVML");
+                    AppSettings.LogThermal("GPU.Return", "NVIDIA adapter back; reconnecting NVML"
+                        + (_nvmlShutdownResult != null ? " (abandoned NVML shutdown: " + _nvmlShutdownResult + ")" : ""));
                 }
             }
             if (!_nvidiaRemoved) return false;
@@ -2989,11 +2997,23 @@ namespace TempPulse
             AbandonUnreleasedNvidiaSession();
             // The driver is back: balance every init that was abandoned (reviewer round 1). NVML counts inits, and
             // nvmlInit_v2 with a non-zero count keeps the state of the adapter instance that went away.
+            // Each call is checked (Astra, ea102fb): success balances one init; NVML_ERROR_UNINITIALIZED (1) means the
+            // count is already zero; any other result or exception stops here and is reported in the GPU.Return line.
+            // The count is cleared either way, so a failing driver is not called again at every return.
+            _nvmlShutdownResult = null;
+            int balanced = 0;
             while (_nvmlAbandoned > 0)
             {
-                _nvmlAbandoned--;
-                try { nvmlShutdown(); } catch { }
+                int rc;
+                try { rc = CallNvmlShutdown(); }
+                catch (Exception ex) { _nvmlShutdownResult = ex.GetType().Name + " left=" + _nvmlAbandoned + " ok=" + balanced; _nvmlAbandoned = 0; break; }
+                if (rc == 0) { _nvmlAbandoned--; balanced++; continue; }
+                _nvmlShutdownResult = rc == 1
+                    ? "uninitialized after " + balanced
+                    : "rc=" + rc.ToString(System.Globalization.CultureInfo.InvariantCulture) + " left=" + _nvmlAbandoned + " ok=" + balanced;
+                _nvmlAbandoned = 0;
             }
+            if (_nvmlShutdownResult == null && balanced > 0) _nvmlShutdownResult = "ok=" + balanced;
             _nvidiaRemoved = false;
             _nvidiaRemovedTicks = _nvidiaRecheckTicks = 0;
             _lastNvmlReinitTicks = 0;
