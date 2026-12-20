@@ -912,7 +912,9 @@ class Checks
         // keeps animating on=550 / off=300 ms, must not keep a 144 FPS game (started at 2 s) out; read at 8 s.
         // { animation ms, burst frames, burst FPS, gap ms }; burst frames 0 = repeat the animation.
         int[][] launchers = { new[] { 600, 2, 60, 260 }, new[] { 600, 2, 60, 1000 }, new[] { 1500, 3, 50, 300 },
-            new[] { 600, 6, 60, 500 }, new[] { 550, 0, 60, 300 } };
+            new[] { 600, 6, 60, 500 }, new[] { 550, 0, 60, 300 },
+            // Reviewer round 5: long repeating animations (>= 1.5 s at 60 FPS, short pauses).
+            new[] { 1600, 0, 60, 300 }, new[] { 2500, 0, 60, 1000 }, new[] { 4500, 0, 60, 600 } };
         foreach (int[] ln in launchers)
         {
             int stuck = 0;

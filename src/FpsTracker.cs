@@ -107,7 +107,8 @@ namespace TempPulse
         private long[] _surfRunStart;
         private int[] _surfRunFrames;
         private long[] _surfLongFastTick;
-        // After a long fast run the slow-primary rule waits this long (the window rate still holds the stall).
+        private double[] _surfLongFastRate; // rate of that run (FPS)
+        // After a long fast run the slow-primary rule judges by its rate this long (the window still holds the stall).
         private const int StallGraceSeconds = 3;
         private ulong _primarySurface;
         private long _primarySurfaceLastTick;
@@ -747,6 +748,7 @@ namespace TempPulse
                 _surfRunStart = new long[_surfKeys.Length];
                 _surfRunFrames = new int[_surfKeys.Length];
                 _surfLongFastTick = new long[_surfKeys.Length];
+                _surfLongFastRate = new double[_surfKeys.Length];
             }
             if (_surfPrevTicks[slot] == 0 || frameQpc - _surfPrevTicks[slot] >= freq / 4)
             {
@@ -759,7 +761,10 @@ namespace TempPulse
                 _surfRunFrames[slot]++;
                 long runSpan = frameQpc - _surfRunStart[slot];
                 if (runSpan >= freq * 3 / 2 && (long)(_surfRunFrames[slot] - 1) * freq >= 45L * runSpan)
+                {
                     _surfLongFastTick[slot] = frameQpc;
+                    _surfLongFastRate[slot] = (_surfRunFrames[slot] - 1) * (double)freq / runSpan;
+                }
             }
 
             if (_surfChurnFallback)
@@ -873,12 +878,15 @@ namespace TempPulse
             }
             // The window rate of a primary that stalled inside that window reads slow (Astra P1-5: a 120 FPS game
             // back from a 500 ms stall read < 45 and lost to a 60 FPS helper for good). Trust the window rate only
-            // once the window no longer holds a stall of a surface that was running smoothly: a primary that ran
-            // >= 1.5 s at >= 45 FPS is not demoted for 3 s after that. Launcher animations, bursts and sparse
-            // repaints never qualify, and a long one delays a real promotion by 3 s at most.
-            bool primNotSlow = primSlot >= 0 && _surfLongFastTick != null && _surfLongFastTick[primSlot] != 0
-                && frameQpc - _surfLongFastTick[primSlot] <= StallGraceSeconds * freq;
-            if (primSlot >= 0 && _surfCounts[slot] >= 20 && !primNotSlow)
+            // once the window no longer holds a stall of a surface that was running smoothly: for 3 s after a primary
+            // ran >= 1.5 s at >= 45 FPS, the challenger must be 2x that proven rate, not 2x the stall-diluted window
+            // rate (reviewer round 5: a time-only grace let a launcher repeating 60 FPS animations renew it for
+            // ever). A 120 FPS game keeps a 60 FPS helper out; a 60 FPS launcher still yields to a 144 FPS game.
+            double provenFps = 0.0;
+            if (primSlot >= 0 && _surfLongFastTick != null && _surfLongFastTick[primSlot] != 0
+                && frameQpc - _surfLongFastTick[primSlot] <= StallGraceSeconds * freq)
+                provenFps = _surfLongFastRate[primSlot];
+            if (primSlot >= 0 && _surfCounts[slot] >= 20)
             {
                 long primSpan = frameQpc - _surfFirstTicks[primSlot];
                 long chalSpan = frameQpc - _surfFirstTicks[slot];
@@ -891,7 +899,7 @@ namespace TempPulse
                 if (primFps > 0.0 && chalSpan >= (freq / 2))
                 {
                     double chalFps = _surfCounts[slot] * (double)freq / chalSpan;
-                    if (primFps < 45.0 && chalFps >= 55.0 && chalFps >= primFps * 2.0)
+                    if (primFps < 45.0 && chalFps >= 55.0 && chalFps >= Math.Max(primFps, provenFps) * 2.0)
                     {
                         _prevPrimarySurface = 0UL;
                         _primarySurface = surfaceKey;
