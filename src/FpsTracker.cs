@@ -755,8 +755,15 @@ namespace TempPulse
             }
             if (_surfPrevTicks[slot] == 0 || frameQpc - _surfPrevTicks[slot] >= freq / 4)
             {
+                // A short run between two stalls keeps the flag if it ran at 45 FPS or more on two frames or more
+                // (a game stalling twice in a row, reviewer round 3); one fast run is needed to start the chain, so
+                // a sparse launcher (one-frame runs) never gets it.
+                long endedSpan = _surfPrevTicks[slot] - _surfRunStart[slot];
+                int endedFrames = _surfRunFrames[slot];
                 _surfPrevRunFast[slot] = _surfPrevTicks[slot] != 0
-                    && IsFastRun(_surfPrevTicks[slot] - _surfRunStart[slot], _surfRunFrames[slot], freq);
+                    && (IsFastRun(endedSpan, endedFrames, freq)
+                        || (_surfPrevRunFast[slot] && endedSpan < freq / 2 && endedFrames >= 2
+                            && (long)(endedFrames - 1) * freq >= 45L * endedSpan));
                 _surfRunStart[slot] = frameQpc;
                 _surfRunFrames[slot] = 1;
             }

@@ -830,6 +830,41 @@ class Checks
             Check(wrong == 0, "120 FPS game back after a " + stall + " ms stall with a 60 FPS helper: " + wrong + "/20 read the helper");
         }
 
+        // Reviewer round 3: stalls in a row (stall ms, short run ms, stall ms, ...) must not lock onto the helper.
+        int[][] stallRuns = { new[] { 400, 150, 400 }, new[] { 600, 300, 600 }, new[] { 400, 300, 1000 },
+            new[] { 260, 50, 260 }, new[] { 400, 200, 400, 200, 400 } };
+        foreach (int[] seq in stallRuns)
+        {
+            int wrong = 0;
+            for (int phase = 0; phase < 20; phase++)
+            {
+                var ft = NewFpsTracker();
+                long game = f / 120, helper = f / 60;
+                long t = f;
+                for (int i = 0; i < 240; i++) { t += game; ft.RecordPresentEvent(4242u, t, f, 1, 0x6A11UL); }
+                long h = t + f / 20 + phase * helper / 20; // helper starts 50 ms into the first stall
+                var gameTicks = new System.Collections.Generic.List<long>();
+                long g = t;
+                for (int k = 0; k < seq.Length; k++)
+                {
+                    if (k % 2 == 0) { g += seq[k] * f / 1000; gameTicks.Add(g); }
+                    else { long stop = g + seq[k] * f / 1000; while (g + game <= stop) { g += game; gameTicks.Add(g); } }
+                }
+                long end = g + 2 * f;
+                while (g + game < end) { g += game; gameTicks.Add(g); }
+                int gi = 0;
+                while (gi < gameTicks.Count || h < end)
+                {
+                    if (gi >= gameTicks.Count || h <= gameTicks[gi]) { ft.RecordPresentEvent(4242u, h, f, 1, 0x4E1FUL); h += helper; }
+                    else { ft.RecordPresentEvent(4242u, gameTicks[gi], f, 1, 0x6A11UL); gi++; }
+                }
+                int fps = ft.ComputeCurrentFps(end, f);
+                if (fps < 110 || fps > 130) wrong++;
+            }
+            Check(wrong == 0, "120 FPS game back after stalls " + string.Join("/", Array.ConvertAll(seq, x => x.ToString()))
+                + " ms with a 60 FPS helper: " + wrong + "/20 read the helper");
+        }
+
         // Reviewer round 1: a launcher that presents in bursts (two presents 1 ms apart, then ~50 ms idle,
         // ~39 per second) locked first must still yield to a 144 FPS game that starts after it.
         foreach (long burst in new long[] { f / 1000, f / 10000 })
