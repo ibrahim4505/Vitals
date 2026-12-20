@@ -28,7 +28,7 @@ namespace TempPulse
 
         private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
         private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
-        // Windows 8+: FlushTimer is read as milliseconds. Earlier systems would read 100 as 100 seconds.
+        // Windows 8+: FlushTimer is read as milliseconds. Never sent before Windows 8, where 100 could mean 100 seconds.
         internal const uint EVENT_TRACE_USE_MS_FLUSH_TIMER = 0x00000010;
         private const uint ERROR_INVALID_PARAMETER = 87;
         private const uint EVENT_TRACE_CONTROL_STOP = 1;
@@ -438,15 +438,7 @@ namespace TempPulse
                     return;
                 }
 
-                var props = CreateSessionProperties();
-                uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
-                if (res == ERROR_INVALID_PARAMETER && !_legacyFlush)
-                {
-                    // A system that rejects the millisecond timer keeps the previous settings.
-                    _legacyFlush = true;
-                    props = CreateSessionProperties();
-                    res = StartTraceW(out _sessionHandle, SessionName, ref props);
-                }
+                uint res = StartOwnTrace();
                 if (res == ERROR_ALREADY_EXISTS)
                 {
                     var queryProps = CreateSessionProperties();
@@ -461,10 +453,7 @@ namespace TempPulse
                     if (ShouldReclaimExistingSession(SessionName, _windowsSessionId, _ownsMutex, qRes, queryProps.Properties))
                     {
                         if (StopSessionByName())
-                        {
-                            props = CreateSessionProperties();
-                            res = StartTraceW(out _sessionHandle, SessionName, ref props);
-                        }
+                            res = StartOwnTrace();
                     }
                 }
 
@@ -986,7 +975,7 @@ namespace TempPulse
 
         internal static void SelectFlush(int windowsBuild, bool forceLegacy, out uint modeFlags, out uint flushTimer)
         {
-            // Unknown build (0) keeps the old one-second timer: a misread 100 would mean 100 s.
+            // Unknown build (0) keeps the old one-second timer: a system that ignored the flag would read 100 as 100 s.
             if (!forceLegacy && windowsBuild >= 9200)
             {
                 modeFlags = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
@@ -1014,6 +1003,22 @@ namespace TempPulse
             }
             catch { }
             return 0;
+        }
+
+        // Both StartTraceW calls (first start and after reclaiming an orphan) go through here.
+        private uint StartOwnTrace()
+        {
+            var props = CreateSessionProperties();
+            uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            if (res == ERROR_INVALID_PARAMETER && !_legacyFlush)
+            {
+                // A system that rejects the millisecond timer keeps the previous settings for this run.
+                _legacyFlush = true;
+                AppSettings.LogError("ETW.FlushFallback", new System.ComponentModel.Win32Exception((int)res));
+                props = CreateSessionProperties();
+                res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            }
+            return res;
         }
 
         private SessionPropertiesBuffer CreateSessionProperties()

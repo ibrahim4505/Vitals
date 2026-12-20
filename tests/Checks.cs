@@ -777,11 +777,27 @@ class Checks
         FpsTracker.SelectFlush(0, false, out mode, out flush);
         Check(mode == 0x100u && flush == 1u, "unknown Windows build keeps the one-second timer");
         FpsTracker.SelectFlush(22631, true, out mode, out flush);
-        Check(mode == 0x100u && flush == 1u, "StartTrace rejecting the flag falls back to the previous settings");
+        Check(mode == 0x100u && flush == 1u, "forceLegacy selects the one-second timer (StartTrace retry path itself needs ETW)");
 
-        // With delivery at the timer's pace the window must read the true rate.
-        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        // The properties actually passed to StartTraceW carry the selected timer (fails if the session reverts to 1 s).
         var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var tracker = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        var create = typeof(FpsTracker).GetMethod("CreateSessionProperties", bf);
+        int build = (int)typeof(FpsTracker).GetField("WindowsBuild", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        uint wantMode, wantFlush;
+        FpsTracker.SelectFlush(build, false, out wantMode, out wantFlush);
+        if (create != null)
+        {
+            object buf = create.Invoke(tracker, null);
+            var p = (FpsTracker.EVENT_TRACE_PROPERTIES)buf.GetType().GetField("Properties").GetValue(buf);
+            Check(p.LogFileMode == wantMode && p.FlushTimer == wantFlush && (build < 9200 || p.FlushTimer == 100u),
+                "session properties use the selected flush timer (build " + build + ": mode=0x" + p.LogFileMode.ToString("X") + " flush=" + p.FlushTimer + ")");
+        }
+        else Check(false, "CreateSessionProperties found by reflection");
+
+        // Characterizes the 0.8 s window, not the flush setting: delivery in batches of 3x the timer
+        // (above the measured p99) must still read the true rate.
+        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
         Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
         set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
         set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[5]);
