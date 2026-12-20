@@ -907,6 +907,41 @@ class Checks
             }
             Check(stuck == 0, "sparse launcher (" + gapMs + " ms) yields to a 144 FPS game: " + stuck + "/20 stayed on the launcher");
         }
+
+        // Reviewer round 4: a launcher that animates (0.6 / 1.5 s at 60 FPS) and then repaints in short bursts, or
+        // keeps animating on=550 / off=300 ms, must not keep a 144 FPS game (started at 2 s) out; read at 8 s.
+        // { animation ms, burst frames, burst FPS, gap ms }; burst frames 0 = repeat the animation.
+        int[][] launchers = { new[] { 600, 2, 60, 260 }, new[] { 600, 2, 60, 1000 }, new[] { 1500, 3, 50, 300 },
+            new[] { 600, 6, 60, 500 }, new[] { 550, 0, 60, 300 } };
+        foreach (int[] ln in launchers)
+        {
+            int stuck = 0;
+            for (int phase = 0; phase < 20; phase++)
+            {
+                var ft = NewFpsTracker();
+                long end = 9 * f, anim = f / 60, game = f / 144;
+                var lt = new System.Collections.Generic.List<long>();
+                long x = f;
+                while (x < end)
+                {
+                    long stop = x + ln[0] * f / 1000;
+                    if (ln[1] == 0 || lt.Count == 0) { while (x < stop) { lt.Add(x); x += anim; } }
+                    else { for (int k = 0; k < ln[1]; k++) { lt.Add(x); x += f / ln[2]; } }
+                    x += ln[3] * f / 1000;
+                }
+                long g = 3 * f + phase * f / 20 / 20, readAt = 9 * f - f / 2;
+                int li = 0;
+                while ((li < lt.Count && lt[li] < readAt) || g < readAt)
+                {
+                    if (li < lt.Count && lt[li] < readAt && lt[li] <= g) { ft.RecordPresentEvent(4242u, lt[li], f, 1, 0x1A7CUL); li++; }
+                    else { ft.RecordPresentEvent(4242u, g, f, 1, 0x6A44UL); g += game; }
+                }
+                int fps = ft.ComputeCurrentFps(readAt, f);
+                if (fps < 130 || fps > 158) stuck++;
+            }
+            Check(stuck == 0, "launcher " + string.Join("/", Array.ConvertAll(ln, v => v.ToString()))
+                + " yields to a 144 FPS game: " + stuck + "/20 stayed on the launcher");
+        }
     }
 
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
