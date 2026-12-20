@@ -168,6 +168,7 @@ namespace TempPulse
                 case "Termal sensör okunamadı":
                 case "GPU sensör okuma hatası": return State(false, "read-error");
                 case "GPU yeniden bağlanıyor": return State(false, "reconnecting");
+                case "GPU uyanıyor": return State(false, "waking");
                 case "GPU algılanmadı": return State(false, "not-detected");
                 case "Dahili GPU": return State(false, "integrated");
                 case "GPU sensör desteği yok":
@@ -220,7 +221,8 @@ namespace TempPulse
             if (asleep) gpu += info.PowerState >= 2 && info.PowerState <= 4
                 ? " (D" + (info.PowerState - 1) + "/Sleeping)" : " (Sleeping)";
             row(en ? "GPU source" : "GPU kaynağı", gpu);
-            if (!string.IsNullOrEmpty(info.GpuDiag) && (s.Gpu == null || !s.Gpu.Available) && !asleep && !blocked)
+            bool waking = s.Gpu != null && !s.Gpu.Available && s.Gpu.UnavailableReason == "GPU uyanıyor";
+            if (!string.IsNullOrEmpty(info.GpuDiag) && (s.Gpu == null || !s.Gpu.Available) && !asleep && !waking && !blocked)
                 row(en ? "GPU init" : "GPU başlatma", info.GpuDiag);
             if (blocked) row(en ? "GPU status" : "GPU durumu", "ERROR (Windows " + s.GpuProblemLabel + ")");
             sensor(en ? "GPU temperature" : "GPU sıcaklığı", blocked ? State(false) : asleep ? "SLEEPING" : Temp(s.Gpu));

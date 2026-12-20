@@ -360,6 +360,13 @@ class Checks
                 "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
+            // Wake hold in D0 (Astra 25c2de1 audit): not reported as sleep, not as a read error, no error diagnosis.
+            s.Gpu.SetUnavailable("GPU uyanıyor");
+            string waking = HardwareReport.Format(s, new ReportState { Modules = 2, Sources = ReportGpu.NVML, PowerState = 1,
+                GpuDiag = "nvml-rc=999" }, "10 (build 19045)");
+            Check(waking.Contains("UNAVAILABLE (waking)") && !waking.Contains("SLEEPING") && !waking.Contains("nvml-rc=999"),
+                "GPU wake hold is reported as waking");
+            s.Gpu.SetUnavailable("Uyku modunda");
             Check(text.Contains("OK (PawnIO)") && !text.Contains("ESTIMATED"), "hardware CPU power");
             Check(text.Contains("UNAVAILABLE (smbus=no-readable-dimm, slots=0)"), "RAM status and slots");
             Check(text.Contains("UNAVAILABLE (pch=open-error-5)"), "PCH driver status");
