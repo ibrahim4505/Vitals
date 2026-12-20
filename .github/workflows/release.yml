@@ -19,8 +19,10 @@ jobs:
 
       - name: Tag matches the app version
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $src = Get-Content -Raw ".\src\UpdateChecker.cs"
           $m = [regex]::Match($src, 'internal const string CurrentVersion = "([^"]+)";')
           if (-not $m.Success) { throw "CurrentVersion not found in src/UpdateChecker.cs" }
