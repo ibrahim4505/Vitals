@@ -3410,6 +3410,11 @@ namespace TempPulse
                 return _armed || SkipPair(now, freq, temp, powerOk, mw);
             }
 
+            public bool IsSnapshotPower(long now, long freq, bool powerOk, uint mw)
+            {
+                return _hasSnapshot && _snapshotHasPower && powerOk && mw == _snapshotMw && now - _since <= SkipWindowSeconds * freq;
+            }
+
             private bool SkipPair(long now, long freq, int temp, bool powerOk, uint mw)
             {
                 return _hasSnapshot && _snapshotHasPower && powerOk && temp == _snapshotTemp && mw == _snapshotMw
@@ -3636,7 +3641,10 @@ namespace TempPulse
                     Snapshot.VramClockAvailable = false;
                 }
 
-                if (powerOk)
+                // A temperature confirmed by NVAPI can come with the snapshot power value (B4: 40 C real, 6.100 W stale):
+                // that power value is neither shown nor recorded.
+                bool snapshotPower = !_isDesktop && _wakeSettle.IsSnapshotPower(nowTicks, Stopwatch.Frequency, powerOk, powerMw);
+                if (powerOk && !snapshotPower)
                 {
                     float watts = powerMw / 1000f;
                     Snapshot.GpuPowerWatts = watts;
@@ -3644,7 +3652,7 @@ namespace TempPulse
                     Snapshot.GpuPowerAvailable = true;
                     sub += (sub.Length > 0 ? "  •  " : "") + string.Format("{0:0.0} W", watts);
                 }
-                else
+                else if (!powerOk)
                 {
                     Snapshot.GpuPowerWatts = 0f;
                     Snapshot.GpuPowerAvailable = false;

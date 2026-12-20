@@ -849,6 +849,11 @@ class Checks
         x.ObservePower(4, t + 1000); x.ObservePower(1, t + 2000);
         Check(x.Decide(t + 2000, hz, 43, true, 6100, 43) == P && !x.Armed, "steady temperature confirmed by NVAPI is published on the first read");
         Check(x.Note != null && x.Note.StartsWith("settle=cross"), "cross settle is logged: " + x.Note);
+        // B4: the confirmed temperature came with the snapshot power value; that power value is not published.
+        Check(x.IsSnapshotPower(t + 2000, hz, true, 6100) && !x.IsSnapshotPower(t + 2100, hz, true, 21013),
+            "snapshot mW is recognised, a live mW is not");
+        Check(!x.IsSnapshotPower(t + 2000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz + 1, hz, true, 6100),
+            "snapshot mW only within the window");
         // Steady but unconfirmed first, confirmed on a later read.
         x.ObservePower(4, t + 3000); x.ObservePower(1, t + 4000);
         Check(x.Decide(t + 4000, hz, 40, true, 6100, 42) == B, "edge 1: stale 40 with NVAPI 41.8 held");
