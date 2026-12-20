@@ -2598,6 +2598,13 @@ namespace TempPulse
             Snapshot.GpuHotSpotAvailable = Snapshot.GpuVramTempAvailable = false;
             Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
             Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
+            // The NVAPI (850 ms) and HWiNFO/Afterburner temperature caches would hand the pre-skip values back on the
+            // first valid read (Astra, ecf4994: 60/65 C republished over a real 49/52 C at 100 ms polls). Only the
+            // values go: channel discovery, retry counters and the query rate limits stay, so no extra query results.
+            if (_nvApiFan != null) _nvApiFan.ClearCachedTemps();
+            _cachedFbHasHs = _cachedFbHasVramT = false;
+            _cachedFbHsC = _cachedFbVramTC = 0f;
+            _cachedFbHsSource = _cachedFbVramTSource = "";
             _nvmlFanPercent = -1;
             if (_gpuFanPctFromNvml)
             {
