@@ -649,6 +649,15 @@ namespace TempPulse
                 bool ownPid = evPid == targetPid;
                 if (!ownPid && id != 184)
                     return;
+                ulong foreignWindow = 0UL;
+                if (!ownPid)
+                {
+                    // Decided from the raw payload before any header copy: most 184 events of other processes
+                    // carry hWindow=0 and leave here without allocating.
+                    foreignWindow = ReadDxgKrnlWindow(eventRecordPtr);
+                    if (foreignWindow == 0UL || !IsForegroundWindowFrame(foreignWindow))
+                        return;
+                }
                 if (id != 42 && id != 55 && id != 1 && id != 184 && id != 171)
                     return;
 
@@ -676,14 +685,16 @@ namespace TempPulse
                 int windowGen = -1;
                 if (isDxg184)
                 {
-                    ulong hWindow = ReadDxgKrnlWindow(eventRecordPtr);
                     int gen = _foregroundGen;
+                    ulong hWindow = ownPid ? ReadDxgKrnlWindow(eventRecordPtr) : foreignWindow;
                     if (IsForegroundWindowFrame(hWindow))
                     {
                         // The frame belongs to the foreground process's window, whoever rendered it.
+                        // Keyed by hWindow: the root and its child render views are separate surfaces, one is counted.
                         tier = WindowTier;
                         framePid = targetPid;
                         windowGen = gen;
+                        surfaceKey = hWindow;
                     }
                     else if (!ownPid)
                     {

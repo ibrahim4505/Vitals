@@ -1349,6 +1349,12 @@ class Checks
         int v9 = ch.ComputeCurrentFps(t0 + 6 * f, f);
         soft(within(v9, 59, 61), "T-1 another process presenting into a child of the foreground window reads 59-61 (" + v9 + ")");
 
+        var rc = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => rc.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => rc.Kernel184(Other, ts, Child)));
+        int vrc = rc.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(vrc, 34, 36), "T-2 foreground window and its child view at 35+35 read 34-36, not 70 (review P2-a) (" + vrc + ")");
+
         var ov = make(W);
         RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => ov.PresentFrom(Game, ts, 0xAAUL)),
                    new FrameStream(t0 + f / 5000, f / 60, t0 + 6 * f, ts => ov.Kernel184(Game, ts, W)),
@@ -1390,7 +1396,7 @@ class Checks
         RunStreams(new FrameStream(t0, game, sStart, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
                    new FrameStream(sStart + f / 20, helper, sStart + 3 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
         int v13 = st.ComputeCurrentFps(sStart + 25 * f / 10, f);
-        soft(!within(v13, 55, 65), "T-1 during a 3 s game stall the 60 FPS helper is not shown as the game (" + v13 + ")");
+        soft(v13 == -1, "T-1 during a 3 s game stall the 60 FPS helper is not shown as the game, the stall reads -- (" + v13 + ")");
 
         var lr = make(W);
         long lStop = t0 + 2 * f;
