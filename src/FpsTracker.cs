@@ -1066,6 +1066,18 @@ namespace TempPulse
                     // one; its own old tick would add all the silent time (Astra P1-4: 1.4/5.4/30.4 s).
                     if (prevThisTier <= 0) tierSwitchPrevTick = -1;
                     else if (frameQpc - prevThisTier < freq / 3) tierSwitchPrevTick = prevThisTier;
+
+                    // Orion T-3 #4: DXGI and 184 see the same frame about 1 ms apart. When the new tier's frame lands
+                    // much closer to the last accepted frame than to its own previous frame, it is that frame seen
+                    // again: the tier switches, but the frame is not counted or reported a second time.
+                    if (tierSwitchPrevTick > 0 && _lastFrameQpc > 0 && _lastFrameQpc < frameQpc &&
+                        (frameQpc - _lastFrameQpc) * 2 < (frameQpc - prevThisTier))
+                    {
+                        long ignored;
+                        AcceptSurfaceLocked(surfaceKey, frameQpc, freq, out ignored);
+                        _lastFrameQpc = frameQpc;
+                        return 0f;
+                    }
                 }
 
                 long overridePrevTick;
