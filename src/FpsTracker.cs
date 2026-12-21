@@ -1070,7 +1070,9 @@ namespace TempPulse
                     // Orion T-3 #4: DXGI and 184 see the same frame about 1 ms apart. When the new tier's frame lands
                     // much closer to the last accepted frame than to its own previous frame, it is that frame seen
                     // again: the tier switches, but the frame is not counted or reported a second time.
+                    // The 2 ms bound keeps a distinct frame of a slower stream from being taken for a copy.
                     if (tierSwitchPrevTick > 0 && _lastFrameQpc > 0 && _lastFrameQpc < frameQpc &&
+                        frameQpc - _lastFrameQpc < freq / 500 &&
                         (frameQpc - _lastFrameQpc) * 2 < (frameQpc - prevThisTier))
                     {
                         long ignored;
