@@ -1465,6 +1465,59 @@ class Checks
         int v9c = k9c.ComputeCurrentFps(t0 + 6 * f, f);
         soft(within(v9c, 59, 61), "KI-9 three producers (game, helper, child view) at 60 each read 60 (" + v9c + ")");
 
+        // --- Review of 4423aa0: a foreign producer must not replace the foreground process's own window frames ---
+        {
+            // F1: game 60, drops to 30 at 4 s; another PID presents 60 into the same window throughout.
+            var f1 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 4 * f, ts => f1.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + 4 * f, f / 30, t0 + 9 * f, ts => f1.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + p60 / 2, p60, t0 + 9 * f, ts => f1.Kernel184(Other, ts, W)));
+            int r1 = f1.ComputeCurrentFps(t0 + 9 * f, f);
+            soft(within(r1, 29, 31), "F1 own game 60 -> 30 next to a 60 FPS foreign producer in the same window reads 30 (" + r1 + ")");
+
+            // F2: game 30 first, foreign 60 starts 0.2 s later.
+            var f2 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => f2.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + f / 5, p60, t0 + 6 * f, ts => f2.Kernel184(Other, ts, W)));
+            int r2 = f2.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r2, 29, 31), "F2 own game 30, foreign 60 starting later, reads 30 (" + r2 + ")");
+
+            // F3 / F5: the foreign producer is seen first; the own game at 30 or 50 still wins.
+            int[] gameRates = { 30, 50 };
+            foreach (int gr in gameRates)
+            {
+                var f3 = make(W);
+                RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => f3.Kernel184(Other, ts, W)),
+                           new FrameStream(t0 + f / 5, f / gr, t0 + 6 * f, ts => f3.Kernel184(Game, ts, W)));
+                int r3 = f3.ComputeCurrentFps(t0 + 6 * f, f);
+                soft(within(r3, gr - 1, gr + 1), "F3/F5 foreign 60 seen first, own game " + gr + " reads " + gr + " (" + r3 + ")");
+            }
+
+            // F6: own game 30 through DXGI and 184 into W, foreign 60 into W.
+            var f6 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => { f6.PresentFrom(Game, ts, 0x6A11UL); f6.Kernel184(Game, ts + f / 5000, W); }),
+                       new FrameStream(t0 + f / 7, p60, t0 + 6 * f, ts => f6.Kernel184(Other, ts, W)));
+            int r6 = f6.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r6, 29, 31), "F6 own game 30 via DXGI+184, foreign 60 into the same window, reads 30 (" + r6 + ")");
+
+            // The foreign producer still counts on its own (KI-3) when the own process presents nothing there.
+            var f7 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 2 * f, ts => f7.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + f / 7, p60, t0 + 6 * f, ts => f7.Kernel184(Other, ts, W)));
+            int r7 = f7.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r7, 59, 61), "F7 when the own process stops presenting into the window, the foreign producer counts (" + r7 + ")");
+
+            // Sparse foreground window next to a fast same-PID window: the foreground window is read (T-2 rule).
+            foreach (int hz in new int[] { 4, 6, 8 })
+            {
+                var sp = make(W);
+                RunStreams(new FrameStream(t0, f / hz, t0 + 8 * f, ts => sp.Kernel184(Game, ts, W)),
+                           new FrameStream(t0 + f / 500, f / 144, t0 + 8 * f, ts => sp.Kernel184(Game, ts, W2)));
+                int rs = sp.ComputeCurrentFps(t0 + 8 * f, f);
+                soft(within(rs, hz - 1, hz + 1), "sparse foreground window " + hz + " Hz next to a 144 FPS same-PID window reads " + hz + " (" + rs + ")");
+            }
+        }
+
         if (failures.Count > 0)
             throw new Exception("FpsWindowChecks " + failures.Count + " failed:\n  " + string.Join("\n  ", failures.ToArray()));
     }
