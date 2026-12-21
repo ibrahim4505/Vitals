@@ -72,10 +72,10 @@ namespace TempPulse
         // Window attribution (T-1, T-2). Measured on real games (Roblox, 3DMark DX12, RDR2, Minecraft, CS 1.6):
         // the game's 184 events carry the foreground window in hWindow and count the same frames as DXGI,
         // while overlays and helpers in other processes carry hWindow=0.
+        // Ranked above every other tier: when the game resumes after a stall, its own window frames take
+        // the count back from a helper surface within two frames (KI-1, P1-5). There is no hold while the
+        // window is silent: a game that goes on presenting through another source keeps its count (KI-8).
         internal const int WindowTier = 5;
-        // While the foreground window was presenting, other surfaces of the process (P1-5 helpers) do not
-        // take over for this long. A new foreground window ends the hold at once.
-        internal const int WindowHoldSeconds = 10;
         private volatile IntPtr _foregroundHwnd;
         private volatile int _foregroundGen;
         private readonly long[] _rootKeys = new long[8];
@@ -401,7 +401,7 @@ namespace TempPulse
                 else
                 {
                     // Same process, another window in front (dialog, launcher page): keep the history,
-                    // but frames of the old window no longer hold off the process's other surfaces.
+                    // and let the process's other surfaces take over at once from the old window's tier.
                     _tierLastTicks[WindowTier] = 0;
                 }
                 _foregroundHwnd = hwnd;
@@ -690,11 +690,13 @@ namespace TempPulse
                     if (IsForegroundWindowFrame(hWindow))
                     {
                         // The frame belongs to the foreground process's window, whoever rendered it.
-                        // Keyed by hWindow: the root and its child render views are separate surfaces, one is counted.
+                        // One surface per (producer process, window): the root and its child views, and two
+                        // processes presenting into the same window, are separate surfaces; one is counted (KI-9).
+                        // HWNDs carry 32 significant bits, so the producer PID fits in the upper half.
                         tier = WindowTier;
                         framePid = targetPid;
                         windowGen = gen;
-                        surfaceKey = hWindow;
+                        surfaceKey = (hWindow & 0xFFFFFFFFUL) | ((ulong)evPid << 32);
                     }
                     else if (!ownPid)
                     {
@@ -1011,15 +1013,6 @@ namespace TempPulse
                 // Never let delayed events change the selected source or surface.
                 if (frameQpc <= _lastFrameQpc) return 0f;
                 if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
-
-                // KI-1 / P1-5: while the foreground window was presenting recently, a stall of the game
-                // shows as a stall; another surface of the process (launcher, helper) does not take over.
-                if (tier != WindowTier && _activeTier == WindowTier)
-                {
-                    long windowLast = _tierLastTicks[WindowTier];
-                    if (windowLast > 0 && frameQpc - windowLast < freq * WindowHoldSeconds)
-                        return 0f;
-                }
 
                 long prevThisTier = _tierLastTicks[tier];
                 long activeLast = _activeTier > 0 ? _tierLastTicks[_activeTier] : 0;

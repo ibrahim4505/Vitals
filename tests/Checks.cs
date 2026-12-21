@@ -1395,15 +1395,19 @@ class Checks
         long sStart = t0 + 2 * f;
         RunStreams(new FrameStream(t0, game, sStart, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
                    new FrameStream(sStart + f / 20, helper, sStart + 3 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
-        int v13 = st.ComputeCurrentFps(sStart + 25 * f / 10, f);
-        soft(v13 == -1, "T-1 during a 3 s game stall the 60 FPS helper is not shown as the game, the stall reads -- (" + v13 + ")");
+        // KI-1 is the lock after the stall. During a stall, a new surface of the same PID cannot be told apart
+        // from the game continuing through another source (KI-8), so it is not hidden; the game must win back.
+        RunStreams(new FrameStream(sStart + 3 * f, game, sStart + 5 * f, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(sStart + 3 * f + helper / 3, helper, sStart + 5 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
+        int v13 = st.ComputeCurrentFps(sStart + 5 * f, f);
+        soft(within(v13, 110, 130), "T-1 after a 3 s stall with the 60 FPS helper still running, the 120 FPS game is read again (" + v13 + ")");
 
         var lr = make(W);
         long lStop = t0 + 2 * f;
         RunStreams(new FrameStream(t0, game, lStop, ts => { lr.PresentFrom(Game, ts, 0x6A11UL); lr.Kernel184(Game, ts + f / 5000, W); }),
                    new FrameStream(lStop + f / 20, helper, lStop + 14 * f, ts => { lr.PresentFrom(Game, ts, 0x4E1FUL); lr.Kernel184(Game, ts + f / 5000, 0); }));
         int v14 = lr.ComputeCurrentFps(lStop + 14 * f, f);
-        soft(within(v14, 59, 61), "T-1 when the window stream stops for good, the same-PID hWindow=0 stream counts again after the hold (" + v14 + ")");
+        soft(within(v14, 59, 61), "T-1 when the window stream stops for good, the same-PID hWindow=0 stream counts (" + v14 + ")");
 
         var dg = make(W);
         long dStop = t0 + 2 * f;
@@ -1411,7 +1415,7 @@ class Checks
         if (applyFg != null) applyFg.Invoke(dg, new object[] { Game, new IntPtr(Dialog) });
         RunStreams(new FrameStream(dStop + f / 20, helper, dStop + 2 * f, ts => { dg.PresentFrom(Game, ts, 0x4E1FUL); dg.Kernel184(Game, ts + f / 5000, 0); }));
         int v15 = dg.ComputeCurrentFps(dStop + 2 * f, f);
-        soft(within(v15, 59, 61), "T-1 a new foreground window of the same PID releases the hold at once (" + v15 + ")");
+        soft(within(v15, 59, 61), "T-1 a new foreground window of the same PID lets its other surfaces count at once (" + v15 + ")");
 
         // --- Astra 2ed070e audit: KI-8 (source switch blanks the HUD) and KI-9 (two producers, one HWND) ---
         // KI-8: 60 Hz, 120 frames 184 into the foreground window, then 720 frames of the same PID as 184 hWindow=0
