@@ -66,7 +66,23 @@ namespace TempPulse
         private int _activeTier;
         private long _lastInputTick;
         internal volatile string LastFpsGap;
-        private readonly long[] _tierLastTicks = new long[5]; // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171
+        // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171, 5=DxgKrnl184 whose hWindow is the foreground window.
+        private readonly long[] _tierLastTicks = new long[6];
+
+        // Window attribution (T-1, T-2). Measured on real games (Roblox, 3DMark DX12, RDR2, Minecraft, CS 1.6):
+        // the game's 184 events carry the foreground window in hWindow and count the same frames as DXGI,
+        // while overlays and helpers in other processes carry hWindow=0.
+        internal const int WindowTier = 5;
+        // While the foreground window was presenting, other surfaces of the process (P1-5 helpers) do not
+        // take over for this long. A new foreground window ends the hold at once.
+        internal const int WindowHoldSeconds = 10;
+        private volatile IntPtr _foregroundHwnd;
+        private volatile int _foregroundGen;
+        private readonly long[] _rootKeys = new long[8];
+        private readonly bool[] _rootOk = new bool[8];
+        private readonly int[] _rootGen = new int[8];
+        private int _rootNext;
+        internal Func<IntPtr, IntPtr> RootOfHook;
         private long _retryAfter;
         private long _sessionStartedQpc;
         private int _restartAttempts;
@@ -364,19 +380,74 @@ namespace TempPulse
                 GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == 0 || pid == _ownPid) return;
 
-                if (pid != _foregroundPid)
-                {
-                    lock (_lock)
-                    {
-                        _foregroundPid = pid;
-                        ResetHistory();
-                    }
-                }
+                ApplyForeground(pid, hwnd);
             }
             catch
             {
                 // Ignore
             }
+        }
+
+        private void ApplyForeground(uint pid, IntPtr hwnd)
+        {
+            if (pid == _foregroundPid && hwnd == _foregroundHwnd) return;
+            lock (_lock)
+            {
+                if (pid != _foregroundPid)
+                {
+                    _foregroundPid = pid;
+                    ResetHistory();
+                }
+                else
+                {
+                    // Same process, another window in front (dialog, launcher page): keep the history,
+                    // but frames of the old window no longer hold off the process's other surfaces.
+                    _tierLastTicks[WindowTier] = 0;
+                }
+                _foregroundHwnd = hwnd;
+                _foregroundGen++;
+            }
+        }
+
+        // Called on the ETW thread. Win32 is asked only for a window not seen since the foreground changed.
+        private bool IsForegroundWindowFrame(ulong hWindow)
+        {
+            if (hWindow == 0UL) return false;
+            long fg = _foregroundHwnd.ToInt64();
+            if (fg == 0) return false;
+            long h = unchecked((long)hWindow);
+            if (h == fg) return true;
+            int gen = _foregroundGen;
+            for (int i = 0; i < _rootKeys.Length; i++)
+                if (_rootGen[i] == gen && _rootKeys[i] == h) return _rootOk[i];
+            bool ok = false;
+            try
+            {
+                var hook = RootOfHook;
+                IntPtr root = hook != null ? hook(new IntPtr(h)) : GetAncestor(new IntPtr(h), 2 /* GA_ROOT */);
+                ok = root != IntPtr.Zero && root.ToInt64() == fg;
+            }
+            catch { }
+            int slot = _rootNext;
+            _rootNext = (slot + 1) % _rootKeys.Length;
+            _rootKeys[slot] = h;
+            _rootOk[slot] = ok;
+            _rootGen[slot] = gen;
+            return ok;
+        }
+
+        // hWindow from DxgKrnl Present (184). Only the layout measured with TDH is trusted:
+        // version 1, 64-bit header, hWindow pointer at offset 4, 44-byte payload. Anything else reads 0.
+        private static ulong ReadDxgKrnlWindow(IntPtr eventRecordPtr)
+        {
+            if (Marshal.ReadByte(eventRecordPtr, 42) != 1) return 0UL;
+            ushort flags = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 4));
+            if ((flags & 0x0020) != 0) return 0UL; // EVENT_HEADER_FLAG_32_BIT_HEADER: 4-byte pointer, not measured
+            ushort userDataLen = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 86));
+            if (userDataLen != 44) return 0UL;
+            IntPtr userDataPtr = Marshal.ReadIntPtr(eventRecordPtr, 96);
+            if (userDataPtr == IntPtr.Zero) return 0UL;
+            return unchecked((ulong)Marshal.ReadInt64(userDataPtr, 4));
         }
 
         private bool TryAcquireOwnerMutex()
@@ -573,9 +644,11 @@ namespace TempPulse
                 if (targetPid == 0)
                     return;
                 uint evPid = unchecked((uint)Marshal.ReadInt32(eventRecordPtr, 12));
-                if (evPid != targetPid)
-                    return;
                 ushort id = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 40));
+                // Another process counts only through a DxgKrnl Present into the foreground window (T-1, KI-3).
+                bool ownPid = evPid == targetPid;
+                if (!ownPid && id != 184)
+                    return;
                 if (id != 42 && id != 55 && id != 1 && id != 184 && id != 171)
                     return;
 
@@ -594,19 +667,44 @@ namespace TempPulse
                 if (!isDxgi && !isD3d9 && !isDxg184 && !isDxg171)
                     return;
 
-                long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
-                long freq = Stopwatch.Frequency;
                 int tier = isDxgi ? 1 : isD3d9 ? 2 : isDxg184 ? 3 : 4;
                 uint dxgiFlags;
                 ulong surfaceKey = ReadSurfaceAndFlags(eventRecordPtr, isDxgi, isD3d9, out dxgiFlags);
                 if (isDxgi && IsDxgiPresentTest(dxgiFlags))
                     return;
-                float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u);
+                uint framePid = evPid;
+                int windowGen = -1;
+                if (isDxg184)
+                {
+                    ulong hWindow = ReadDxgKrnlWindow(eventRecordPtr);
+                    int gen = _foregroundGen;
+                    if (IsForegroundWindowFrame(hWindow))
+                    {
+                        // The frame belongs to the foreground process's window, whoever rendered it.
+                        tier = WindowTier;
+                        framePid = targetPid;
+                        windowGen = gen;
+                    }
+                    else if (!ownPid)
+                    {
+                        return; // hWindow=0 or another application's window: never enough in another process
+                    }
+                    else
+                    {
+                        // Same process, not the foreground window: each window is its own surface (T-2, KI-2).
+                        // hWindow=0 stays key 0 and is accepted as before.
+                        surfaceKey = hWindow;
+                    }
+                }
+
+                long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
+                long freq = Stopwatch.Frequency;
+                float rawFrameMs = RecordPresentEvent(framePid, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u, windowGen);
 
                 if (rawFrameMs >= 0.15f)
                 {
                     var cb = RawFrameRecorded;
-                    if (cb != null) cb(header.ProcessId, rawFrameMs);
+                    if (cb != null) cb(framePid, rawFrameMs);
                 }
             }
             catch
@@ -879,20 +977,38 @@ namespace TempPulse
             _lowDirty = false;
         }
 
-        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u)
+        // Lower rank = preferred. The foreground window's own presents come first.
+        private static int TierRank(int tier)
+        {
+            return tier == WindowTier ? 0 : tier;
+        }
+
+        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u, int windowGen = -1)
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
                 return 0f;
-            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > 4) return 0f;
+            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > WindowTier) return 0f;
             float rawFrameMs = 0f;
             lock (_lock)
             {
                 if (_foregroundPid == 0 || processId != _foregroundPid)
                     return 0f;
+                // A window frame judged against a foreground window that has since changed is dropped.
+                if (tier == WindowTier && windowGen != _foregroundGen)
+                    return 0f;
 
                 // Never let delayed events change the selected source or surface.
                 if (frameQpc <= _lastFrameQpc) return 0f;
                 if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
+
+                // KI-1 / P1-5: while the foreground window was presenting recently, a stall of the game
+                // shows as a stall; another surface of the process (launcher, helper) does not take over.
+                if (tier != WindowTier && _activeTier == WindowTier)
+                {
+                    long windowLast = _tierLastTicks[WindowTier];
+                    if (windowLast > 0 && frameQpc - windowLast < freq * WindowHoldSeconds)
+                        return 0f;
+                }
 
                 long prevThisTier = _tierLastTicks[tier];
                 long activeLast = _activeTier > 0 ? _tierLastTicks[_activeTier] : 0;
@@ -909,7 +1025,7 @@ namespace TempPulse
                         bool activeStopped = activeLast == 0 || (frameQpc - activeLast) >= (freq / 3);
                         if (!activeStopped)
                         {
-                            if (tier > _activeTier)
+                            if (TierRank(tier) > TierRank(_activeTier))
                             {
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
@@ -1459,6 +1575,9 @@ namespace TempPulse
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
         #endregion
     }
