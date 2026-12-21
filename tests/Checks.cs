@@ -1507,6 +1507,29 @@ class Checks
             int r7 = f7.ComputeCurrentFps(t0 + 6 * f, f);
             soft(within(r7, 59, 61), "F7 when the own process stops presenting into the window, the foreign producer counts (" + r7 + ")");
 
+            // Review of 69baa24: the own process's frames outrank another producer, also through DXGI.
+            // L1: own DXGI 60 (184 hWindow=0, KI-8 pattern), foreign 4 Hz into the window, 1 s stall of the own game.
+            var l1 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 3 * f, ts => { l1.PresentFrom(Game, ts, 0x6A11UL); l1.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + 4 * f, p60, t0 + 9 * f, ts => { l1.PresentFrom(Game, ts, 0x6A11UL); l1.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + f / 9, f / 4, t0 + 9 * f, ts => l1.Kernel184(Other, ts, W)));
+            int rl1 = l1.ComputeCurrentFps(t0 + 9 * f, f);
+            soft(within(rl1, 59, 61), "L1 own DXGI 60 resumes after a 1 s stall next to a 4 Hz foreign producer into the window: 60 (" + rl1 + ")");
+
+            // L2: the 4 Hz foreign producer is seen first; own DXGI only.
+            var l2 = make(W);
+            RunStreams(new FrameStream(t0, f / 4, t0 + 6 * f, ts => l2.Kernel184(Other, ts, W)),
+                       new FrameStream(t0 + f / 9, p60, t0 + 6 * f, ts => l2.PresentFrom(Game, ts, 0x6A11UL)));
+            int rl2 = l2.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(rl2, 59, 61), "L2 foreign 4 Hz into the window seen first, own DXGI 60 reads 60 (" + rl2 + ")");
+
+            // L3: foreign 30 into the window vs own DXGI 60 and own 184 hWindow=0 (integration read 60).
+            var l3 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => { l3.PresentFrom(Game, ts, 0x6A11UL); l3.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + f / 9, f / 30, t0 + 6 * f, ts => l3.Kernel184(Other, ts, W)));
+            int rl3 = l3.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(rl3, 59, 61), "L3 foreign 30 into the window next to own DXGI 60 reads 60 (" + rl3 + ")");
+
             // Sparse foreground window next to a fast same-PID window: the foreground window is read (T-2 rule).
             foreach (int hz in new int[] { 4, 6, 8 })
             {
