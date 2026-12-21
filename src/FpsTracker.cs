@@ -128,6 +128,68 @@ namespace TempPulse
                 FormatProviderFilterState(dxgStatus, dxgFiltered));
         }
 
+        // diag/cs16-etw-184 (not for release): fixed counters, no allocation in the ETW callback.
+        // A separate thread writes them every 250 ms only when %APPDATA%\Vitals\fps-diag.on exists.
+        internal const int D_CB = 0, D_PID0 = 1, D_PIDMISS = 2, D_PIDMISS184 = 3, D_IDOTHER = 4, D_PROVOTHER = 5,
+            D_DXGI = 6, D_DXGITEST = 7, D_D3D9 = 8, D_K184 = 9, D_K171 = 10, D_HDR32 = 11, D_RPE = 12,
+            D_RPE_ARG = 13, D_RPE_PID = 14, D_RPE_OLD = 15, D_RPE_TIER = 16, D_RPE_SURF = 17, D_RPE_OK = 18,
+            D_RESET = 19, D_EXC = 20, DiagCount = 21;
+        internal static readonly string[] DiagNames = {
+            "cb", "pid0", "pidMiss", "pidMiss184", "idOther", "provOther",
+            "dxgi", "dxgiTest", "d3d9", "k184", "k171", "hdr32", "rpe",
+            "rpeArg", "rpePid", "rpeOld", "rpeTier", "rpeSurf", "rpeOk",
+            "reset", "exc" };
+        internal readonly long[] Diag = new long[DiagCount];
+        private volatile uint _diagLastMissPid184;
+        private volatile int _diagLastFps;
+        private Thread _diagThread;
+
+        private void DiagInc(int i)
+        {
+            long[] d = Diag;
+            if (d != null) Interlocked.Increment(ref d[i]);
+        }
+
+        private void StartDiagWriter()
+        {
+            string dir;
+            try
+            {
+                dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitals");
+                if (!System.IO.File.Exists(System.IO.Path.Combine(dir, "fps-diag.on"))) return;
+            }
+            catch { return; }
+            string path = System.IO.Path.Combine(dir, "fps-diag.log");
+            _diagThread = new Thread(() => DiagLoop(path)) { IsBackground = true, Name = "Vitals_FpsDiag" };
+            _diagThread.Start();
+        }
+
+        private void DiagLoop(string path)
+        {
+            try
+            {
+                using (var w = new System.IO.StreamWriter(path, true))
+                {
+                    w.WriteLine("# start build={0} legacyFlush={1} filters={2}", WindowsBuild, _legacyFlush, EtwFilterStatus);
+                    var sw = Stopwatch.StartNew();
+                    var sb = new System.Text.StringBuilder(512);
+                    while (!_disposed)
+                    {
+                        Thread.Sleep(250);
+                        sb.Length = 0;
+                        sb.AppendFormat("t={0} run={1} fg={2} tier={3} frames={4} fps={5} gap={6} missPid184={7}",
+                            sw.ElapsedMilliseconds, IsRunning, _foregroundPid, _activeTier, _frameCount, _diagLastFps,
+                            LastFpsGap ?? "-", _diagLastMissPid184);
+                        for (int i = 0; i < DiagCount; i++)
+                            sb.Append(' ').Append(DiagNames[i]).Append('=').Append(Interlocked.Read(ref Diag[i]));
+                        w.WriteLine(sb.ToString());
+                        w.Flush();
+                    }
+                }
+            }
+            catch { }
+        }
+
         private bool _lowDirty;
         private int _cachedLow;
 
@@ -141,6 +203,7 @@ namespace TempPulse
             }
             RefreshForegroundPid();
             StartSession();
+            StartDiagWriter();
         }
 
         // Called only on the UI thread that owns the session mutex. Do not
@@ -213,7 +276,9 @@ namespace TempPulse
 
             RefreshForegroundPid();
 
-            return ComputeCurrentFps(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+            int fps = ComputeCurrentFps(Stopwatch.GetTimestamp(), Stopwatch.Frequency);
+            _diagLastFps = fps;
+            return fps;
         }
 
         internal int ComputeCurrentFps(long nowQpc, long freq)
@@ -351,6 +416,7 @@ namespace TempPulse
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
             ResetSurfaceTrackingLocked();
+            DiagInc(D_RESET);
         }
 
         private void RefreshForegroundPid()
@@ -569,18 +635,34 @@ namespace TempPulse
             try
             {
                 // Fast zero-allocation pre-filter on raw EVENT_HEADER offsets (ProcessId @ 12, EventDescriptor.Id @ 40)
+                DiagInc(D_CB);
                 uint targetPid = _foregroundPid;
                 if (targetPid == 0)
+                {
+                    DiagInc(D_PID0);
                     return;
+                }
                 uint evPid = unchecked((uint)Marshal.ReadInt32(eventRecordPtr, 12));
                 if (evPid != targetPid)
+                {
+                    DiagInc(D_PIDMISS);
+                    if (unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 40)) == 184)
+                    {
+                        DiagInc(D_PIDMISS184);
+                        _diagLastMissPid184 = evPid;
+                    }
                     return;
+                }
                 ushort id = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 40));
                 if (id != 42 && id != 55 && id != 1 && id != 184 && id != 171)
+                {
+                    DiagInc(D_IDOTHER);
                     return;
+                }
 
                 EVENT_HEADER header = Marshal.PtrToStructure<EVENT_HEADER>(eventRecordPtr);
                 Guid prov = header.ProviderId;
+                if ((header.Flags & 0x0020) != 0) DiagInc(D_HDR32);
 
                 // Verified event IDs:
                 // DXGI: 42 = Present_Start, 55 = PresentMultiplaneOverlay_Start
@@ -592,7 +674,14 @@ namespace TempPulse
                 bool isDxg171 = prov == DxgKrnlProviderGuid && id == 171;
 
                 if (!isDxgi && !isD3d9 && !isDxg184 && !isDxg171)
+                {
+                    DiagInc(D_PROVOTHER);
                     return;
+                }
+                if (isDxgi) DiagInc(D_DXGI);
+                else if (isD3d9) DiagInc(D_D3D9);
+                else if (isDxg184) DiagInc(D_K184);
+                else DiagInc(D_K171);
 
                 long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
                 long freq = Stopwatch.Frequency;
@@ -600,7 +689,10 @@ namespace TempPulse
                 uint dxgiFlags;
                 ulong surfaceKey = ReadSurfaceAndFlags(eventRecordPtr, isDxgi, isD3d9, out dxgiFlags);
                 if (isDxgi && IsDxgiPresentTest(dxgiFlags))
+                {
+                    DiagInc(D_DXGITEST);
                     return;
+                }
                 float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u);
 
                 if (rawFrameMs >= 0.15f)
@@ -612,6 +704,7 @@ namespace TempPulse
             catch
             {
                 // Never throw across native ETW callback boundary
+                DiagInc(D_EXC);
             }
         }
 
@@ -881,17 +974,32 @@ namespace TempPulse
 
         internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u)
         {
+            DiagInc(D_RPE);
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
+            {
+                DiagInc(D_RPE_ARG);
                 return 0f;
-            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > 4) return 0f;
+            }
+            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > 4)
+            {
+                DiagInc(D_RPE_ARG);
+                return 0f;
+            }
             float rawFrameMs = 0f;
             lock (_lock)
             {
                 if (_foregroundPid == 0 || processId != _foregroundPid)
+                {
+                    DiagInc(D_RPE_PID);
                     return 0f;
+                }
 
                 // Never let delayed events change the selected source or surface.
-                if (frameQpc <= _lastFrameQpc) return 0f;
+                if (frameQpc <= _lastFrameQpc)
+                {
+                    DiagInc(D_RPE_OLD);
+                    return 0f;
+                }
                 if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
 
                 long prevThisTier = _tierLastTicks[tier];
@@ -914,10 +1022,14 @@ namespace TempPulse
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
                                 if (!(runtimeSparse && kernelSteady))
+                                {
+                                    DiagInc(D_RPE_TIER);
                                     return 0f;
+                                }
                             }
                             else if (prevThisTier == 0 || (frameQpc - prevThisTier) > (freq / 12))
                             {
+                                DiagInc(D_RPE_TIER);
                                 return 0f;
                             }
                         }
@@ -933,7 +1045,11 @@ namespace TempPulse
 
                 long overridePrevTick;
                 if (!AcceptSurfaceLocked(surfaceKey, frameQpc, freq, out overridePrevTick))
+                {
+                    DiagInc(D_RPE_SURF);
                     return 0f;
+                }
+                DiagInc(D_RPE_OK);
 
                 if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
                     ResetFrameBuffersOnlyLocked();
