@@ -43,6 +43,50 @@ namespace TempPulse
             }
             finally { pin.Free(); }
         }
+
+        // DXGI Present_Start from any process (key = pIDXGISwapChain).
+        internal void PresentFrom(uint pid, long ticks, ulong key, uint flags = 0)
+        {
+            var data = new byte[128];
+            BitConverter.GetBytes(pid).CopyTo(data, 12);
+            BitConverter.GetBytes(ticks).CopyTo(data, 16);
+            DxgiProviderGuid.ToByteArray().CopyTo(data, 24);
+            data[40] = 42;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                IntPtr record = pin.AddrOfPinnedObject();
+                Marshal.WriteInt16(record, 86, 16);
+                Marshal.WriteIntPtr(record, 96, IntPtr.Add(record, 112));
+                Marshal.WriteInt64(record, 112, unchecked((long)key));
+                Marshal.WriteInt32(record, 120, unchecked((int)flags));
+                OnEventRecord(record);
+            }
+            finally { pin.Free(); }
+        }
+
+        // DxgKrnl Present (184) v1 as measured with TDH on x64: hContext u32 @0, hWindow pointer @4, 44 bytes.
+        internal void Kernel184(uint pid, long ticks, long hwnd, byte version = 1, ushort length = 44)
+        {
+            var data = new byte[160];
+            BitConverter.GetBytes((ushort)0x40).CopyTo(data, 4); // EVENT_HEADER_FLAG_64_BIT_HEADER
+            BitConverter.GetBytes(pid).CopyTo(data, 12);
+            BitConverter.GetBytes(ticks).CopyTo(data, 16);
+            DxgKrnlProviderGuid.ToByteArray().CopyTo(data, 24);
+            data[40] = 184;
+            data[42] = version;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                IntPtr record = pin.AddrOfPinnedObject();
+                Marshal.WriteInt16(record, 86, unchecked((short)length));
+                Marshal.WriteIntPtr(record, 96, IntPtr.Add(record, 112));
+                Marshal.WriteInt32(record, 112, 0x1234);
+                Marshal.WriteInt64(record, 116, hwnd);
+                OnEventRecord(record);
+            }
+            finally { pin.Free(); }
+        }
     }
 }
 
@@ -1206,6 +1250,167 @@ class Checks
         Check(samples > 50 && exact == samples, "60 FPS delivered in " + (3 * FpsTracker.MsFlushTimerMs) + " ms batches reads 57-63 in every sample (" + exact + "/" + samples + ")");
     }
 
+    sealed class FrameStream
+    {
+        public long Next, Period, End;
+        public Action<long> Emit;
+        public FrameStream(long start, long period, long end, Action<long> emit) { Next = start; Period = period; End = end; Emit = emit; }
+    }
+
+    // Emits every stream's frames in time order, as ETW delivers them.
+    static void RunStreams(params FrameStream[] streams)
+    {
+        while (true)
+        {
+            FrameStream pick = null;
+            foreach (var s in streams)
+                if (s.Next < s.End && (pick == null || s.Next < pick.Next)) pick = s;
+            if (pick == null) return;
+            pick.Emit(pick.Next);
+            pick.Next += pick.Period;
+        }
+    }
+
+    // T-2 (KI-2) and T-1 (KI-1, KI-3): frames are attributed to windows through the DxgKrnl 184 hWindow field.
+    // Streams go through OnEventRecord, the same entry point as live ETW.
+    static void FpsWindowChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        long f = Stopwatch.Frequency, t0 = 10 * f;
+        const uint Game = 100u, Other = 200u;
+        const long W = 0x1000, W2 = 0x2000, Child = 0x1100, OtherApp = 0x3000, Dialog = 0x1300;
+        var failures = new System.Collections.Generic.List<string>();
+        Action<bool, string> soft = (ok, name) => { if (ok) passed++; else failures.Add(name); };
+        var applyFg = typeof(FpsTracker).GetMethod("ApplyForeground", bf);
+        var rootHook = typeof(FpsTracker).GetField("RootOfHook", bf);
+        Func<long, FpsTracker> make = fgHwnd =>
+        {
+            var t = new FpsTracker(Game);
+            if (applyFg != null) applyFg.Invoke(t, new object[] { Game, new IntPtr(fgHwnd) });
+            if (rootHook != null)
+                rootHook.SetValue(t, (Func<IntPtr, IntPtr>)(h => h.ToInt64() == Child ? new IntPtr(W) : h));
+            return t;
+        };
+        Func<FpsTracker, float> smoothedMs = t => (float)typeof(FpsTracker).GetField("_smoothedFrameTimeMs", bf).GetValue(t);
+        Func<int, int, int, bool> within = (v, lo, hi) => v >= lo && v <= hi;
+        soft(applyFg != null && rootHook != null, "window attribution seams exist (ApplyForeground, RootOfHook)");
+
+        // --- T-2: same PID, two windows ---
+        var a = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => a.Kernel184(Game, ts, W)));
+        int v1 = a.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v1, 34, 36), "T-2 one window at 35 FPS reads 34-36 (" + v1 + ")");
+
+        var b = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => b.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => b.Kernel184(Game, ts, W2)));
+        int v2 = b.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v2, 34, 36), "T-2 two windows of one PID at 35+35 FPS read 34-36, not 70 (" + v2 + ")");
+        float ms2 = smoothedMs(b);
+        soft(ms2 >= 27f && ms2 <= 30f, "T-2 frametime of the foreground window stays ~28.6 ms, not ~14 ms (" + ms2.ToString("0.0") + ")");
+
+        var c = make(Dialog);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => c.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => c.Kernel184(Game, ts, W2)));
+        int v3 = c.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v3, 34, 36), "T-2 two windows of the foreground PID, neither in front, read one stream 34-36 (" + v3 + ")");
+
+        var d = make(W);
+        RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => d.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 200, f / 100, t0 + 6 * f, ts => d.Kernel184(Game, ts, W2)));
+        int v4 = d.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v4, 29, 31), "T-2 foreground window 30 FPS next to a 100 FPS second window reads 29-31 (" + v4 + ")");
+
+        var e = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => e.PresentFrom(Game, ts, 0xAAUL)),
+                   new FrameStream(t0 + f / 5000, f / 60, t0 + 6 * f, ts => e.Kernel184(Game, ts, W)));
+        int v5 = e.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v5, 59, 61), "T-2 the same 60 frames seen by DXGI and 184 are counted once (" + v5 + ")");
+
+        var g0 = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => g0.Kernel184(Game, ts, 0)));
+        int v6 = g0.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v6, 34, 36), "T-2 foreground PID with hWindow=0 still counts (Astra: no unconditional HWND=0 reject) (" + v6 + ")");
+
+        var r = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 3 * f, ts => r.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + 6 * f, f / 60, t0 + 8 * f, ts => r.Kernel184(Game, ts, W)));
+        int v7 = r.ComputeCurrentFps(t0 + 8 * f, f);
+        soft(within(v7, 59, 61), "T-2 same HWND resumes after 3 s silence at 60 FPS (" + v7 + ")");
+
+        // --- T-1: window owner and render process differ (KI-3) ---
+        var s = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => s.Kernel184(Other, ts, W)));
+        int v8 = s.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v8, 59, 61), "T-1 another process presenting into the foreground window reads 59-61 (" + v8 + ")");
+
+        var ch = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => ch.Kernel184(Other, ts, Child)));
+        int v9 = ch.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v9, 59, 61), "T-1 another process presenting into a child of the foreground window reads 59-61 (" + v9 + ")");
+
+        var ov = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => ov.PresentFrom(Game, ts, 0xAAUL)),
+                   new FrameStream(t0 + f / 5000, f / 60, t0 + 6 * f, ts => ov.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 400, f / 123, t0 + 6 * f, ts => ov.Kernel184(Other, ts, 0)));
+        int v10 = ov.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v10, 59, 61), "T-1 a 123 FPS overlay in another PID with hWindow=0 is ignored (RDR2 SocialClubHelper) (" + v10 + ")");
+
+        var oa = make(W);
+        RunStreams(new FrameStream(t0, f / 144, t0 + 6 * f, ts => oa.Kernel184(Other, ts, OtherApp)));
+        int v11 = oa.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(v11 == -1, "T-1 another application's own window is not attributed (" + v11 + ")");
+
+        var bad = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 3 * f, ts => bad.Kernel184(Other, ts, W, 2)),
+                   new FrameStream(t0 + 3 * f, f / 60, t0 + 6 * f, ts => bad.Kernel184(Other, ts, W, 1, 40)));
+        int v12 = bad.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(v12 == -1, "T-1 hWindow is read only from 184 v1 with the measured 44-byte payload (" + v12 + ")");
+
+        // --- T-1: helper surface lock (KI-1, P1-5) ---
+        long game = f / 120, helper = f / 60;
+        int cells = 0, badCells = 0; string badList = "";
+        for (int stall = 260; stall <= 1480; stall += 60)
+            for (int phase = 0; phase < 10; phase++)
+            {
+                var p = make(W);
+                long warm = t0 + 2 * f, stallStart = warm, resume = stallStart + stall * f / 1000, end = resume + 2 * f;
+                long hStart = stallStart + f / 20 + phase * helper / 10;
+                RunStreams(new FrameStream(t0, game, warm, ts => { p.PresentFrom(Game, ts, 0x6A11UL); p.Kernel184(Game, ts + f / 5000, W); }),
+                           new FrameStream(hStart, helper, end, ts => { p.PresentFrom(Game, ts, 0x4E1FUL); p.Kernel184(Game, ts + f / 5000, 0); }),
+                           new FrameStream(resume, game, end, ts => { p.PresentFrom(Game, ts, 0x6A11UL); p.Kernel184(Game, ts + f / 5000, W); }));
+                int v = p.ComputeCurrentFps(end, f);
+                cells++;
+                if (!within(v, 110, 130)) { badCells++; if (badList.Length < 200) badList += stall + "/" + phase + "=" + v + " "; }
+            }
+        soft(badCells == 0, "T-1 P1-5 120 FPS game returns after a 260-1480 ms stall next to a 60 FPS helper: " + (cells - badCells) + "/" + cells + " " + badList);
+
+        var st = make(W);
+        long sStart = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, sStart, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(sStart + f / 20, helper, sStart + 3 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
+        int v13 = st.ComputeCurrentFps(sStart + 25 * f / 10, f);
+        soft(!within(v13, 55, 65), "T-1 during a 3 s game stall the 60 FPS helper is not shown as the game (" + v13 + ")");
+
+        var lr = make(W);
+        long lStop = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, lStop, ts => { lr.PresentFrom(Game, ts, 0x6A11UL); lr.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(lStop + f / 20, helper, lStop + 14 * f, ts => { lr.PresentFrom(Game, ts, 0x4E1FUL); lr.Kernel184(Game, ts + f / 5000, 0); }));
+        int v14 = lr.ComputeCurrentFps(lStop + 14 * f, f);
+        soft(within(v14, 59, 61), "T-1 when the window stream stops for good, the same-PID hWindow=0 stream counts again after the hold (" + v14 + ")");
+
+        var dg = make(W);
+        long dStop = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, dStop, ts => { dg.PresentFrom(Game, ts, 0x6A11UL); dg.Kernel184(Game, ts + f / 5000, W); }));
+        if (applyFg != null) applyFg.Invoke(dg, new object[] { Game, new IntPtr(Dialog) });
+        RunStreams(new FrameStream(dStop + f / 20, helper, dStop + 2 * f, ts => { dg.PresentFrom(Game, ts, 0x4E1FUL); dg.Kernel184(Game, ts + f / 5000, 0); }));
+        int v15 = dg.ComputeCurrentFps(dStop + 2 * f, f);
+        soft(within(v15, 59, 61), "T-1 a new foreground window of the same PID releases the hold at once (" + v15 + ")");
+
+        if (failures.Count > 0)
+            throw new Exception("FpsWindowChecks " + failures.Count + " failed:\n  " + string.Join("\n  ", failures.ToArray()));
+    }
+
     // NVML faults inside nvml.dll if called while PnP removes the NVIDIA adapter (measured, uncatchable AV).
     // Only a QUERYREMOVE on an open device handle arrives before the driver stops.
     static void NvidiaRemovalChecks()
@@ -1332,6 +1537,7 @@ class Checks
         NvidiaReturnChecks();
         SnapshotSkipChecks();
         FpsTierReturnChecks();
+        FpsWindowChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
