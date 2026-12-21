@@ -947,7 +947,7 @@ class Checks
         var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
         Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
         set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
-        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]); set("_pendTicks", new long[7 * 128]); set("_pendCount", new int[7]); set("_pendBase", new long[7]); set("_pendKey", new ulong[7]); set("_pendMixed", new bool[7]);
         set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
         set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
         set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
@@ -1228,7 +1228,7 @@ class Checks
         var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
         Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
         set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
-        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]); set("_pendTicks", new long[7 * 128]); set("_pendCount", new int[7]); set("_pendBase", new long[7]); set("_pendKey", new ulong[7]); set("_pendMixed", new bool[7]);
         set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
         set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
         set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
@@ -3137,7 +3137,7 @@ class Checks
                         typeof(FpsTracker).GetField("_frameTimesMs", bf).SetValue(ft, new float[60]);
                         typeof(FpsTracker).GetField("_lowBuf", bf).SetValue(ft, new float[256]);
                         typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
-                        typeof(FpsTracker).GetField("_tierLastTicks", bf).SetValue(ft, new long[7]);
+                        typeof(FpsTracker).GetField("_tierLastTicks", bf).SetValue(ft, new long[7]); typeof(FpsTracker).GetField("_pendTicks", bf).SetValue(ft, new long[7 * 128]); typeof(FpsTracker).GetField("_pendCount", bf).SetValue(ft, new int[7]); typeof(FpsTracker).GetField("_pendBase", bf).SetValue(ft, new long[7]); typeof(FpsTracker).GetField("_pendKey", bf).SetValue(ft, new ulong[7]); typeof(FpsTracker).GetField("_pendMixed", bf).SetValue(ft, new bool[7]);
                         typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[16]);
                         typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfTotalHits", bf).SetValue(ft, new int[16]);

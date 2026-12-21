@@ -70,6 +70,17 @@ namespace TempPulse
         // window, 6=DxgKrnl184 of another process into the foreground window.
         private readonly long[] _tierLastTicks = new long[7];
 
+        // KI-8: while the active tier may still resume (up to freq/3), a lower tier's frames are held back. They are
+        // real frames of the foreground process, so a tier that then takes over counts the ones it presented since
+        // the last accepted frame; otherwise the FPS window keeps a ~333 ms hole (60 Hz read as 35 for ~0.48 s).
+        // Per tier, tied to the last accepted frame, one surface only (two surfaces are not summed).
+        private const int PendingCap = 128;
+        private readonly long[] _pendTicks = new long[7 * PendingCap];
+        private readonly int[] _pendCount = new int[7];
+        private readonly long[] _pendBase = new long[7];
+        private readonly ulong[] _pendKey = new ulong[7];
+        private readonly bool[] _pendMixed = new bool[7];
+
         // Window attribution (T-1, T-2). Measured on real games (Roblox, 3DMark DX12, RDR2, Minecraft, CS 1.6):
         // the game's 184 events carry the foreground window in hWindow and count the same frames as DXGI,
         // while overlays and helpers in other processes carry hWindow=0.
@@ -369,7 +380,25 @@ namespace TempPulse
             _lastInputTick = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
+            for (int i = 0; i < _pendCount.Length; i++) _pendCount[i] = 0;
             ResetSurfaceTrackingLocked();
+        }
+
+        private void HoldPendingLocked(int tier, long frameQpc, ulong surfaceKey)
+        {
+            if (_pendCount[tier] == 0 || _pendBase[tier] != _lastFrameQpc)
+            {
+                _pendBase[tier] = _lastFrameQpc;
+                _pendCount[tier] = 0;
+                _pendKey[tier] = surfaceKey;
+                _pendMixed[tier] = false;
+            }
+            else if (_pendKey[tier] != surfaceKey)
+            {
+                _pendMixed[tier] = true;
+            }
+            _pendTicks[tier * PendingCap + (_pendCount[tier] % PendingCap)] = frameQpc;
+            _pendCount[tier]++;
         }
 
         private void RefreshForegroundPid()
@@ -994,6 +1023,7 @@ namespace TempPulse
             _lastFrameQpc = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
+            for (int i = 0; i < _pendCount.Length; i++) _pendCount[i] = 0;
         }
 
         // Lower rank = preferred: the foreground process's window, then DXGI, D3D9, DxgKrnl 184 and 171 of the
@@ -1032,6 +1062,7 @@ namespace TempPulse
                 _tierLastTicks[tier] = frameQpc;
 
                 long tierSwitchPrevTick = 0;
+                bool countPending = false;
                 if (_activeTier != tier)
                 {
                     // Prefer the runtime, but sparse runtime helper presents (e.g. 4 Hz)
@@ -1047,16 +1078,32 @@ namespace TempPulse
                                 // The foreground window is what the user sees: a slow window (4 Hz) is read as
                                 // slow, not replaced by a faster stream of the process. Only its stop releases it.
                                 if (_activeTier == WindowTier)
+                                {
+                                    HoldPendingLocked(tier, frameQpc, surfaceKey);
                                     return 0f;
+                                }
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
                                 if (!(runtimeSparse && kernelSteady))
+                                {
+                                    HoldPendingLocked(tier, frameQpc, surfaceKey);
                                     return 0f;
+                                }
                             }
                             else if (prevThisTier == 0 || (frameQpc - prevThisTier) > (freq / 12))
                             {
+                                HoldPendingLocked(tier, frameQpc, surfaceKey);
                                 return 0f;
                             }
+                        }
+                        else
+                        {
+                            // KI-8: this tier streamed while the stopped tier could still resume; its held frames
+                            // since the last accepted frame are counted (same surface, ending at its previous frame).
+                            int pc = _pendCount[tier];
+                            countPending = pc > 0 && !_pendMixed[tier] && _pendKey[tier] == surfaceKey &&
+                                _pendBase[tier] == _lastFrameQpc && prevThisTier > 0 &&
+                                _pendTicks[tier * PendingCap + ((pc - 1) % PendingCap)] == prevThisTier;
                         }
                     }
                     _activeTier = tier;
@@ -1088,6 +1135,22 @@ namespace TempPulse
 
                 if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
                     ResetFrameBuffersOnlyLocked();
+
+                if (countPending && tierSwitchPrevTick > 0 && _lastFrameQpc > 0)
+                {
+                    int pc = _pendCount[tier];
+                    int start = pc > PendingCap ? pc - PendingCap : 0;
+                    for (int k = start; k < pc; k++)
+                    {
+                        long t = _pendTicks[tier * PendingCap + (k % PendingCap)];
+                        if (t <= _lastFrameQpc || t >= frameQpc) continue;
+                        _frameTicks[_frameHead] = t;
+                        _frameHead = (_frameHead + 1) % _frameTicks.Length;
+                        if (_frameCount < _frameTicks.Length) _frameCount++;
+                        _lastFrameQpc = t;
+                    }
+                }
+                _pendCount[tier] = 0;
 
                 bool skipDt = overridePrevTick == -1 || (overridePrevTick == 0 && tierSwitchPrevTick == -1);
                 long prevTick = overridePrevTick > 0 ? overridePrevTick : (tierSwitchPrevTick > 0 ? tierSwitchPrevTick : _lastFrameQpc);
