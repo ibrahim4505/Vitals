@@ -1426,12 +1426,19 @@ class Checks
             long per = f / 60;
             string got = "";
             bool ok8 = true;
+            int offFrames = 0, firstOff = -1, lastOff = -1, minOff = 9999;
             for (int i = 0; i < 840; i++)
             {
                 long ts = t0 + i * per;
                 if (i < 120) k8.Kernel184(Game, ts, W);
                 else if (variant == 0) k8.Kernel184(Game, ts, 0);
                 else k8.PresentFrom(Game, ts, 0x6A11UL);
+                // Astra 17:36 / Orion 17:03: every sample through the switch, not only the four points.
+                if (i >= 60)
+                {
+                    int ev = k8.ComputeCurrentFps(ts, f);
+                    if (!within(ev, 59, 61)) { offFrames++; if (firstOff < 0) firstOff = i; lastOff = i; if (ev < minOff) minOff = ev; }
+                }
                 if (i == 119 || i == 359 || i == 659 || i == 839)
                 {
                     int v = k8.ComputeCurrentFps(ts, f);
@@ -1440,6 +1447,22 @@ class Checks
                 }
             }
             soft(ok8, "KI-8 window stream continues as " + (variant == 0 ? "184 hWindow=0" : "DXGI only") + " in the same PID: 60 at frames 119/359/659/839 (" + got.Trim() + ")");
+            soft(offFrames == 0, "KI-8 " + (variant == 0 ? "184 hWindow=0" : "DXGI only") + " every sample from frame 60 to 839 reads 60 through the switch (" + offFrames + " off, frames " + firstOff + "-" + lastOff + ", min " + (offFrames > 0 ? minOff : 60) + ")");
+        }
+        {
+            // Guard for the KI-8 switch: two DXGI swapchains of the PID waiting while the window stream ends
+            // (game 0x6A11 and a helper 0x4E1F, both 60 Hz) must not be summed at the takeover.
+            var k8b = make(W);
+            long per = f / 60;
+            int maxB = 0;
+            for (int i = 0; i < 840; i++)
+            {
+                long ts = t0 + i * per;
+                if (i < 120) k8b.Kernel184(Game, ts, W);
+                else { k8b.PresentFrom(Game, ts, 0x6A11UL); k8b.PresentFrom(Game, ts + per / 2, 0x4E1FUL); }
+                if (i >= 60) { int bv = k8b.ComputeCurrentFps(ts, f); if (bv > maxB) maxB = bv; }
+            }
+            soft(maxB <= 61, "KI-8 two DXGI swapchains waiting at the switch are not summed (max " + maxB + ")");
         }
 
         // KI-9: the game (foreground PID) and a helper in another PID both present 60 Hz into the same HWND,
