@@ -996,11 +996,12 @@ namespace TempPulse
             _lowDirty = false;
         }
 
-        // Lower rank = preferred: the foreground process's window, then another process's frames into that
-        // window, then DXGI, D3D9, DxgKrnl 184 and 171 of the foreground process.
+        // Lower rank = preferred: the foreground process's window, then DXGI, D3D9, DxgKrnl 184 and 171 of the
+        // foreground process, and last another process's frames into the foreground window. Any own stream
+        // outranks a foreign producer; the foreign one counts when the own process has stopped or is sparse.
         private static int TierRank(int tier)
         {
-            return tier == WindowTier ? 0 : tier == ForeignWindowTier ? 1 : tier + 1;
+            return tier == WindowTier ? 0 : tier == ForeignWindowTier ? 5 : tier;
         }
 
         private static bool IsWindowTier(int tier)
@@ -1045,7 +1046,7 @@ namespace TempPulse
                             {
                                 // The foreground window is what the user sees: a slow window (4 Hz) is read as
                                 // slow, not replaced by a faster stream of the process. Only its stop releases it.
-                                if (IsWindowTier(_activeTier))
+                                if (_activeTier == WindowTier)
                                     return 0f;
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
