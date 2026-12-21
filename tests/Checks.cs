@@ -1413,6 +1413,54 @@ class Checks
         int v15 = dg.ComputeCurrentFps(dStop + 2 * f, f);
         soft(within(v15, 59, 61), "T-1 a new foreground window of the same PID releases the hold at once (" + v15 + ")");
 
+        // --- Astra 2ed070e audit: KI-8 (source switch blanks the HUD) and KI-9 (two producers, one HWND) ---
+        // KI-8: 60 Hz, 120 frames 184 into the foreground window, then 720 frames of the same PID as 184 hWindow=0
+        // or as DXGI 42 only. No helper. Sampled at frames 119/359/659/839, as Astra did.
+        for (int variant = 0; variant < 2; variant++)
+        {
+            var k8 = make(W);
+            long per = f / 60;
+            string got = "";
+            bool ok8 = true;
+            for (int i = 0; i < 840; i++)
+            {
+                long ts = t0 + i * per;
+                if (i < 120) k8.Kernel184(Game, ts, W);
+                else if (variant == 0) k8.Kernel184(Game, ts, 0);
+                else k8.PresentFrom(Game, ts, 0x6A11UL);
+                if (i == 119 || i == 359 || i == 659 || i == 839)
+                {
+                    int v = k8.ComputeCurrentFps(ts, f);
+                    got += v + " ";
+                    if (!within(v, 59, 61)) ok8 = false;
+                }
+            }
+            soft(ok8, "KI-8 window stream continues as " + (variant == 0 ? "184 hWindow=0" : "DXGI only") + " in the same PID: 60 at frames 119/359/659/839 (" + got.Trim() + ")");
+        }
+
+        // KI-9: the game (foreground PID) and a helper in another PID both present 60 Hz into the same HWND,
+        // half a frame apart, for 14 s. One producer is counted.
+        var k9 = make(W);
+        long p60 = f / 60;
+        RunStreams(new FrameStream(t0, p60, t0 + 14 * f, ts => k9.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + p60 / 2, p60, t0 + 14 * f, ts => k9.Kernel184(Other, ts, W)));
+        string got9 = ""; bool ok9 = true;
+        foreach (long at in new long[] { t0 + 2 * f, t0 + 6 * f, t0 + 10 * f, t0 + 14 * f })
+        {
+            int v = k9.ComputeCurrentFps(at, f);
+            got9 += v + " ";
+            if (!within(v, 59, 61)) ok9 = false;
+        }
+        soft(ok9, "KI-9 game and another PID presenting 60+60 into one HWND read 60, not 120 (" + got9.Trim() + ")");
+
+        // KI-9 variant: the same, but into a child of the foreground window from another PID.
+        var k9c = make(W);
+        RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => k9c.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + p60 / 2, p60, t0 + 6 * f, ts => k9c.Kernel184(Other, ts, W)),
+                   new FrameStream(t0 + p60 / 4, p60, t0 + 6 * f, ts => k9c.Kernel184(Other + 1, ts, Child)));
+        int v9c = k9c.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v9c, 59, 61), "KI-9 three producers (game, helper, child view) at 60 each read 60 (" + v9c + ")");
+
         if (failures.Count > 0)
             throw new Exception("FpsWindowChecks " + failures.Count + " failed:\n  " + string.Join("\n  ", failures.ToArray()));
     }
