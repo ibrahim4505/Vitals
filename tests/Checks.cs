@@ -1530,6 +1530,15 @@ class Checks
             int rl3 = l3.ComputeCurrentFps(t0 + 6 * f, f);
             soft(within(rl3, 59, 61), "L3 foreign 30 into the window next to own DXGI 60 reads 60 (" + rl3 + ")");
 
+            // Orion T-3 #4: DXGI 42 then 184 1 ms later for the same frame, one PID, 35 Hz, 30 s.
+            // The switch from DXGI to the window tier must not report the same frame as a second raw interval.
+            var dup = make(W);
+            int intervals = 0;
+            dup.RawFrameRecorded = (pid, ms) => { intervals++; };
+            long p35 = f / 35;
+            RunStreams(new FrameStream(t0, p35, t0 + 1050 * p35, ts => { dup.PresentFrom(Game, ts, 0x6A11UL); dup.Kernel184(Game, ts + f / 1000, W); }));
+            soft(intervals == 1049, "Orion #4 1050 frames seen by DXGI and 184 report 1049 raw intervals, the tier switch adds none (" + intervals + ")");
+
             // Sparse foreground window next to a fast same-PID window: the foreground window is read (T-2 rule).
             foreach (int hz in new int[] { 4, 6, 8 })
             {
