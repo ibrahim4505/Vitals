@@ -66,8 +66,9 @@ namespace TempPulse
         private int _activeTier;
         private long _lastInputTick;
         internal volatile string LastFpsGap;
-        // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171, 5=DxgKrnl184 whose hWindow is the foreground window.
-        private readonly long[] _tierLastTicks = new long[6];
+        // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171, 5=DxgKrnl184 of the foreground process into the foreground
+        // window, 6=DxgKrnl184 of another process into the foreground window.
+        private readonly long[] _tierLastTicks = new long[7];
 
         // Window attribution (T-1, T-2). Measured on real games (Roblox, 3DMark DX12, RDR2, Minecraft, CS 1.6):
         // the game's 184 events carry the foreground window in hWindow and count the same frames as DXGI,
@@ -76,6 +77,8 @@ namespace TempPulse
         // the count back from a helper surface within two frames (KI-1, P1-5). There is no hold while the
         // window is silent: a game that goes on presenting through another source keeps its count (KI-8).
         internal const int WindowTier = 5;
+        // 184 into the foreground window from another process (split renderer, KI-3).
+        internal const int ForeignWindowTier = 6;
         private volatile IntPtr _foregroundHwnd;
         private volatile int _foregroundGen;
         private readonly long[] _rootKeys = new long[8];
@@ -403,6 +406,7 @@ namespace TempPulse
                     // Same process, another window in front (dialog, launcher page): keep the history,
                     // and let the process's other surfaces take over at once from the old window's tier.
                     _tierLastTicks[WindowTier] = 0;
+                    _tierLastTicks[ForeignWindowTier] = 0;
                 }
                 _foregroundHwnd = hwnd;
                 _foregroundGen++;
@@ -693,7 +697,9 @@ namespace TempPulse
                         // One surface per (producer process, window): the root and its child views, and two
                         // processes presenting into the same window, are separate surfaces; one is counted (KI-9).
                         // HWNDs carry 32 significant bits, so the producer PID fits in the upper half.
-                        tier = WindowTier;
+                        // The foreground process's own frames rank above another producer's in the same window:
+                        // a foreign producer counts only while the own process presents nothing there (KI-3).
+                        tier = ownPid ? WindowTier : ForeignWindowTier;
                         framePid = targetPid;
                         windowGen = gen;
                         surfaceKey = (hWindow & 0xFFFFFFFFUL) | ((ulong)evPid << 32);
@@ -990,24 +996,30 @@ namespace TempPulse
             _lowDirty = false;
         }
 
-        // Lower rank = preferred. The foreground window's own presents come first.
+        // Lower rank = preferred: the foreground process's window, then another process's frames into that
+        // window, then DXGI, D3D9, DxgKrnl 184 and 171 of the foreground process.
         private static int TierRank(int tier)
         {
-            return tier == WindowTier ? 0 : tier;
+            return tier == WindowTier ? 0 : tier == ForeignWindowTier ? 1 : tier + 1;
+        }
+
+        private static bool IsWindowTier(int tier)
+        {
+            return tier == WindowTier || tier == ForeignWindowTier;
         }
 
         internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u, int windowGen = -1)
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
                 return 0f;
-            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > WindowTier) return 0f;
+            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > ForeignWindowTier) return 0f;
             float rawFrameMs = 0f;
             lock (_lock)
             {
                 if (_foregroundPid == 0 || processId != _foregroundPid)
                     return 0f;
                 // A window frame judged against a foreground window that has since changed is dropped.
-                if (tier == WindowTier && windowGen != _foregroundGen)
+                if (IsWindowTier(tier) && windowGen != _foregroundGen)
                     return 0f;
 
                 // Never let delayed events change the selected source or surface.
@@ -1031,6 +1043,10 @@ namespace TempPulse
                         {
                             if (TierRank(tier) > TierRank(_activeTier))
                             {
+                                // The foreground window is what the user sees: a slow window (4 Hz) is read as
+                                // slow, not replaced by a faster stream of the process. Only its stop releases it.
+                                if (IsWindowTier(_activeTier))
+                                    return 0f;
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
                                 if (!(runtimeSparse && kernelSteady))
