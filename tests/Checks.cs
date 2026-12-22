@@ -43,6 +43,50 @@ namespace TempPulse
             }
             finally { pin.Free(); }
         }
+
+        // DXGI Present_Start from any process (key = pIDXGISwapChain).
+        internal void PresentFrom(uint pid, long ticks, ulong key, uint flags = 0)
+        {
+            var data = new byte[128];
+            BitConverter.GetBytes(pid).CopyTo(data, 12);
+            BitConverter.GetBytes(ticks).CopyTo(data, 16);
+            DxgiProviderGuid.ToByteArray().CopyTo(data, 24);
+            data[40] = 42;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                IntPtr record = pin.AddrOfPinnedObject();
+                Marshal.WriteInt16(record, 86, 16);
+                Marshal.WriteIntPtr(record, 96, IntPtr.Add(record, 112));
+                Marshal.WriteInt64(record, 112, unchecked((long)key));
+                Marshal.WriteInt32(record, 120, unchecked((int)flags));
+                OnEventRecord(record);
+            }
+            finally { pin.Free(); }
+        }
+
+        // DxgKrnl Present (184) v1 as measured with TDH on x64: hContext u32 @0, hWindow pointer @4, 44 bytes.
+        internal void Kernel184(uint pid, long ticks, long hwnd, byte version = 1, ushort length = 44)
+        {
+            var data = new byte[160];
+            BitConverter.GetBytes((ushort)0x40).CopyTo(data, 4); // EVENT_HEADER_FLAG_64_BIT_HEADER
+            BitConverter.GetBytes(pid).CopyTo(data, 12);
+            BitConverter.GetBytes(ticks).CopyTo(data, 16);
+            DxgKrnlProviderGuid.ToByteArray().CopyTo(data, 24);
+            data[40] = 184;
+            data[42] = version;
+            var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try
+            {
+                IntPtr record = pin.AddrOfPinnedObject();
+                Marshal.WriteInt16(record, 86, unchecked((short)length));
+                Marshal.WriteIntPtr(record, 96, IntPtr.Add(record, 112));
+                Marshal.WriteInt32(record, 112, 0x1234);
+                Marshal.WriteInt64(record, 116, hwnd);
+                OnEventRecord(record);
+            }
+            finally { pin.Free(); }
+        }
     }
 }
 
@@ -360,6 +404,15 @@ class Checks
                 "Vitals build".PadRight(23) + build + "\r\n\r\nWindows", StringComparison.Ordinal), "English build header");
             Check(!text.Contains("SECRET"), "exclude computer name, subtitle and drive identifiers");
             Check(text.Contains("NVML (D3/Sleeping)") && text.Contains("SLEEPING"), "sleep is not sensor failure");
+            // Wake hold in D0 (Astra 25c2de1 audit): not reported as sleep, not as a read error, no error diagnosis.
+            s.Gpu.SetUnavailable("GPU uyanıyor");
+            string waking = HardwareReport.Format(s, new ReportState { Modules = 2, Sources = ReportGpu.NVML, PowerState = 1,
+                GpuDiag = "nvml-rc=999" }, "10 (build 19045)");
+            Check(waking.Contains("UNAVAILABLE (waking)") && !waking.Contains("SLEEPING") && !waking.Contains("nvml-rc=999"),
+                "GPU wake hold is reported as waking");
+            Check(!waking.Contains("Check sensor support for this GPU") && waking.Contains("GPU is waking"),
+                "GPU wake hold note is not a sensor-support diagnosis");
+            s.Gpu.SetUnavailable("Uyku modunda");
             Check(text.Contains("OK (PawnIO)") && !text.Contains("ESTIMATED"), "hardware CPU power");
             Check(text.Contains("UNAVAILABLE (smbus=no-readable-dimm, slots=0)"), "RAM status and slots");
             Check(text.Contains("UNAVAILABLE (pch=open-error-5)"), "PCH driver status");
@@ -682,6 +735,900 @@ class Checks
         Check(!UpdateChecker.IsValidPe64(fakePe), "reject corrupt binary");
     }
 
+    static NativeSensorEngine.DisplayAdapter Adapter(string id, string name, int power, uint problem = 0, int bus = -1)
+    {
+        return new NativeSensorEngine.DisplayAdapter { InstanceId = id, Name = name, Power = power, Problem = problem, Bus = bus };
+    }
+
+    // Startup must not wake an Optimus dGPU that Windows already reports in D1..D3 (measured on FX506HM:
+    // WMI Win32_VideoController and nvmlInit_v2 both moved the GPU from D3 to D0).
+    static void OptimusStartupChecks()
+    {
+        const string Nv = @"PCI\VEN_10DE&DEV_2520&SUBSYS_16F21043&REV_A1\4&f03c69c&0&0008";
+        const string Nv2 = @"PCI\VEN_10DE&DEV_2786&SUBSYS_00000000&REV_A1\4&1&0&0010";
+        const string Intel = @"PCI\VEN_8086&DEV_9A68&SUBSYS_16F21043&REV_01\3&11583659&0&10";
+        const string Amd = @"PCI\VEN_1002&DEV_7480&SUBSYS_00000000&REV_C7\4&2&0&0008";
+        var optimusD3 = new[] { Adapter(Intel, "Intel(R) UHD Graphics", 1), Adapter(Nv, "NVIDIA GeForce RTX 3060 Laptop GPU", 4, 0, 1) };
+
+        Check(NativeSensorEngine.FindSingleNvidia(optimusD3) == 1, "single NVIDIA adapter found among iGPU + dGPU");
+        Check(NativeSensorEngine.FindSingleNvidia(new[] { Adapter(Intel, "Intel", 1) }) == -1, "no NVIDIA adapter");
+        Check(NativeSensorEngine.FindSingleNvidia(new[] { Adapter(Nv, "A", 1), Adapter(Nv2, "B", 1) }) == -1, "two NVIDIA adapters are never guessed");
+        Check(NativeSensorEngine.FindSingleNvidia(null) == -1, "null adapter list");
+
+        Check(NativeSensorEngine.ShouldDeferNvidiaInit(false, optimusD3), "laptop dGPU in D3 defers NVML/NVAPI");
+        foreach (int p in new[] { 2, 3 })
+            Check(NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", p) }), "laptop dGPU in D" + (p - 1) + " defers");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 1) }), "awake D0 dGPU starts NVML immediately");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 0) }), "unknown power keeps the previous immediate start");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(true, new[] { Adapter(Nv, "NVIDIA", 4) }), "desktop never defers");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Intel, "Intel", 1), Adapter(Nv, "NVIDIA", 4, 43) }), "stopped adapter (code 43) keeps the Windows GPU path");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Nv, "A", 4), Adapter(Nv2, "B", 4) }), "dual NVIDIA in D3 keeps the previous start");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new[] { Adapter(Amd, "AMD Radeon RX 7600S", 4), Adapter(Intel, "Intel", 1) }), "non-NVIDIA dGPU never takes the NVIDIA path");
+        Check(!NativeSensorEngine.ShouldDeferNvidiaInit(false, new NativeSensorEngine.DisplayAdapter[0]), "empty inventory");
+
+        Check(NativeSensorEngine.CleanNvidiaName("NVIDIA GeForce RTX 3060 Laptop GPU") == "GeForce RTX 3060 Laptop GPU", "CM name matches the NVML display name");
+        Check(NativeSensorEngine.CleanNvidiaName("  ") == "GPU" && NativeSensorEngine.CleanNvidiaName(null) == "GPU", "empty CM name falls back to GPU");
+        Check(NativeSensorEngine.CleanDeviceDescription("@oem63.inf,%nvidia_dev.2520%;NVIDIA GeForce RTX 3060 Laptop GPU") == "NVIDIA GeForce RTX 3060 Laptop GPU", "indirect DeviceDesc string resolved");
+        Check(NativeSensorEngine.CleanDeviceDescription("Intel(R) UHD Graphics\0") == "Intel(R) UHD Graphics", "plain DeviceDesc kept");
+        Check(NativeSensorEngine.CleanDeviceDescription("@oem63.inf,%key%") == "" && NativeSensorEngine.CleanDeviceDescription(null) == "", "unresolvable DeviceDesc is empty");
+
+        Check(NativeSensorEngine.ProblemFromStatus(0, 0x01806400, 43) == 43, "DN_HAS_PROBLEM reports the problem code");
+        Check(NativeSensorEngine.ProblemFromStatus(0, 0x0180600A, 43) == 0, "no DN_HAS_PROBLEM means code 0 like WMI");
+        Check(NativeSensorEngine.ProblemFromStatus(13, 0x400, 22) == 0, "failed status query is not a problem code");
+
+        byte[] pd = new byte[64];
+        BitConverter.GetBytes(4).CopyTo(pd, 4);
+        Check(NativeSensorEngine.PowerStateFromData(pd, 0, 3, 56) == 4, "CM_POWER_DATA D3");
+        Check(NativeSensorEngine.PowerStateFromData(pd, 13, 3, 56) == 0 && NativeSensorEngine.PowerStateFromData(pd, 0, 1, 56) == 0 &&
+              NativeSensorEngine.PowerStateFromData(pd, 0, 3, 4) == 0, "failed, wrong-type or short power data is unknown");
+        BitConverter.GetBytes(5).CopyTo(pd, 4);
+        Check(NativeSensorEngine.PowerStateFromData(pd, 0, 3, 56) == 0, "out-of-range power state is unknown");
+
+        DeferredGateChecks();
+    }
+
+    static void DeferredGateChecks()
+    {
+        long hz = Stopwatch.Frequency, t = 1000 * hz;
+        bool start;
+        var gate = new NativeSensorEngine.DeferredNvidiaGate();
+        Check(!gate.Observe(t, 4, out start) && !start, "deferred gate waits in D3");
+        Check(gate.Observe(t + hz / 2, 0, out start) && !start, "one failed CM read after D3 does not start NVML (re-locate once)");
+        Check(!gate.Observe(t + hz, 0, out start) && !start, "re-locate is requested once per unknown run");
+        Check(!gate.Observe(t + 2 * hz, 4, out start) && !start, "power data back in D3 keeps waiting");
+        Check(gate.Observe(t + 3 * hz, 0, out start) && !start, "a new unknown run re-locates again");
+        Check(!gate.Observe(t + 3 * hz + NativeSensorEngine.DeferredNvidiaGate.UnknownGraceSeconds * hz - 1, 0, out start) && !start, "unknown below the grace period waits");
+        gate.Observe(t + 3 * hz + NativeSensorEngine.DeferredNvidiaGate.UnknownGraceSeconds * hz, 0, out start);
+        Check(start, "persistently unknown power falls back to the previous immediate start");
+
+        gate = new NativeSensorEngine.DeferredNvidiaGate();
+        gate.Observe(t, 1, out start);
+        Check(start, "D0 starts NVML at once");
+        Check(!gate.InitFailed(t), "first deferred NVML failure is retried");
+        gate.Observe(t + hz, 1, out start);
+        Check(!start, "retry waits for the retry interval");
+        gate.Observe(t + NativeSensorEngine.DeferredNvidiaGate.RetrySeconds * hz, 1, out start);
+        Check(start, "retry runs on a later D0 poll");
+        Check(!gate.InitFailed(t + 5 * hz), "second failure still retried");
+        gate.Observe(t + 6 * hz, 4, out start);
+        Check(!start, "no retry while the dGPU sleeps again");
+        Check(gate.InitFailed(t + 20 * hz) && gate.Failures == NativeSensorEngine.DeferredNvidiaGate.MaxInitAttempts, "third failure gives up like a startup failure");
+    }
+
+    // Removal callback timed out on the poll lock (NVML not released), then the adapter came back before
+    // the poll serviced the removal: the return must not keep the pre-removal NVML handle.
+    // Astra (ea102fb): 40 C/20 W held, 41 C/85 W published, then the 40 C/20 W pair again is skipped. The skipped
+    // reading must not leave 85 W standing; the other readings keep their values.
+    static void SnapshotSkipChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var t = typeof(NativeSensorEngine);
+        var engine = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var snap = new SystemSnapshot();
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(engine, new object[] { snap });
+        snap.GpuPowerWatts = 85f;
+        snap.GpuPowerAvailable = true;
+        snap.GpuLoadPercent = 37f;
+        snap.GpuLoadAvailable = true;
+        t.GetField("_gpuPowerHistCount", bf).SetValue(engine, 5);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(engine, null);
+        Check(!snap.GpuPowerAvailable && snap.GpuPowerWatts == 0f, "skipped snapshot pair does not leave the last power value standing");
+        Check((int)t.GetField("_gpuPowerHistCount", bf).GetValue(engine) == 0, "skipped snapshot pair resets the power history");
+
+        // Astra (a8bd7c1, fake-driver run): load 100 %, 1800 MHz, 4 GB VRAM and the NVML fan cache stayed on screen
+        // through a skipped pair. Every NVML-derived value is withdrawn; the ASUS ACPI/EC fan RPM, the GPU temperature,
+        // its history and the power statistics stay.
+        var e2 = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var s2 = new SystemSnapshot { GpuPowerStats = new RunningStats(), CpuPowerStats = new RunningStats(), Gpu = new SensorMetric("gpu", "GPU", "test") };
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(e2, new object[] { s2 });
+        s2.GpuPowerWatts = 85f; s2.GpuPowerAvailable = true; s2.GpuPowerStats.Record(85f);
+        s2.GpuLoadPercent = 100f; s2.GpuLoadAvailable = true;
+        s2.GpuClockMhz = 1800; s2.GpuClockAvailable = true;
+        s2.VramClockMhz = 7000; s2.VramClockAvailable = true;
+        s2.VramUsedGb = 4; s2.VramTotalGb = 6; s2.VramPercent = 66; s2.VramAvailable = true;
+        s2.GpuHotSpotC = 88f; s2.GpuHotSpotAvailable = true; s2.GpuHotSpotSource = "NVAPI";
+        s2.GpuVramTempC = 80f; s2.GpuVramTempAvailable = true; s2.GpuVramTempSource = "NVAPI";
+        s2.Gpu.UpdateTemp(41f, "Yük: %100  •  85.0 W");
+        s2.GpuFanRpm = 3200; s2.GpuFanPercent = 80; s2.GpuFanAvailable = true;
+        t.GetField("_nvmlFanPercent", bf).SetValue(e2, 80);
+        t.GetField("_gpuFanPctFromNvml", bf).SetValue(e2, true);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e2, null);
+        Check(!s2.GpuLoadAvailable && s2.GpuLoadPercent == 0f, "skip: GPU load withdrawn");
+        Check(!s2.GpuClockAvailable && s2.GpuClockMhz == 0 && !s2.VramClockAvailable && s2.VramClockMhz == 0, "skip: core and memory clocks withdrawn");
+        Check(!s2.VramAvailable && s2.VramUsedGb == 0, "skip: VRAM use withdrawn");
+        Check(!s2.GpuHotSpotAvailable && !s2.GpuVramTempAvailable, "skip: Hot Spot and VRAM temperature withdrawn");
+        Check((int)t.GetField("_nvmlFanPercent", bf).GetValue(e2) == -1 && s2.GpuFanPercent == -1, "skip: NVML fan percent withdrawn");
+        Check(s2.GpuFanAvailable && s2.GpuFanRpm == 3200, "skip: ASUS ACPI/EC fan RPM kept");
+        Check(s2.Gpu.Subtitle == "", "skip: GPU subtitle with load/power/VRAM text withdrawn");
+        Check(s2.Gpu.Available && s2.Gpu.History.Count == 1, "skip: GPU temperature and its history kept, no sample added");
+        Check(s2.GpuPowerStats.HasStats && s2.GpuPowerStats.Max == 85f && s2.GpuPowerStats.Avg == 85f, "skip: power statistics kept, no sample added");
+        // A fan percent from another source (NVAPI/ADL/HWiNFO) is not NVML-derived and stays.
+        var e3 = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        var s3 = new SystemSnapshot { GpuPowerStats = new RunningStats(), CpuPowerStats = new RunningStats(), Gpu = new SensorMetric("gpu", "GPU", "test") };
+        t.GetProperty("Snapshot").GetSetMethod(true).Invoke(e3, new object[] { s3 });
+        s3.GpuFanRpm = -1; s3.GpuFanPercent = 45; s3.GpuFanAvailable = true;
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e3, null);
+        Check(s3.GpuFanAvailable && s3.GpuFanPercent == 45, "skip: fan percent from a non-NVML source kept");
+
+        // Astra (ecf4994, 100 ms polls): the first valid read after a skip republished 60/65 C from the NVAPI 850 ms
+        // thermal cache although the GPU read 49/52 C. A skip empties the NVAPI and HWiNFO/Afterburner temperature
+        // caches; channel discovery, retry counters and the query rate limit stay.
+        var nvt = typeof(NvApiFanReader);
+        var nv = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(nvt);
+        nvt.GetField("_cachedHasHotSpot", bf).SetValue(nv, true);
+        nvt.GetField("_cachedHotSpotC", bf).SetValue(nv, 60f);
+        nvt.GetField("_cachedHasVramTemp", bf).SetValue(nv, true);
+        nvt.GetField("_cachedVramTempC", bf).SetValue(nv, 65f);
+        nvt.GetField("_lastThermalTicks", bf).SetValue(nv, 12345L);
+        nvt.GetField("_thermalProbed", bf).SetValue(nv, true);
+        nvt.GetField("_thermalMask", bf).SetValue(nv, 3u);
+        t.GetField("_nvApiFan", bf).SetValue(e3, nv);
+        t.GetField("_cachedFbHasHs", bf).SetValue(e3, true);
+        t.GetField("_cachedFbHsC", bf).SetValue(e3, 60f);
+        t.GetField("_cachedFbHasVramT", bf).SetValue(e3, true);
+        t.GetField("_cachedFbVramTC", bf).SetValue(e3, 65f);
+        t.GetMethod("ApplySnapshotPairSkip", bf).Invoke(e3, null);
+        Check(!(bool)nvt.GetField("_cachedHasHotSpot", bf).GetValue(nv) && !(bool)nvt.GetField("_cachedHasVramTemp", bf).GetValue(nv),
+            "skip: NVAPI Hot Spot / VRAM temperature cache emptied");
+        Check((long)nvt.GetField("_lastThermalTicks", bf).GetValue(nv) == 12345L && (bool)nvt.GetField("_thermalProbed", bf).GetValue(nv)
+            && (uint)nvt.GetField("_thermalMask", bf).GetValue(nv) == 3u, "skip: NVAPI rate limit and channel discovery kept");
+        Check(!(bool)t.GetField("_cachedFbHasHs", bf).GetValue(e3) && !(bool)t.GetField("_cachedFbHasVramT", bf).GetValue(e3),
+            "skip: HWiNFO/Afterburner temperature cache emptied");
+    }
+
+    static void NvidiaReturnChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var t = typeof(NativeSensorEngine);
+        var engine = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        t.GetField("_gpuPoll", bf).SetValue(engine, new NativeSensorEngine.GpuPollPolicy());
+        t.GetField("_nvmlInitialized", bf).SetValue(engine, true);
+        t.GetField("_nvmlDevice", bf).SetValue(engine, new IntPtr(777));
+        t.GetField("_nvidiaRemoved", bf).SetValue(engine, true);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(!(bool)t.GetField("_nvidiaRemoved", bf).GetValue(engine), "adapter return clears the removal");
+        Check(!(bool)t.GetField("_nvmlInitialized", bf).GetValue(engine)
+            && (IntPtr)t.GetField("_nvmlDevice", bf).GetValue(engine) == IntPtr.Zero,
+            "adapter return after a timed-out removal drops the pre-removal NVML handle");
+        // Reviewer round 1: the abandoned init must be shut down once the driver is back, or NVML's init count
+        // never reaches zero and nvmlInit_v2 keeps the state of the adapter instance that went away.
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 0, "abandoned NVML init is shut down on the return");
+        t.GetField("_nvmlInitialized", bf).SetValue(engine, true);
+        t.GetMethod("AbandonUnreleasedNvidiaSession", bf).Invoke(engine, null);
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 1, "abandoning a live NVML init is counted");
+
+        // Astra (ea102fb): a failed nvmlShutdown must not count as a balanced init, must be visible, and must not be
+        // retried without bound. Three abandoned inits, the driver returns 999 on the first shutdown.
+        int calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 999; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 3);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 1, "failed nvmlShutdown is not retried in a loop: " + calls + " calls");
+        Check((string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "rc=999 left=3 ok=0",
+            "failed nvmlShutdown is reported with its code and the unbalanced count: " + t.GetField("_nvmlShutdownResult", bf).GetValue(engine));
+        Check((int)t.GetField("_nvmlAbandoned", bf).GetValue(engine) == 0, "failed nvmlShutdown is not retried at the next return");
+        calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 0; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 2);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 2 && (string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "ok=2",
+            "successful nvmlShutdown balances every abandoned init");
+        calls = 0;
+        t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => { calls++; return 1; }));
+        t.GetField("_nvmlAbandoned", bf).SetValue(engine, 2);
+        t.GetMethod("ResetForNvidiaReturn", bf).Invoke(engine, null);
+        Check(calls == 1 && (string)t.GetField("_nvmlShutdownResult", bf).GetValue(engine) == "uninitialized after 0",
+            "NVML_ERROR_UNINITIALIZED ends the balancing: the count is already zero");
+    }
+
+    static FpsTracker NewFpsTracker()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
+        set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]); set("_pendTicks", new long[7 * 128]); set("_pendCount", new int[7]); set("_pendBase", new long[7]); set("_pendKey", new ulong[7]); set("_pendMixed", new bool[7]);
+        set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
+        set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
+        set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
+        return ft;
+    }
+
+    // Astra P1-4 (25c2de1 audit): 60 Hz kernel tier, runtime tier takes over for 1/5/30 s, a real 400 ms
+    // stall, then the kernel tier returns. The frame time across the return is the stall, not the whole
+    // time the kernel tier was silent.
+    static void FpsTierReturnChecks()
+    {
+        long f = 10000000L, period = f / 60;
+        int[] runtimeSeconds = { 1, 5, 30 };
+        foreach (int secs in runtimeSeconds)
+        {
+            var ft = NewFpsTracker();
+            long t = f;
+            for (int i = 0; i < 120; i++) { t += period; ft.RecordPresentEvent(4242u, t, f, 3, 0xD3UL); }
+            t += f / 2; // kernel tier silent long enough for the runtime tier to take over
+            long end = t + secs * f;
+            for (; t < end; t += period) ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL);
+            long lastRuntime = t - period;
+            long back = lastRuntime + f * 4 / 10; // real 400 ms stall
+            float ms = ft.RecordPresentEvent(4242u, back, f, 3, 0xD3UL);
+            Check(ms <= 401f, "kernel tier back after " + secs + " s of runtime frames: no " + ms.ToString("0") + " ms frame time beyond the 400 ms stall");
+            float next = ft.RecordPresentEvent(4242u, back + period, f, 3, 0xD3UL);
+            Check(next > 16f && next < 17.5f, "kernel cadence resumes after the return (" + next.ToString("0.0") + " ms)");
+        }
+    }
+
+    // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
+    static void WakeSettleChecks()
+    {
+        const NativeSensorEngine.SettleVerdict P = NativeSensorEngine.SettleVerdict.Publish,
+            B = NativeSensorEngine.SettleVerdict.Blank, S = NativeSensorEngine.SettleVerdict.Skip;
+        long hz = 1000, t = 1000000;
+        var s = new NativeSensorEngine.WakeSettle();
+        Check(s.Decide(t, hz, 36, true, 21000, -1) == P, "never armed: every reading published");
+
+        // 2026-12-20 cold wake: 42 C / 6100 mW snapshot, 42 C / 13948 mW, then fresh 36 C at ~21 W.
+        s.ObservePower(4, t); s.ObservePower(1, t);
+        Check(s.Armed && s.FromWake, "D3->D0 arms");
+        Check(s.Decide(t, hz, 42, true, 6100, -1) == B, "first reading after D3->D0 is blanked");
+        Check(s.Decide(t + 100, hz, 42, true, 13948, -1) == B, "moving power with the same temperature is not fresh");
+        Check(s.Decide(t + 200, hz, 36, true, 21175, -1) == P && !s.Armed, "a different temperature is published");
+        Check(s.Note != null && s.Note.Contains("settle=temp first=42C/6100mW held=2"), "settle is logged: " + s.Note);
+        s.Note = null;
+        Check(s.Decide(t + 3000, hz, 42, true, 6100, -1) == S, "the snapshot pair coming back in D0 is skipped");
+        Check(s.Decide(t + 3100, hz, 42, true, 6101, -1) == P, "same temperature, other mW: published (pair rule only)");
+        Check(s.Decide(t + 3200, hz, 36, true, 6100, -1) == P, "same mW, other temperature: published (pair rule only)");
+
+        // 2026-12-19 19:25 (reviewer case): 75 C at 6104 mW, then several reads in the ~13.5 W phase.
+        s.ObservePower(4, t + 5000); s.ObservePower(1, t + 9000);
+        Check(s.Decide(t + 9000, hz, 75, true, 6104, -1) == B, "19:25 snapshot blanked");
+        bool any = false;
+        uint[] ramp = { 13544, 13610, 13702, 13801, 13950 };
+        for (int i = 0; i < ramp.Length; i++) any |= s.Decide(t + 9100 + i * 100, hz, 75, true, ramp[i], -1) != B;
+        Check(!any, "75 C is not published while only the power ramps");
+        Check(s.Decide(t + 9700, hz, 34, true, 20695, -1) == P, "fresh 34 C after the ramp is published");
+
+        // Power read failures while armed do not disarm (the next stale read stays held).
+        s.ObservePower(4, t + 20000); s.ObservePower(1, t + 21000);
+        Check(s.Decide(t + 21000, hz, 42, false, 0, -1) == B, "failed power read on the first poll: blank");
+        Check(s.Decide(t + 21100, hz, 42, true, 6100, -1) == B && s.Armed, "stale read after a failed power read is held");
+        Check(s.Decide(t + 21200, hz, 37, false, 0, -1) == P, "a moved temperature is published without power");
+
+        // D3 -> unknown -> D0 still arms; unknown -> D0 and D0 -> D0 do not.
+        var e = new NativeSensorEngine.WakeSettle();
+        e.ObservePower(1, t); e.ObservePower(0, t); e.ObservePower(1, t);
+        Check(!e.Armed, "unknown->D0 and D0->D0 do not arm");
+        e.ObservePower(4, t); e.ObservePower(0, t); e.ObservePower(1, t);
+        Check(e.Armed, "D3->unknown->D0 arms");
+        // Resume: D0 before suspend, D0 after; the engine reports suspend as D3 (review round 3).
+        var r = new NativeSensorEngine.WakeSettle();
+        r.ObservePower(1, t); r.ObservePower(4, t); r.ObservePower(1, t + 100);
+        Check(r.Armed && r.FromWake, "resume with D0 on both sides arms");
+
+        // Bound, constant GPU: published after the bound and never skipped later.
+        var c = new NativeSensorEngine.WakeSettle();
+        c.Arm(t, false);
+        Check(!c.FromWake, "start/resume arm is not a wake");
+        NativeSensorEngine.SettleVerdict v = B;
+        long tc = t;
+        for (; tc <= t + (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz && v == B; tc += 500) v = c.Decide(tc, hz, 40, true, 15000, -1);
+        Check(v == P && tc - t > NativeSensorEngine.WakeSettle.MaxHoldSeconds * hz && tc - t <= (NativeSensorEngine.WakeSettle.MaxHoldSeconds + 1) * hz,
+            "steady temperature is published right after " + NativeSensorEngine.WakeSettle.MaxHoldSeconds + " s");
+        Check(c.Note != null && c.Note.Contains("settle=bound") && c.Note.Contains("powerMoved=False"), "bound is logged: " + c.Note);
+        Check(c.Decide(tc + 5000, hz, 40, true, 15000, -1) == P, "constant GPU stays published");
+
+        // Bound with live power: the exact snapshot pair is still skipped afterwards, other readings are not.
+        var l = new NativeSensorEngine.WakeSettle();
+        l.Arm(t, false);
+        l.Decide(t, hz, 40, true, 6100, -1);
+        l.Decide(t + 1000, hz, 40, true, 7300, -1);
+        Check(l.Decide(t + 10500, hz, 40, true, 6100, -1) == S, "at the bound the snapshot pair itself is not published");
+        Check(l.Decide(t + 11000, hz, 40, true, 7400, -1) == P, "live reading with the same temperature is published");
+        Check(l.Decide(t + 12000, hz, 40, true, 6100, -1) == S, "snapshot pair skipped later too");
+
+        Check(l.Decide(t + 30000, hz, 40, true, 6100, -1) == S, "pair skipped until the window ends");
+        Check(l.Decide(t + 30000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz, hz, 40, true, 6100, -1) == P,
+            "a power value frozen at the snapshot mW is published after the skip window");
+
+        // The bound counts from the first read, not from Arm (reviewer: late first Ready read).
+        var late = new NativeSensorEngine.WakeSettle();
+        late.Arm(t, false);
+        Check(late.Decide(t + 20000, hz, 42, true, 6100, -1) == B, "late first read is the snapshot");
+        Check(late.Decide(t + 20500, hz, 42, true, 6100, -1) == B && late.Armed, "a stale read 0.5 s later is still held");
+
+        // NVAPI cross-check, h2 (hot sleep, 2026-12-20): NVML 40 C / 6100 mW while NVAPI core read 51.3; next NVML 51.
+        var x = new NativeSensorEngine.WakeSettle();
+        x.ObservePower(4, t); x.ObservePower(1, t);
+        Check(x.Decide(t, hz, 40, true, 6100, 51) == B, "stale 40 C with NVAPI at 51 is held");
+        Check(x.Decide(t + 100, hz, 51, true, 21424, 52) == P, "fresh 51 C is published by the temperature rule");
+        // h2 edge 9: snapshot 43 C equals the real 43 (NVAPI 42.7 -> 43): published at once, not after the bound.
+        x.ObservePower(4, t + 1000); x.ObservePower(1, t + 2000);
+        Check(x.Decide(t + 2000, hz, 43, true, 6100, 43) == P && !x.Armed, "steady temperature confirmed by NVAPI is published on the first read");
+        Check(x.Note != null && x.Note.StartsWith("settle=cross"), "cross settle is logged: " + x.Note);
+        // B4: the confirmed temperature came with the snapshot power value; that power value is not published.
+        Check(x.IsSnapshotPower(t + 2000, hz, 43, true, 6100) && !x.IsSnapshotPower(t + 2100, hz, 43, true, 21013),
+            "snapshot mW is recognised, a live mW is not");
+        Check(!x.IsSnapshotPower(t + 2000 + NativeSensorEngine.WakeSettle.SkipWindowSeconds * hz + 1, hz, 43, true, 6100),
+            "snapshot mW only within the window");
+        // Steady but unconfirmed first, confirmed on a later read.
+        x.ObservePower(4, t + 3000); x.ObservePower(1, t + 4000);
+        Check(x.Decide(t + 4000, hz, 40, true, 6100, 42) == B, "edge 1: stale 40 with NVAPI 41.8 held");
+        Check(x.Decide(t + 4100, hz, 40, true, 13498, -1) == B, "no NVAPI value: temperature rule");
+        Check(x.Decide(t + 4200, hz, 40, true, 21158, 40) == P, "same temperature confirmed by NVAPI later is published");
+        // The snapshot pair is not skipped when NVAPI confirms it.
+        Check(x.Decide(t + 5000, hz, 40, true, 6100, 40) == P, "pair rule yields to a confirming NVAPI value");
+        Check(x.Decide(t + 5100, hz, 40, true, 6100, 44) == S, "pair rule still skips when NVAPI disagrees");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 3060 Laptop GPU") == 0, "Ampere core channel 0 (measured)");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 5070") == 1, "Blackwell core channel 1");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("GeForce RTX 4060 Laptop GPU") == 0 && NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA GeForce RTX 2070") == 0,
+            "Ada and Turing core channel 0 (LibreHardwareMonitor mapping, not measured here)");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel(null) == -1, "no name: no cross-check");
+        Check(NvApiFanReader.ResolveNvidiaCoreChannel("NVIDIA RTX A2000") == -1, "unmapped GPU: no cross-check");
+
+        // No power support at all: the temperature rule alone.
+        var n = new NativeSensorEngine.WakeSettle();
+        n.Arm(t, true);
+        Check(n.Decide(t, hz, 42, false, 0, -1) == B && n.Decide(t + 500, hz, 36, false, 0, -1) == P, "no power reading: temperature rule only");
+        Check(n.Decide(t + 1000, hz, 42, false, 0, -1) == P, "no power reading: no pair rule");
+
+        // Astra P1-2 (25c2de1 audit): 40 C / 20 W snapshot, live 41 C / 85 W, then live 41 C / 20 W.
+        var pw = new NativeSensorEngine.WakeSettle();
+        pw.Arm(t, true);
+        Check(pw.Decide(t, hz, 40, true, 20000, -1) == B && pw.Decide(t + 500, hz, 41, true, 85000, -1) == P, "P1-2 setup: snapshot held, 41 C published");
+        Check(!pw.IsSnapshotPower(t + 1000, hz, 41, true, 20000), "a live 20 W at another temperature is not the snapshot power");
+        Check(pw.IsSnapshotPower(t + 1000, hz, 40, true, 20000), "the snapshot pair itself is still recognised");
+
+        // Astra P1-3: NVML stuck at 75 C while NVAPI reads 35 C; time alone must not publish it.
+        var dis = new NativeSensorEngine.WakeSettle();
+        dis.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 60 * hz && v == B; tc += 500) v = dis.Decide(tc, hz, 75, true, 6100, 35);
+        Check(v == B && dis.Armed, "NVML 75 C contradicted by NVAPI 35 C for 60 s is not published on time alone");
+        Check(dis.Decide(t + 61000, hz, 75, true, 6100, -1) == B, "an NVAPI read failure after a contradiction does not let the bound publish it");
+        Check(dis.Decide(t + 61500, hz, 36, true, 9000, 35) == P && !dis.Armed, "a moved NVML temperature is published");
+        var agree = new NativeSensorEngine.WakeSettle();
+        agree.Arm(t, true);
+        agree.Decide(t, hz, 75, true, 6100, 35);
+        Check(agree.Decide(t + 20000, hz, 75, true, 6100, 75) == P, "NVAPI agreeing later publishes");
+        // Reviewer round 1: NVML integer vs rounded NVAPI differ by one at a steady temperature; that is not a
+        // contradiction, so the 10 s bound still applies (no open-ended blank on an idle dGPU in D0).
+        var off = new NativeSensorEngine.WakeSettle();
+        off.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 12 * hz && v == B; tc += 500) v = off.Decide(tc, hz, 40, true, 15000, 41);
+        Check(v == P && tc - t <= 11 * hz, "NVAPI one degree off a steady NVML value: published at the bound");
+        // NVAPI contradicts, then stops answering: after its last value is stale the bound applies again.
+        var gone = new NativeSensorEngine.WakeSettle();
+        gone.Arm(t, true);
+        gone.Decide(t, hz, 75, true, 6100, 35);
+        v = B;
+        for (tc = t + 500; tc <= t + 20 * hz && v == B; tc += 500) v = gone.Decide(tc, hz, 75, true, 6100, -1);
+        Check(v == P && tc - t <= 11 * hz, "NVAPI silent after one contradiction: the bound applies");
+        // Reviewer round 2: one degree apart is agreement for settling too (same quantization as ContradictC).
+        var near = new NativeSensorEngine.WakeSettle();
+        near.Arm(t, true);
+        Check(near.Decide(t, hz, 40, true, 15000, 41) == P, "NVAPI one degree off settles as agreement");
+        // A fixed NVAPI offset (mis-mapped core channel) at a steady NVML value: held, but not for ever. The cap is
+        // far above the measured snapshot lifetime (<= 6 s) and above the 60 s P1-3 hold checked above.
+        var offset = new NativeSensorEngine.WakeSettle();
+        offset.Arm(t, true);
+        v = B;
+        for (tc = t; tc <= t + 200 * hz && v == B; tc += hz) v = offset.Decide(tc, hz, 40, true, 15000, 47);
+        Check(v == P && tc - t > 60 * hz && tc - t <= 122 * hz, "fixed NVAPI offset: published at the hard cap");
+        Check(offset.Note != null && offset.Note.Contains("cap"), "hard-cap settle is noted");
+        // Astra (ea102fb): NVML moves 75 -> 76 while NVAPI stays at 35. A temperature change is not proof while a fresh
+        // NVAPI value still contradicts the new temperature; a change NVAPI agrees with still publishes.
+        var moved = new NativeSensorEngine.WakeSettle();
+        moved.Arm(t, true);
+        Check(moved.Decide(t, hz, 75, true, 6100, 35) == B, "75 C with NVAPI 35: held");
+        Check(moved.Decide(t + hz, hz, 76, true, 6100, 35) == B, "NVML 75 -> 76 with NVAPI still 35: still held");
+        Check(moved.Decide(t + 2 * hz, hz, 77, true, 6100, -1) == B, "NVML moves while the last NVAPI contradiction is fresh: held");
+        Check(moved.Decide(t + 3 * hz, hz, 36, true, 6100, 35) == P, "NVML moves to agree with NVAPI: published");
+        var movedOk = new NativeSensorEngine.WakeSettle();
+        movedOk.Arm(t, true);
+        movedOk.Decide(t, hz, 40, true, 6100, 51);
+        Check(movedOk.Decide(t + hz, hz, 51, true, 6100, 51) == P, "h2: NVML moves to the NVAPI value: published");
+        var movedNoCross = new NativeSensorEngine.WakeSettle();
+        movedNoCross.Arm(t, true);
+        movedNoCross.Decide(t, hz, 40, true, 6100, -1);
+        Check(movedNoCross.Decide(t + hz, hz, 41, true, 6100, -1) == P, "no NVAPI value: a temperature change publishes");
+        // Reviewer round 7: a GPU whose NVAPI core channel reads a fixed +7 C offset, NVML and NVAPI rising together.
+        // Both sensors are live, so the moved temperature publishes at once instead of waiting for the 120 s cap.
+        var offsetMoving = new NativeSensorEngine.WakeSettle();
+        offsetMoving.Arm(t, true);
+        Check(offsetMoving.Decide(t, hz, 40, true, 15040, 47) == B, "offset GPU first read: held");
+        Check(offsetMoving.Decide(t + hz, hz, 41, true, 15041, 48) == B, "offset GPU, a 1 C move of both is within NVAPI rounding: held");
+        Check(offsetMoving.Decide(t + 2 * hz, hz, 42, true, 15042, 49) == P, "offset GPU, NVML and NVAPI move 2 C together: published");
+        // Reviewer round 8: a 1 C NVAPI change is rounding jitter, and the two moves must match in size.
+        var jitter = new NativeSensorEngine.WakeSettle();
+        jitter.Arm(t, true);
+        jitter.Decide(t, hz, 75, true, 6100, 35);
+        Check(jitter.Decide(t + hz, hz, 76, true, 6100, 36) == B, "75/35 -> 76/36: NVAPI jitter does not count as moving together");
+        var lateCross = new NativeSensorEngine.WakeSettle();
+        lateCross.Arm(t, true);
+        lateCross.Decide(t, hz, 75, true, 6100, -1);
+        lateCross.Decide(t + hz, hz, 75, true, 6100, 35);
+        Check(lateCross.Decide(t + 2 * hz, hz, 76, true, 6100, 36) == B, "first NVAPI value captured late, then 1 C jitter: held");
+        var size = new NativeSensorEngine.WakeSettle();
+        size.Arm(t, true);
+        size.Decide(t, hz, 75, true, 6100, 35);
+        Check(size.Decide(t + hz, hz, 90, true, 6100, 36) == B, "NVML jumps 15 C on a 1 C NVAPI move: held");
+        var size2 = new NativeSensorEngine.WakeSettle();
+        size2.Arm(t, true);
+        size2.Decide(t, hz, 75, true, 6100, 35);
+        Check(size2.Decide(t + hz, hz, 90, true, 6100, 38) == B, "NVML moves 15 C, NVAPI 3 C: sizes differ, held");
+        var wobble = new NativeSensorEngine.WakeSettle();
+        wobble.Arm(t, true);
+        wobble.Decide(t, hz, 75, true, 6100, 35);
+        wobble.Decide(t + hz, hz, 75, true, 6100, 36);
+        wobble.Decide(t + 2 * hz, hz, 75, true, 6100, 35);
+        Check(wobble.Decide(t + 3 * hz, hz, 76, true, 6100, 36) == B, "NVAPI wobbles, then NVML moves 1 C: held");
+        // NVAPI moving the other way does not count as moving together.
+        var opposite = new NativeSensorEngine.WakeSettle();
+        opposite.Arm(t, true);
+        opposite.Decide(t, hz, 75, true, 6100, 35);
+        Check(opposite.Decide(t + hz, hz, 76, true, 6100, 34) == B, "NVML up, NVAPI down and still contradicting: held");
+    }
+
+    // ETW flush timer: measured with a fixed-rate Present source, a 1 s timer delivered events
+    // 1.5-2.9 s late and the 0.8 s window read ~half the real FPS. 100 ms delivered in ~0.17 s.
+    static void FpsFlushChecks()
+    {
+        uint mode, flush;
+        FpsTracker.SelectFlush(19045, false, out mode, out flush);
+        Check((mode & FpsTracker.EVENT_TRACE_USE_MS_FLUSH_TIMER) != 0 && (mode & 0x100u) != 0 && flush == 100u,
+            "Windows 10: real-time session with a 100 ms flush timer");
+        FpsTracker.SelectFlush(9200, false, out mode, out flush);
+        Check((mode & FpsTracker.EVENT_TRACE_USE_MS_FLUSH_TIMER) != 0 && flush == 100u, "Windows 8 (9200) supports the millisecond timer");
+        FpsTracker.SelectFlush(7601, false, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "Windows 7 keeps the one-second timer (100 would mean 100 s)");
+        FpsTracker.SelectFlush(0, false, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "unknown Windows build keeps the one-second timer");
+        FpsTracker.SelectFlush(22631, true, out mode, out flush);
+        Check(mode == 0x100u && flush == 1u, "forceLegacy selects the one-second timer (StartTrace retry path itself needs ETW)");
+
+        // The properties actually passed to StartTraceW carry the selected timer (fails if the session reverts to 1 s).
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var tracker = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        var create = typeof(FpsTracker).GetMethod("CreateSessionProperties", bf);
+        int build = (int)typeof(FpsTracker).GetField("WindowsBuild", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        uint wantMode, wantFlush;
+        FpsTracker.SelectFlush(build, false, out wantMode, out wantFlush);
+        if (create != null)
+        {
+            object buf = create.Invoke(tracker, null);
+            var p = (FpsTracker.EVENT_TRACE_PROPERTIES)buf.GetType().GetField("Properties").GetValue(buf);
+            Check(p.LogFileMode == wantMode && p.FlushTimer == wantFlush && (build < 9200 || p.FlushTimer == 100u),
+                "session properties use the selected flush timer (build " + build + ": mode=0x" + p.LogFileMode.ToString("X") + " flush=" + p.FlushTimer + ")");
+        }
+        else Check(false, "CreateSessionProperties found by reflection");
+
+        // Characterizes the 0.8 s window, not the flush setting: delivery in batches of 3x the timer
+        // (above the measured p99) must still read the true rate.
+        var ft = (FpsTracker)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FpsTracker));
+        Action<string, object> set = (n, v) => typeof(FpsTracker).GetField(n, bf).SetValue(ft, v);
+        set("_lock", new object()); set("_frameTicks", new long[8192]); set("_frameTimesMs", new float[72]);
+        set("_lowBuf", new float[512]); set("_sortScratch", new float[512]); set("_tierLastTicks", new long[7]); set("_pendTicks", new long[7 * 128]); set("_pendCount", new int[7]); set("_pendBase", new long[7]); set("_pendKey", new ulong[7]); set("_pendMixed", new bool[7]);
+        set("_surfKeys", new ulong[16]); set("_surfCounts", new int[16]); set("_surfTotalHits", new int[16]);
+        set("_surfLastRate", new int[16]); set("_surfLastTicks", new long[16]); set("_surfPrevTicks", new long[16]);
+        set("_surfFirstTicks", new long[16]); set("_surfOriginTicks", new long[16]); set("_foregroundPid", 4242u);
+        long f = 10000000L, period = f / 60, batch = f * 3 * FpsTracker.MsFlushTimerMs / 1000; // 3x the timer, above measured p99
+        long next = f, deliver = f + batch;
+        var pending = new System.Collections.Generic.Queue<long>();
+        int samples = 0, exact = 0;
+        for (long now = f; now < f * 11; now += f / 1000)
+        {
+            while (next <= now) { pending.Enqueue(next); next += period; }
+            if (now >= deliver) { while (pending.Count > 0) ft.RecordPresentEvent(4242u, pending.Dequeue(), f, 1, 0xAAUL); deliver += batch; }
+            if (now >= f * 2 && (now - f) % (f / 10) == 0)
+            {
+                samples++;
+                int v = ft.ComputeCurrentFps(now, f);
+                if (v >= 57 && v <= 63) exact++;
+            }
+        }
+        Check(samples > 50 && exact == samples, "60 FPS delivered in " + (3 * FpsTracker.MsFlushTimerMs) + " ms batches reads 57-63 in every sample (" + exact + "/" + samples + ")");
+    }
+
+    sealed class FrameStream
+    {
+        public long Next, Period, End;
+        public Action<long> Emit;
+        public FrameStream(long start, long period, long end, Action<long> emit) { Next = start; Period = period; End = end; Emit = emit; }
+    }
+
+    // Emits every stream's frames in time order, as ETW delivers them.
+    static void RunStreams(params FrameStream[] streams)
+    {
+        while (true)
+        {
+            FrameStream pick = null;
+            foreach (var s in streams)
+                if (s.Next < s.End && (pick == null || s.Next < pick.Next)) pick = s;
+            if (pick == null) return;
+            pick.Emit(pick.Next);
+            pick.Next += pick.Period;
+        }
+    }
+
+    // T-2 (KI-2) and T-1 (KI-1, KI-3): frames are attributed to windows through the DxgKrnl 184 hWindow field.
+    // Streams go through OnEventRecord, the same entry point as live ETW.
+    static void FpsWindowChecks()
+    {
+        var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        long f = Stopwatch.Frequency, t0 = 10 * f;
+        const uint Game = 100u, Other = 200u;
+        const long W = 0x1000, W2 = 0x2000, Child = 0x1100, OtherApp = 0x3000, Dialog = 0x1300;
+        var failures = new System.Collections.Generic.List<string>();
+        Action<bool, string> soft = (ok, name) => { if (ok) passed++; else failures.Add(name); };
+        var applyFg = typeof(FpsTracker).GetMethod("ApplyForeground", bf);
+        var rootHook = typeof(FpsTracker).GetField("RootOfHook", bf);
+        Func<long, FpsTracker> make = fgHwnd =>
+        {
+            var t = new FpsTracker(Game);
+            if (applyFg != null) applyFg.Invoke(t, new object[] { Game, new IntPtr(fgHwnd) });
+            if (rootHook != null)
+                rootHook.SetValue(t, (Func<IntPtr, IntPtr>)(h => h.ToInt64() == Child ? new IntPtr(W) : h));
+            return t;
+        };
+        Func<FpsTracker, float> smoothedMs = t => (float)typeof(FpsTracker).GetField("_smoothedFrameTimeMs", bf).GetValue(t);
+        Func<int, int, int, bool> within = (v, lo, hi) => v >= lo && v <= hi;
+        soft(applyFg != null && rootHook != null, "window attribution seams exist (ApplyForeground, RootOfHook)");
+
+        // --- T-2: same PID, two windows ---
+        var a = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => a.Kernel184(Game, ts, W)));
+        int v1 = a.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v1, 34, 36), "T-2 one window at 35 FPS reads 34-36 (" + v1 + ")");
+
+        var b = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => b.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => b.Kernel184(Game, ts, W2)));
+        int v2 = b.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v2, 34, 36), "T-2 two windows of one PID at 35+35 FPS read 34-36, not 70 (" + v2 + ")");
+        float ms2 = smoothedMs(b);
+        soft(ms2 >= 27f && ms2 <= 30f, "T-2 frametime of the foreground window stays ~28.6 ms, not ~14 ms (" + ms2.ToString("0.0") + ")");
+
+        var c = make(Dialog);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => c.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => c.Kernel184(Game, ts, W2)));
+        int v3 = c.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v3, 34, 36), "T-2 two windows of the foreground PID, neither in front, read one stream 34-36 (" + v3 + ")");
+
+        var d = make(W);
+        RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => d.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 200, f / 100, t0 + 6 * f, ts => d.Kernel184(Game, ts, W2)));
+        int v4 = d.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v4, 29, 31), "T-2 foreground window 30 FPS next to a 100 FPS second window reads 29-31 (" + v4 + ")");
+
+        var e = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => e.PresentFrom(Game, ts, 0xAAUL)),
+                   new FrameStream(t0 + f / 5000, f / 60, t0 + 6 * f, ts => e.Kernel184(Game, ts, W)));
+        int v5 = e.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v5, 59, 61), "T-2 the same 60 frames seen by DXGI and 184 are counted once (" + v5 + ")");
+
+        var g0 = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => g0.Kernel184(Game, ts, 0)));
+        int v6 = g0.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v6, 34, 36), "T-2 foreground PID with hWindow=0 still counts (Astra: no unconditional HWND=0 reject) (" + v6 + ")");
+
+        var r = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 3 * f, ts => r.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + 6 * f, f / 60, t0 + 8 * f, ts => r.Kernel184(Game, ts, W)));
+        int v7 = r.ComputeCurrentFps(t0 + 8 * f, f);
+        soft(within(v7, 59, 61), "T-2 same HWND resumes after 3 s silence at 60 FPS (" + v7 + ")");
+
+        // --- T-1: window owner and render process differ (KI-3) ---
+        var s = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => s.Kernel184(Other, ts, W)));
+        int v8 = s.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v8, 59, 61), "T-1 another process presenting into the foreground window reads 59-61 (" + v8 + ")");
+
+        var ch = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => ch.Kernel184(Other, ts, Child)));
+        int v9 = ch.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v9, 59, 61), "T-1 another process presenting into a child of the foreground window reads 59-61 (" + v9 + ")");
+
+        var rc = make(W);
+        RunStreams(new FrameStream(t0, f / 35, t0 + 6 * f, ts => rc.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 70, f / 35, t0 + 6 * f, ts => rc.Kernel184(Other, ts, Child)));
+        int vrc = rc.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(vrc, 34, 36), "T-2 foreground window and its child view at 35+35 read 34-36, not 70 (review P2-a) (" + vrc + ")");
+
+        var ov = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 6 * f, ts => ov.PresentFrom(Game, ts, 0xAAUL)),
+                   new FrameStream(t0 + f / 5000, f / 60, t0 + 6 * f, ts => ov.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + f / 400, f / 123, t0 + 6 * f, ts => ov.Kernel184(Other, ts, 0)));
+        int v10 = ov.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v10, 59, 61), "T-1 a 123 FPS overlay in another PID with hWindow=0 is ignored (RDR2 SocialClubHelper) (" + v10 + ")");
+
+        var oa = make(W);
+        RunStreams(new FrameStream(t0, f / 144, t0 + 6 * f, ts => oa.Kernel184(Other, ts, OtherApp)));
+        int v11 = oa.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(v11 == -1, "T-1 another application's own window is not attributed (" + v11 + ")");
+
+        var bad = make(W);
+        RunStreams(new FrameStream(t0, f / 60, t0 + 3 * f, ts => bad.Kernel184(Other, ts, W, 2)),
+                   new FrameStream(t0 + 3 * f, f / 60, t0 + 6 * f, ts => bad.Kernel184(Other, ts, W, 1, 40)));
+        int v12 = bad.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(v12 == -1, "T-1 hWindow is read only from 184 v1 with the measured 44-byte payload (" + v12 + ")");
+
+        // --- T-1: helper surface lock (KI-1, P1-5) ---
+        long game = f / 120, helper = f / 60;
+        int cells = 0, badCells = 0; string badList = "";
+        for (int stall = 260; stall <= 1480; stall += 60)
+            for (int phase = 0; phase < 10; phase++)
+            {
+                var p = make(W);
+                long warm = t0 + 2 * f, stallStart = warm, resume = stallStart + stall * f / 1000, end = resume + 2 * f;
+                long hStart = stallStart + f / 20 + phase * helper / 10;
+                RunStreams(new FrameStream(t0, game, warm, ts => { p.PresentFrom(Game, ts, 0x6A11UL); p.Kernel184(Game, ts + f / 5000, W); }),
+                           new FrameStream(hStart, helper, end, ts => { p.PresentFrom(Game, ts, 0x4E1FUL); p.Kernel184(Game, ts + f / 5000, 0); }),
+                           new FrameStream(resume, game, end, ts => { p.PresentFrom(Game, ts, 0x6A11UL); p.Kernel184(Game, ts + f / 5000, W); }));
+                int v = p.ComputeCurrentFps(end, f);
+                cells++;
+                if (!within(v, 110, 130)) { badCells++; if (badList.Length < 200) badList += stall + "/" + phase + "=" + v + " "; }
+            }
+        soft(badCells == 0, "T-1 P1-5 120 FPS game returns after a 260-1480 ms stall next to a 60 FPS helper: " + (cells - badCells) + "/" + cells + " " + badList);
+
+        var st = make(W);
+        long sStart = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, sStart, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(sStart + f / 20, helper, sStart + 3 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
+        // KI-1 is the lock after the stall. During a stall, a new surface of the same PID cannot be told apart
+        // from the game continuing through another source (KI-8), so it is not hidden; the game must win back.
+        RunStreams(new FrameStream(sStart + 3 * f, game, sStart + 5 * f, ts => { st.PresentFrom(Game, ts, 0x6A11UL); st.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(sStart + 3 * f + helper / 3, helper, sStart + 5 * f, ts => { st.PresentFrom(Game, ts, 0x4E1FUL); st.Kernel184(Game, ts + f / 5000, 0); }));
+        int v13 = st.ComputeCurrentFps(sStart + 5 * f, f);
+        soft(within(v13, 110, 130), "T-1 after a 3 s stall with the 60 FPS helper still running, the 120 FPS game is read again (" + v13 + ")");
+
+        var lr = make(W);
+        long lStop = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, lStop, ts => { lr.PresentFrom(Game, ts, 0x6A11UL); lr.Kernel184(Game, ts + f / 5000, W); }),
+                   new FrameStream(lStop + f / 20, helper, lStop + 14 * f, ts => { lr.PresentFrom(Game, ts, 0x4E1FUL); lr.Kernel184(Game, ts + f / 5000, 0); }));
+        int v14 = lr.ComputeCurrentFps(lStop + 14 * f, f);
+        soft(within(v14, 59, 61), "T-1 when the window stream stops for good, the same-PID hWindow=0 stream counts (" + v14 + ")");
+
+        var dg = make(W);
+        long dStop = t0 + 2 * f;
+        RunStreams(new FrameStream(t0, game, dStop, ts => { dg.PresentFrom(Game, ts, 0x6A11UL); dg.Kernel184(Game, ts + f / 5000, W); }));
+        if (applyFg != null) applyFg.Invoke(dg, new object[] { Game, new IntPtr(Dialog) });
+        RunStreams(new FrameStream(dStop + f / 20, helper, dStop + 2 * f, ts => { dg.PresentFrom(Game, ts, 0x4E1FUL); dg.Kernel184(Game, ts + f / 5000, 0); }));
+        int v15 = dg.ComputeCurrentFps(dStop + 2 * f, f);
+        soft(within(v15, 59, 61), "T-1 a new foreground window of the same PID lets its other surfaces count at once (" + v15 + ")");
+
+        // --- Astra 2ed070e audit: KI-8 (source switch blanks the HUD) and KI-9 (two producers, one HWND) ---
+        // KI-8: 60 Hz, 120 frames 184 into the foreground window, then 720 frames of the same PID as 184 hWindow=0
+        // or as DXGI 42 only. No helper. Sampled at frames 119/359/659/839, as Astra did.
+        for (int variant = 0; variant < 2; variant++)
+        {
+            var k8 = make(W);
+            long per = f / 60;
+            string got = "";
+            bool ok8 = true;
+            int offFrames = 0, firstOff = -1, lastOff = -1, minOff = 9999;
+            for (int i = 0; i < 840; i++)
+            {
+                long ts = t0 + i * per;
+                if (i < 120) k8.Kernel184(Game, ts, W);
+                else if (variant == 0) k8.Kernel184(Game, ts, 0);
+                else k8.PresentFrom(Game, ts, 0x6A11UL);
+                // Astra 17:36 / Orion 17:03: every sample through the switch, not only the four points.
+                if (i >= 60)
+                {
+                    int ev = k8.ComputeCurrentFps(ts, f);
+                    if (!within(ev, 59, 61)) { offFrames++; if (firstOff < 0) firstOff = i; lastOff = i; if (ev < minOff) minOff = ev; }
+                }
+                if (i == 119 || i == 359 || i == 659 || i == 839)
+                {
+                    int v = k8.ComputeCurrentFps(ts, f);
+                    got += v + " ";
+                    if (!within(v, 59, 61)) ok8 = false;
+                }
+            }
+            soft(ok8, "KI-8 window stream continues as " + (variant == 0 ? "184 hWindow=0" : "DXGI only") + " in the same PID: 60 at frames 119/359/659/839 (" + got.Trim() + ")");
+            soft(offFrames == 0, "KI-8 " + (variant == 0 ? "184 hWindow=0" : "DXGI only") + " every sample from frame 60 to 839 reads 60 through the switch (" + offFrames + " off, frames " + firstOff + "-" + lastOff + ", min " + (offFrames > 0 ? minOff : 60) + ")");
+        }
+        {
+            // Guard for the KI-8 switch: two DXGI swapchains of the PID waiting while the window stream ends
+            // (game 0x6A11 and a helper 0x4E1F, both 60 Hz) must not be summed at the takeover.
+            var k8b = make(W);
+            long per = f / 60;
+            int maxB = 0;
+            for (int i = 0; i < 840; i++)
+            {
+                long ts = t0 + i * per;
+                if (i < 120) k8b.Kernel184(Game, ts, W);
+                else { k8b.PresentFrom(Game, ts, 0x6A11UL); k8b.PresentFrom(Game, ts + per / 2, 0x4E1FUL); }
+                if (i >= 60) { int bv = k8b.ComputeCurrentFps(ts, f); if (bv > maxB) maxB = bv; }
+            }
+            soft(maxB <= 61, "KI-8 two DXGI swapchains waiting at the switch are not summed (max " + maxB + ")");
+        }
+
+        // KI-9: the game (foreground PID) and a helper in another PID both present 60 Hz into the same HWND,
+        // half a frame apart, for 14 s. One producer is counted.
+        var k9 = make(W);
+        long p60 = f / 60;
+        RunStreams(new FrameStream(t0, p60, t0 + 14 * f, ts => k9.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + p60 / 2, p60, t0 + 14 * f, ts => k9.Kernel184(Other, ts, W)));
+        string got9 = ""; bool ok9 = true;
+        foreach (long at in new long[] { t0 + 2 * f, t0 + 6 * f, t0 + 10 * f, t0 + 14 * f })
+        {
+            int v = k9.ComputeCurrentFps(at, f);
+            got9 += v + " ";
+            if (!within(v, 59, 61)) ok9 = false;
+        }
+        soft(ok9, "KI-9 game and another PID presenting 60+60 into one HWND read 60, not 120 (" + got9.Trim() + ")");
+
+        // KI-9 variant: the same, but into a child of the foreground window from another PID.
+        var k9c = make(W);
+        RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => k9c.Kernel184(Game, ts, W)),
+                   new FrameStream(t0 + p60 / 2, p60, t0 + 6 * f, ts => k9c.Kernel184(Other, ts, W)),
+                   new FrameStream(t0 + p60 / 4, p60, t0 + 6 * f, ts => k9c.Kernel184(Other + 1, ts, Child)));
+        int v9c = k9c.ComputeCurrentFps(t0 + 6 * f, f);
+        soft(within(v9c, 59, 61), "KI-9 three producers (game, helper, child view) at 60 each read 60 (" + v9c + ")");
+
+        // --- Review of 4423aa0: a foreign producer must not replace the foreground process's own window frames ---
+        {
+            // F1: game 60, drops to 30 at 4 s; another PID presents 60 into the same window throughout.
+            var f1 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 4 * f, ts => f1.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + 4 * f, f / 30, t0 + 9 * f, ts => f1.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + p60 / 2, p60, t0 + 9 * f, ts => f1.Kernel184(Other, ts, W)));
+            int r1 = f1.ComputeCurrentFps(t0 + 9 * f, f);
+            soft(within(r1, 29, 31), "F1 own game 60 -> 30 next to a 60 FPS foreign producer in the same window reads 30 (" + r1 + ")");
+
+            // F2: game 30 first, foreign 60 starts 0.2 s later.
+            var f2 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => f2.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + f / 5, p60, t0 + 6 * f, ts => f2.Kernel184(Other, ts, W)));
+            int r2 = f2.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r2, 29, 31), "F2 own game 30, foreign 60 starting later, reads 30 (" + r2 + ")");
+
+            // F3 / F5: the foreign producer is seen first; the own game at 30 or 50 still wins.
+            int[] gameRates = { 30, 50 };
+            foreach (int gr in gameRates)
+            {
+                var f3 = make(W);
+                RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => f3.Kernel184(Other, ts, W)),
+                           new FrameStream(t0 + f / 5, f / gr, t0 + 6 * f, ts => f3.Kernel184(Game, ts, W)));
+                int r3 = f3.ComputeCurrentFps(t0 + 6 * f, f);
+                soft(within(r3, gr - 1, gr + 1), "F3/F5 foreign 60 seen first, own game " + gr + " reads " + gr + " (" + r3 + ")");
+            }
+
+            // F6: own game 30 through DXGI and 184 into W, foreign 60 into W.
+            var f6 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 6 * f, ts => { f6.PresentFrom(Game, ts, 0x6A11UL); f6.Kernel184(Game, ts + f / 5000, W); }),
+                       new FrameStream(t0 + f / 7, p60, t0 + 6 * f, ts => f6.Kernel184(Other, ts, W)));
+            int r6 = f6.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r6, 29, 31), "F6 own game 30 via DXGI+184, foreign 60 into the same window, reads 30 (" + r6 + ")");
+
+            // The foreign producer still counts on its own (KI-3) when the own process presents nothing there.
+            var f7 = make(W);
+            RunStreams(new FrameStream(t0, f / 30, t0 + 2 * f, ts => f7.Kernel184(Game, ts, W)),
+                       new FrameStream(t0 + f / 7, p60, t0 + 6 * f, ts => f7.Kernel184(Other, ts, W)));
+            int r7 = f7.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(r7, 59, 61), "F7 when the own process stops presenting into the window, the foreign producer counts (" + r7 + ")");
+
+            // Review of 69baa24: the own process's frames outrank another producer, also through DXGI.
+            // L1: own DXGI 60 (184 hWindow=0, KI-8 pattern), foreign 4 Hz into the window, 1 s stall of the own game.
+            var l1 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 3 * f, ts => { l1.PresentFrom(Game, ts, 0x6A11UL); l1.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + 4 * f, p60, t0 + 9 * f, ts => { l1.PresentFrom(Game, ts, 0x6A11UL); l1.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + f / 9, f / 4, t0 + 9 * f, ts => l1.Kernel184(Other, ts, W)));
+            int rl1 = l1.ComputeCurrentFps(t0 + 9 * f, f);
+            soft(within(rl1, 59, 61), "L1 own DXGI 60 resumes after a 1 s stall next to a 4 Hz foreign producer into the window: 60 (" + rl1 + ")");
+
+            // L2: the 4 Hz foreign producer is seen first; own DXGI only.
+            var l2 = make(W);
+            RunStreams(new FrameStream(t0, f / 4, t0 + 6 * f, ts => l2.Kernel184(Other, ts, W)),
+                       new FrameStream(t0 + f / 9, p60, t0 + 6 * f, ts => l2.PresentFrom(Game, ts, 0x6A11UL)));
+            int rl2 = l2.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(rl2, 59, 61), "L2 foreign 4 Hz into the window seen first, own DXGI 60 reads 60 (" + rl2 + ")");
+
+            // L3: foreign 30 into the window vs own DXGI 60 and own 184 hWindow=0 (integration read 60).
+            var l3 = make(W);
+            RunStreams(new FrameStream(t0, p60, t0 + 6 * f, ts => { l3.PresentFrom(Game, ts, 0x6A11UL); l3.Kernel184(Game, ts + f / 5000, 0); }),
+                       new FrameStream(t0 + f / 9, f / 30, t0 + 6 * f, ts => l3.Kernel184(Other, ts, W)));
+            int rl3 = l3.ComputeCurrentFps(t0 + 6 * f, f);
+            soft(within(rl3, 59, 61), "L3 foreign 30 into the window next to own DXGI 60 reads 60 (" + rl3 + ")");
+
+            // Orion T-3 #4: DXGI 42 then 184 1 ms later for the same frame, one PID, 35 Hz, 30 s.
+            // The switch from DXGI to the window tier must not report the same frame as a second raw interval.
+            var dup = make(W);
+            int intervals = 0;
+            dup.RawFrameRecorded = (pid, ms) => { intervals++; };
+            long p35 = f / 35;
+            RunStreams(new FrameStream(t0, p35, t0 + 1050 * p35, ts => { dup.PresentFrom(Game, ts, 0x6A11UL); dup.Kernel184(Game, ts + f / 1000, W); }));
+            soft(intervals == 1049, "Orion #4 1050 frames seen by DXGI and 184 report 1049 raw intervals, the tier switch adds none (" + intervals + ")");
+
+            // Sparse foreground window next to a fast same-PID window: the foreground window is read (T-2 rule).
+            foreach (int hz in new int[] { 4, 6, 8 })
+            {
+                var sp = make(W);
+                RunStreams(new FrameStream(t0, f / hz, t0 + 8 * f, ts => sp.Kernel184(Game, ts, W)),
+                           new FrameStream(t0 + f / 500, f / 144, t0 + 8 * f, ts => sp.Kernel184(Game, ts, W2)));
+                int rs = sp.ComputeCurrentFps(t0 + 8 * f, f);
+                soft(within(rs, hz - 1, hz + 1), "sparse foreground window " + hz + " Hz next to a 144 FPS same-PID window reads " + hz + " (" + rs + ")");
+            }
+        }
+
+        if (failures.Count > 0)
+            throw new Exception("FpsWindowChecks " + failures.Count + " failed:\n  " + string.Join("\n  ", failures.ToArray()));
+    }
+
+    // NVML faults inside nvml.dll if called while PnP removes the NVIDIA adapter (measured, uncatchable AV).
+    // Only a QUERYREMOVE on an open device handle arrives before the driver stops.
+    static void NvidiaRemovalChecks()
+    {
+        // Mapping only; the release itself is measured on hardware (pnputil /restart-device).
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemove, true) == NativeSensorEngine.RemovalStep.Release, "QUERYREMOVE maps to release");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemovePending, true) == NativeSensorEngine.RemovalStep.Release &&
+              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete, true) == NativeSensorEngine.RemovalStep.Release, "surprise removal events map to release");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed, true) == NativeSensorEngine.RemovalStep.Reopen, "vetoed removal maps to reopen");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionInterfaceArrival, true) == NativeSensorEngine.RemovalStep.None &&
+              NativeSensorEngine.ClassifyHandleEvent(6, true) == NativeSensorEngine.RemovalStep.None, "other handle events are ignored");
+        Check(NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionRemoveComplete, false) == NativeSensorEngine.RemovalStep.None &&
+              NativeSensorEngine.ClassifyHandleEvent(NativeSensorEngine.CmActionQueryRemoveFailed, false) == NativeSensorEngine.RemovalStep.None,
+              "late event for a dropped watch does not release a reconnected NVML");
+
+        string link = @"\\?\PCI#VEN_10DE&DEV_2520#4&f03c69c&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}";
+        byte[] ev = new byte[24 + (link.Length + 1) * 2];
+        System.Text.Encoding.Unicode.GetBytes(link).CopyTo(ev, 24);
+        IntPtr mem = System.Runtime.InteropServices.Marshal.AllocHGlobal(ev.Length + 8);
+        try
+        {
+            for (int i = 0; i < 8; i++) System.Runtime.InteropServices.Marshal.WriteByte(mem, ev.Length + i, (byte)'X');
+            System.Runtime.InteropServices.Marshal.Copy(ev, 0, mem, ev.Length);
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, (uint)ev.Length) == link, "interface event symlink read at offset 24, stops at NUL");
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, 26) == null && NativeSensorEngine.ReadInterfaceEventPath(IntPtr.Zero, 400) == null, "short or empty event data ignored");
+            Check(NativeSensorEngine.ReadInterfaceEventPath(mem, 24 + 10) == link.Substring(0, 5), "never reads past the reported event size");
+        }
+        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(mem); }
+
+        Guid g = new Guid(NativeSensorEngine.DisplayAdapterInterfaceGuid);
+        byte[] cf = NativeSensorEngine.BuildInterfaceClassFilter(g);
+        Check(cf.Length == 416 && BitConverter.ToInt32(cf, 0) == 416 && BitConverter.ToInt32(cf, 4) == 0 && BitConverter.ToInt32(cf, 8) == 0, "class filter header (DEVICEINTERFACE)");
+        byte[] gb = new byte[16]; Array.Copy(cf, 16, gb, 0, 16);
+        Check(new Guid(gb) == g, "class filter carries GUID_DEVINTERFACE_DISPLAY_ADAPTER at offset 16");
+        byte[] hf = NativeSensorEngine.BuildDeviceHandleFilter(new IntPtr(0x1234));
+        Check(hf.Length == 416 && BitConverter.ToInt32(hf, 8) == 1 && BitConverter.ToInt64(hf, 16) == 0x1234, "handle filter (DEVICEHANDLE) carries the handle at offset 16");
+
+        Check(NativeSensorEngine.IsNvidiaInterface(@"\\?\PCI#VEN_10DE&DEV_2520&SUBSYS_16F21043&REV_A1#4&f03c69c&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"), "NVIDIA adapter interface");
+        Check(!NativeSensorEngine.IsNvidiaInterface(@"\\?\PCI#VEN_8086&DEV_9A68#3&11583659&0&10#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}") &&
+              !NativeSensorEngine.IsNvidiaInterface(null), "Intel or empty interface is not watched");
+        var parts = NativeSensorEngine.SplitMultiSz("a\0bc\0\0zz".ToCharArray());
+        Check(parts.Count == 2 && parts[0] == "a" && parts[1] == "bc", "multi-sz list stops at the empty string");
+        Check(NativeSensorEngine.SplitMultiSz(new char[] { '\0' }).Count == 0 && NativeSensorEngine.SplitMultiSz(null).Count == 0, "empty multi-sz");
+
+        const long F = 1000;
+        const long T0 = 7777777;
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 4999, T0, 0, F), "no interface recheck during the removal itself");
+        Check(NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 5000, T0, 0, F), "first recheck 5 s after removal (surviving second NVIDIA GPU)");
+        Check(!NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 9000, T0, T0 + 5000, F) &&
+              NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
+    }
+
     static void Main()
     {
         UpdateChecks();
@@ -748,6 +1695,15 @@ class Checks
         Check(NativeSensorEngine.ClassifyNvml(false, 15, 0, 0) == State.Lost, "lost device");
         Check(NativeSensorEngine.ClassifyNvml(false, 0, 40, 1) == State.Lost, "driver reset");
         Check(NativeSensorEngine.ClassifyNvml(true, 0, 40, 3) == State.Ready, "optional pstate");
+
+        OptimusStartupChecks();
+        NvidiaRemovalChecks();
+        FpsFlushChecks();
+        WakeSettleChecks();
+        NvidiaReturnChecks();
+        SnapshotSkipChecks();
+        FpsTierReturnChecks();
+        FpsWindowChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
         long hz = Stopwatch.Frequency;
@@ -2181,7 +3137,7 @@ class Checks
                         typeof(FpsTracker).GetField("_frameTimesMs", bf).SetValue(ft, new float[60]);
                         typeof(FpsTracker).GetField("_lowBuf", bf).SetValue(ft, new float[256]);
                         typeof(FpsTracker).GetField("_sortScratch", bf).SetValue(ft, new float[256]);
-                        typeof(FpsTracker).GetField("_tierLastTicks", bf).SetValue(ft, new long[5]);
+                        typeof(FpsTracker).GetField("_tierLastTicks", bf).SetValue(ft, new long[7]); typeof(FpsTracker).GetField("_pendTicks", bf).SetValue(ft, new long[7 * 128]); typeof(FpsTracker).GetField("_pendCount", bf).SetValue(ft, new int[7]); typeof(FpsTracker).GetField("_pendBase", bf).SetValue(ft, new long[7]); typeof(FpsTracker).GetField("_pendKey", bf).SetValue(ft, new ulong[7]); typeof(FpsTracker).GetField("_pendMixed", bf).SetValue(ft, new bool[7]);
                         typeof(FpsTracker).GetField("_surfKeys", bf).SetValue(ft, new ulong[16]);
                         typeof(FpsTracker).GetField("_surfCounts", bf).SetValue(ft, new int[16]);
                         typeof(FpsTracker).GetField("_surfTotalHits", bf).SetValue(ft, new int[16]);
@@ -2960,7 +3916,78 @@ class Checks
                 try { if (System.IO.File.Exists(tmpProfPath)) System.IO.File.Delete(tmpProfPath); } catch { }
             }
         }
+        DiagnosticsLogRotationChecks();
         HardwareReplay.Run(Check);
         Console.WriteLine("{0} checks passed", passed);
+    }
+
+    static void DiagnosticsLogRotationChecks()
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VitalsDiagLog-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            string path = System.IO.Path.Combine(dir, "diagnostics.log");
+            string rotated = AppSettings.RotatedLogPath(path);
+            Check(System.IO.Path.GetFileName(rotated) == "diagnostics.1.log", "rotated log is diagnostics.1.log next to the log");
+            Check(AppSettings.DiagnosticsLogLimit == 65536, "diagnostics log limit stays 64 KB per file");
+
+            // 10-byte lines, 100-byte limit: exactly 10 lines fit; the 11th rotates.
+            const long limit = 100;
+            for (int i = 0; i < 10; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " GPU.\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit && !System.IO.File.Exists(rotated),
+                "log filled exactly to the limit does not rotate");
+            AppSettings.AppendBoundedLog(path, "L10 GPU.\r\n", limit);
+            string[] old = System.IO.File.ReadAllLines(rotated);
+            string[] cur = System.IO.File.ReadAllLines(path);
+            Check(old.Length == 10 && old[0] == "L00 GPU." && old[9] == "L09 GPU.",
+                "rotation at the limit keeps every earlier line in diagnostics.1.log");
+            Check(cur.Length == 1 && cur[0] == "L10 GPU.", "line past the limit starts a fresh log");
+
+            // Long run of unthrottled settle lines: newest lines survive, both files bounded.
+            for (int i = 11; i < 57; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            old = System.IO.File.ReadAllLines(rotated);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(new System.IO.FileInfo(path).Length <= limit && new System.IO.FileInfo(rotated).Length <= limit,
+                "log and rotated log each stay within the limit");
+            Check(System.IO.Directory.GetFiles(dir).Length == 2, "only one rotated copy is kept");
+            Check(cur[cur.Length - 1] == "L56 Sett", "newest line is the last line of the log");
+            Check(old.Length == 10 && old[0] == "L40 Sett" && old[9] == "L49 Sett" && cur[0] == "L50 Sett",
+                "rotated log holds the ten lines directly before the current log");
+
+            // A line larger than one file is dropped instead of breaking the bound.
+            long before = new System.IO.FileInfo(path).Length;
+            AppSettings.AppendBoundedLog(path, new string('x', 200) + "\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == before && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "oversized line leaves both files untouched");
+
+            // Rotated copy locked by another program: the full log is truncated, logging goes on.
+            for (int i = 57; i < 60; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit, "log is full before the locked rotation");
+            using (new System.IO.FileStream(rotated, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                AppSettings.AppendBoundedLog(path, "L60 Lock\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 1 && cur[0] == "L60 Lock" && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "locked rotated log: log is truncated with the new line, rotated copy untouched");
+            AppSettings.AppendBoundedLog(path, "L61 Free\r\n", limit);
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur.Length == 2 && cur[1] == "L61 Free", "logging continues after a failed rotation");
+
+            // Active log held open by a reader without delete sharing (Neon, Windows ExtraQa): the move fails,
+            // and the previous archive must survive the failed rotation.
+            for (int i = 62; i < 70; i++) AppSettings.AppendBoundedLog(path, "L" + i.ToString("D2") + " Sett\r\n", limit);
+            Check(new System.IO.FileInfo(path).Length == limit, "log is full before the reader-locked rotation");
+            using (new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+                AppSettings.AppendBoundedLog(path, "L70 Read\r\n", limit);
+            Check(System.IO.File.Exists(rotated) && System.IO.File.ReadAllLines(rotated)[0] == "L40 Sett",
+                "a failed rotation keeps the previous diagnostics.1.log");
+            cur = System.IO.File.ReadAllLines(path);
+            Check(cur[cur.Length - 1] == "L70 Read" && new System.IO.FileInfo(path).Length <= limit,
+                "the new line is still written within the limit");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
     }
 }

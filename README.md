@@ -1,11 +1,12 @@
 # Vitals PC
 
-**Ultra-lightweight (~635 KB) Windows 10/11 hardware monitor and real-time gaming HUD overlay.**  
+**Ultra-lightweight (~656 KB) Windows 10/11 hardware monitor and real-time gaming HUD overlay.**  
 No Electron, no bloated background services, no telemetry, no silent uploads — just a single native x64 executable (~15–25 MB Private Working Set in Task Manager; ~45–55 MB total Working Set including shared Windows/.NET libraries) with 1–3 ms sensor polling.  
 *(Measured on Windows 10/11 x64 idle dashboard at the default 250 ms polling interval.)*
 
 > **[Download Latest Beta Release](https://github.com/ibrahim4505/Vitals/releases/latest)** · **[FAQ & Troubleshooting](docs/FAQ.md)** · **[Report Hardware / Issue](https://github.com/ibrahim4505/Vitals/issues/new/choose)**  
-> Single `Vitals.exe` · SHA-256 verified 1-click GitHub Releases updater · English & Turkish UI
+> Single `Vitals.exe` · SHA-256 verified 1-click GitHub Releases updater · English & Turkish UI  
+> **What's new in v0.9.0 Beta:** [Release notes (English / Türkçe)](docs/release-notes/v0.9.0.md)
 
 ---
 
@@ -87,7 +88,7 @@ Simultaneous 2-second aligned readings on **ASUS TUF Gaming F15 (FX506HM, Intel 
 ## Build & Test from Source
 
 ```powershell
-# Run all 600+ unit & virtual hardware regression checks
+# Run all 1,300+ unit & virtual hardware regression checks
 powershell -ExecutionPolicy Bypass -File .\tests\run.ps1
 
 # Compile standalone Vitals.exe (uses built-in Windows .NET csc.exe)

@@ -28,6 +28,9 @@ namespace TempPulse
 
         private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
         private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+        // Windows 8+: FlushTimer is read as milliseconds. Never sent before Windows 8, where 100 could mean 100 seconds.
+        internal const uint EVENT_TRACE_USE_MS_FLUSH_TIMER = 0x00000010;
+        private const uint ERROR_INVALID_PARAMETER = 87;
         private const uint EVENT_TRACE_CONTROL_STOP = 1;
         private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
 
@@ -63,7 +66,37 @@ namespace TempPulse
         private int _activeTier;
         private long _lastInputTick;
         internal volatile string LastFpsGap;
-        private readonly long[] _tierLastTicks = new long[5]; // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171
+        // 1=DXGI, 2=D3D9, 3=DxgKrnl184, 4=DxgKrnl171, 5=DxgKrnl184 of the foreground process into the foreground
+        // window, 6=DxgKrnl184 of another process into the foreground window.
+        private readonly long[] _tierLastTicks = new long[7];
+
+        // KI-8: while the active tier may still resume (up to freq/3), a lower tier's frames are held back. They are
+        // real frames of the foreground process, so a tier that then takes over counts the ones it presented since
+        // the last accepted frame; otherwise the FPS window keeps a ~333 ms hole (60 Hz read as 35 for ~0.48 s).
+        // Per tier, tied to the last accepted frame, one surface only (two surfaces are not summed).
+        private const int PendingCap = 128;
+        private readonly long[] _pendTicks = new long[7 * PendingCap];
+        private readonly int[] _pendCount = new int[7];
+        private readonly long[] _pendBase = new long[7];
+        private readonly ulong[] _pendKey = new ulong[7];
+        private readonly bool[] _pendMixed = new bool[7];
+
+        // Window attribution (T-1, T-2). Measured on real games (Roblox, 3DMark DX12, RDR2, Minecraft, CS 1.6):
+        // the game's 184 events carry the foreground window in hWindow and count the same frames as DXGI,
+        // while overlays and helpers in other processes carry hWindow=0.
+        // Ranked above every other tier: when the game resumes after a stall, its own window frames take
+        // the count back from a helper surface within two frames (KI-1, P1-5). There is no hold while the
+        // window is silent: a game that goes on presenting through another source keeps its count (KI-8).
+        internal const int WindowTier = 5;
+        // 184 into the foreground window from another process (split renderer, KI-3).
+        internal const int ForeignWindowTier = 6;
+        private volatile IntPtr _foregroundHwnd;
+        private volatile int _foregroundGen;
+        private readonly long[] _rootKeys = new long[8];
+        private readonly bool[] _rootOk = new bool[8];
+        private readonly int[] _rootGen = new int[8];
+        private int _rootNext;
+        internal Func<IntPtr, IntPtr> RootOfHook;
         private long _retryAfter;
         private long _sessionStartedQpc;
         private int _restartAttempts;
@@ -347,7 +380,25 @@ namespace TempPulse
             _lastInputTick = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
+            for (int i = 0; i < _pendCount.Length; i++) _pendCount[i] = 0;
             ResetSurfaceTrackingLocked();
+        }
+
+        private void HoldPendingLocked(int tier, long frameQpc, ulong surfaceKey)
+        {
+            if (_pendCount[tier] == 0 || _pendBase[tier] != _lastFrameQpc)
+            {
+                _pendBase[tier] = _lastFrameQpc;
+                _pendCount[tier] = 0;
+                _pendKey[tier] = surfaceKey;
+                _pendMixed[tier] = false;
+            }
+            else if (_pendKey[tier] != surfaceKey)
+            {
+                _pendMixed[tier] = true;
+            }
+            _pendTicks[tier * PendingCap + (_pendCount[tier] % PendingCap)] = frameQpc;
+            _pendCount[tier]++;
         }
 
         private void RefreshForegroundPid()
@@ -361,19 +412,75 @@ namespace TempPulse
                 GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == 0 || pid == _ownPid) return;
 
-                if (pid != _foregroundPid)
-                {
-                    lock (_lock)
-                    {
-                        _foregroundPid = pid;
-                        ResetHistory();
-                    }
-                }
+                ApplyForeground(pid, hwnd);
             }
             catch
             {
                 // Ignore
             }
+        }
+
+        private void ApplyForeground(uint pid, IntPtr hwnd)
+        {
+            if (pid == _foregroundPid && hwnd == _foregroundHwnd) return;
+            lock (_lock)
+            {
+                if (pid != _foregroundPid)
+                {
+                    _foregroundPid = pid;
+                    ResetHistory();
+                }
+                else
+                {
+                    // Same process, another window in front (dialog, launcher page): keep the history,
+                    // and let the process's other surfaces take over at once from the old window's tier.
+                    _tierLastTicks[WindowTier] = 0;
+                    _tierLastTicks[ForeignWindowTier] = 0;
+                }
+                _foregroundHwnd = hwnd;
+                _foregroundGen++;
+            }
+        }
+
+        // Called on the ETW thread. Win32 is asked only for a window not seen since the foreground changed.
+        private bool IsForegroundWindowFrame(ulong hWindow)
+        {
+            if (hWindow == 0UL) return false;
+            long fg = _foregroundHwnd.ToInt64();
+            if (fg == 0) return false;
+            long h = unchecked((long)hWindow);
+            if (h == fg) return true;
+            int gen = _foregroundGen;
+            for (int i = 0; i < _rootKeys.Length; i++)
+                if (_rootGen[i] == gen && _rootKeys[i] == h) return _rootOk[i];
+            bool ok = false;
+            try
+            {
+                var hook = RootOfHook;
+                IntPtr root = hook != null ? hook(new IntPtr(h)) : GetAncestor(new IntPtr(h), 2 /* GA_ROOT */);
+                ok = root != IntPtr.Zero && root.ToInt64() == fg;
+            }
+            catch { }
+            int slot = _rootNext;
+            _rootNext = (slot + 1) % _rootKeys.Length;
+            _rootKeys[slot] = h;
+            _rootOk[slot] = ok;
+            _rootGen[slot] = gen;
+            return ok;
+        }
+
+        // hWindow from DxgKrnl Present (184). Only the layout measured with TDH is trusted:
+        // version 1, 64-bit header, hWindow pointer at offset 4, 44-byte payload. Anything else reads 0.
+        private static ulong ReadDxgKrnlWindow(IntPtr eventRecordPtr)
+        {
+            if (Marshal.ReadByte(eventRecordPtr, 42) != 1) return 0UL;
+            ushort flags = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 4));
+            if ((flags & 0x0020) != 0) return 0UL; // EVENT_HEADER_FLAG_32_BIT_HEADER: 4-byte pointer, not measured
+            ushort userDataLen = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 86));
+            if (userDataLen != 44) return 0UL;
+            IntPtr userDataPtr = Marshal.ReadIntPtr(eventRecordPtr, 96);
+            if (userDataPtr == IntPtr.Zero) return 0UL;
+            return unchecked((ulong)Marshal.ReadInt64(userDataPtr, 4));
         }
 
         private bool TryAcquireOwnerMutex()
@@ -435,8 +542,7 @@ namespace TempPulse
                     return;
                 }
 
-                var props = CreateSessionProperties();
-                uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+                uint res = StartOwnTrace();
                 if (res == ERROR_ALREADY_EXISTS)
                 {
                     var queryProps = CreateSessionProperties();
@@ -451,10 +557,7 @@ namespace TempPulse
                     if (ShouldReclaimExistingSession(SessionName, _windowsSessionId, _ownsMutex, qRes, queryProps.Properties))
                     {
                         if (StopSessionByName())
-                        {
-                            props = CreateSessionProperties();
-                            res = StartTraceW(out _sessionHandle, SessionName, ref props);
-                        }
+                            res = StartOwnTrace();
                     }
                 }
 
@@ -574,9 +677,20 @@ namespace TempPulse
                 if (targetPid == 0)
                     return;
                 uint evPid = unchecked((uint)Marshal.ReadInt32(eventRecordPtr, 12));
-                if (evPid != targetPid)
-                    return;
                 ushort id = unchecked((ushort)Marshal.ReadInt16(eventRecordPtr, 40));
+                // Another process counts only through a DxgKrnl Present into the foreground window (T-1, KI-3).
+                bool ownPid = evPid == targetPid;
+                if (!ownPid && id != 184)
+                    return;
+                ulong foreignWindow = 0UL;
+                if (!ownPid)
+                {
+                    // Decided from the raw payload before any header copy: most 184 events of other processes
+                    // carry hWindow=0 and leave here without allocating.
+                    foreignWindow = ReadDxgKrnlWindow(eventRecordPtr);
+                    if (foreignWindow == 0UL || !IsForegroundWindowFrame(foreignWindow))
+                        return;
+                }
                 if (id != 42 && id != 55 && id != 1 && id != 184 && id != 171)
                     return;
 
@@ -595,19 +709,50 @@ namespace TempPulse
                 if (!isDxgi && !isD3d9 && !isDxg184 && !isDxg171)
                     return;
 
-                long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
-                long freq = Stopwatch.Frequency;
                 int tier = isDxgi ? 1 : isD3d9 ? 2 : isDxg184 ? 3 : 4;
                 uint dxgiFlags;
                 ulong surfaceKey = ReadSurfaceAndFlags(eventRecordPtr, isDxgi, isD3d9, out dxgiFlags);
                 if (isDxgi && IsDxgiPresentTest(dxgiFlags))
                     return;
-                float rawFrameMs = RecordPresentEvent(header.ProcessId, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u);
+                uint framePid = evPid;
+                int windowGen = -1;
+                if (isDxg184)
+                {
+                    int gen = _foregroundGen;
+                    ulong hWindow = ownPid ? ReadDxgKrnlWindow(eventRecordPtr) : foreignWindow;
+                    if (IsForegroundWindowFrame(hWindow))
+                    {
+                        // The frame belongs to the foreground process's window, whoever rendered it.
+                        // One surface per (producer process, window): the root and its child views, and two
+                        // processes presenting into the same window, are separate surfaces; one is counted (KI-9).
+                        // HWNDs carry 32 significant bits, so the producer PID fits in the upper half.
+                        // The foreground process's own frames rank above another producer's in the same window:
+                        // a foreign producer counts only while the own process presents nothing there (KI-3).
+                        tier = ownPid ? WindowTier : ForeignWindowTier;
+                        framePid = targetPid;
+                        windowGen = gen;
+                        surfaceKey = (hWindow & 0xFFFFFFFFUL) | ((ulong)evPid << 32);
+                    }
+                    else if (!ownPid)
+                    {
+                        return; // hWindow=0 or another application's window: never enough in another process
+                    }
+                    else
+                    {
+                        // Same process, not the foreground window: each window is its own surface (T-2, KI-2).
+                        // hWindow=0 stays key 0 and is accepted as before.
+                        surfaceKey = hWindow;
+                    }
+                }
+
+                long frameQpc = header.TimeStamp > 0 ? header.TimeStamp : Stopwatch.GetTimestamp();
+                long freq = Stopwatch.Frequency;
+                float rawFrameMs = RecordPresentEvent(framePid, frameQpc, freq, tier, surfaceKey, isDxgi ? dxgiFlags : 0u, windowGen);
 
                 if (rawFrameMs >= 0.15f)
                 {
                     var cb = RawFrameRecorded;
-                    if (cb != null) cb(header.ProcessId, rawFrameMs);
+                    if (cb != null) cb(framePid, rawFrameMs);
                 }
             }
             catch
@@ -878,17 +1023,34 @@ namespace TempPulse
             _lastFrameQpc = 0;
             _smoothedFrameTimeMs = 0f;
             _lowDirty = false;
+            for (int i = 0; i < _pendCount.Length; i++) _pendCount[i] = 0;
         }
 
-        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u)
+        // Lower rank = preferred: the foreground process's window, then DXGI, D3D9, DxgKrnl 184 and 171 of the
+        // foreground process, and last another process's frames into the foreground window. Any own stream
+        // outranks a foreign producer; the foreign one counts when the own process has stopped or is sparse.
+        private static int TierRank(int tier)
+        {
+            return tier == WindowTier ? 0 : tier == ForeignWindowTier ? 5 : tier;
+        }
+
+        private static bool IsWindowTier(int tier)
+        {
+            return tier == WindowTier || tier == ForeignWindowTier;
+        }
+
+        internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u, int windowGen = -1)
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
                 return 0f;
-            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > 4) return 0f;
+            if (freq <= 0 || frameQpc <= 0 || tier < 1 || tier > ForeignWindowTier) return 0f;
             float rawFrameMs = 0f;
             lock (_lock)
             {
                 if (_foregroundPid == 0 || processId != _foregroundPid)
+                    return 0f;
+                // A window frame judged against a foreground window that has since changed is dropped.
+                if (IsWindowTier(tier) && windowGen != _foregroundGen)
                     return 0f;
 
                 // Never let delayed events change the selected source or surface.
@@ -900,6 +1062,7 @@ namespace TempPulse
                 _tierLastTicks[tier] = frameQpc;
 
                 long tierSwitchPrevTick = 0;
+                bool countPending = false;
                 if (_activeTier != tier)
                 {
                     // Prefer the runtime, but sparse runtime helper presents (e.g. 4 Hz)
@@ -910,22 +1073,60 @@ namespace TempPulse
                         bool activeStopped = activeLast == 0 || (frameQpc - activeLast) >= (freq / 3);
                         if (!activeStopped)
                         {
-                            if (tier > _activeTier)
+                            if (TierRank(tier) > TierRank(_activeTier))
                             {
+                                // The foreground window is what the user sees: a slow window (4 Hz) is read as
+                                // slow, not replaced by a faster stream of the process. Only its stop releases it.
+                                if (_activeTier == WindowTier)
+                                {
+                                    HoldPendingLocked(tier, frameQpc, surfaceKey);
+                                    return 0f;
+                                }
                                 bool runtimeSparse = (frameQpc - activeLast) > (freq / 8);
                                 bool kernelSteady = prevThisTier != 0 && (frameQpc - prevThisTier) <= (freq / 12);
                                 if (!(runtimeSparse && kernelSteady))
+                                {
+                                    HoldPendingLocked(tier, frameQpc, surfaceKey);
                                     return 0f;
+                                }
                             }
                             else if (prevThisTier == 0 || (frameQpc - prevThisTier) > (freq / 12))
                             {
+                                HoldPendingLocked(tier, frameQpc, surfaceKey);
                                 return 0f;
                             }
+                        }
+                        else
+                        {
+                            // KI-8: this tier streamed while the stopped tier could still resume; its held frames
+                            // since the last accepted frame are counted (same surface, ending at its previous frame).
+                            int pc = _pendCount[tier];
+                            countPending = pc > 0 && !_pendMixed[tier] && _pendKey[tier] == surfaceKey &&
+                                _pendBase[tier] == _lastFrameQpc && prevThisTier > 0 &&
+                                _pendTicks[tier * PendingCap + ((pc - 1) % PendingCap)] == prevThisTier;
                         }
                     }
                     _activeTier = tier;
                     ResetSurfaceTrackingLocked();
-                    tierSwitchPrevTick = prevThisTier > 0 ? prevThisTier : -1;
+                    // The tier's own previous frame is the reference only while that tier was streaming. After it
+                    // was silent (another tier carried the frames), the gap since the last accepted frame is the real
+                    // one; its own old tick would add all the silent time (Astra P1-4: 1.4/5.4/30.4 s).
+                    if (prevThisTier <= 0) tierSwitchPrevTick = -1;
+                    else if (frameQpc - prevThisTier < freq / 3) tierSwitchPrevTick = prevThisTier;
+
+                    // Orion T-3 #4: DXGI and 184 see the same frame about 1 ms apart. When the new tier's frame lands
+                    // much closer to the last accepted frame than to its own previous frame, it is that frame seen
+                    // again: the tier switches, but the frame is not counted or reported a second time.
+                    // The 2 ms bound keeps a distinct frame of a slower stream from being taken for a copy.
+                    if (tierSwitchPrevTick > 0 && _lastFrameQpc > 0 && _lastFrameQpc < frameQpc &&
+                        frameQpc - _lastFrameQpc < freq / 500 &&
+                        (frameQpc - _lastFrameQpc) * 2 < (frameQpc - prevThisTier))
+                    {
+                        long ignored;
+                        AcceptSurfaceLocked(surfaceKey, frameQpc, freq, out ignored);
+                        _lastFrameQpc = frameQpc;
+                        return 0f;
+                    }
                 }
 
                 long overridePrevTick;
@@ -934,6 +1135,22 @@ namespace TempPulse
 
                 if (_lastFrameQpc > 0 && frameQpc - _lastFrameQpc > freq * 22 / 10)
                     ResetFrameBuffersOnlyLocked();
+
+                if (countPending && tierSwitchPrevTick > 0 && _lastFrameQpc > 0)
+                {
+                    int pc = _pendCount[tier];
+                    int start = pc > PendingCap ? pc - PendingCap : 0;
+                    for (int k = start; k < pc; k++)
+                    {
+                        long t = _pendTicks[tier * PendingCap + (k % PendingCap)];
+                        if (t <= _lastFrameQpc || t >= frameQpc) continue;
+                        _frameTicks[_frameHead] = t;
+                        _frameHead = (_frameHead + 1) % _frameTicks.Length;
+                        if (_frameCount < _frameTicks.Length) _frameCount++;
+                        _lastFrameQpc = t;
+                    }
+                }
+                _pendCount[tier] = 0;
 
                 bool skipDt = overridePrevTick == -1 || (overridePrevTick == 0 && tierSwitchPrevTick == -1);
                 long prevTick = overridePrevTick > 0 ? overridePrevTick : (tierSwitchPrevTick > 0 ? tierSwitchPrevTick : _lastFrameQpc);
@@ -967,6 +1184,61 @@ namespace TempPulse
             return rawFrameMs;
         }
 
+        // Measured with a fixed-rate Present source: with a 1 s flush timer, events
+        // reached the consumer 1.5-2.9 s late in bursts, so the 0.8 s FPS window read about
+        // half the real rate and often went blank. A 100 ms timer brought delivery to ~0.17 s.
+        internal const uint MsFlushTimerMs = 100;
+        private static readonly int WindowsBuild = ReadWindowsBuild();
+        private bool _legacyFlush;
+
+        internal static void SelectFlush(int windowsBuild, bool forceLegacy, out uint modeFlags, out uint flushTimer)
+        {
+            // Unknown build (0) keeps the old one-second timer: a system that ignored the flag would read 100 as 100 s.
+            if (!forceLegacy && windowsBuild >= 9200)
+            {
+                modeFlags = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
+                flushTimer = MsFlushTimerMs;
+            }
+            else
+            {
+                modeFlags = EVENT_TRACE_REAL_TIME_MODE;
+                flushTimer = 1;
+            }
+        }
+
+        private static int ReadWindowsBuild()
+        {
+            // Environment.OSVersion reports 6.2 for unmanifested .NET Framework apps.
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    int build;
+                    if (key != null && int.TryParse(key.GetValue("CurrentBuildNumber") as string, out build) && build > 0)
+                        return build;
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        // Both StartTraceW calls (first start and after reclaiming an orphan) go through here.
+        private uint StartOwnTrace()
+        {
+            var props = CreateSessionProperties();
+            uint res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            if (res == ERROR_INVALID_PARAMETER && !_legacyFlush)
+            {
+                // A system that rejects the millisecond timer keeps the previous settings for this run.
+                _legacyFlush = true;
+                AppSettings.LogError("ETW.FlushFallback", new System.ComponentModel.Win32Exception((int)res));
+                props = CreateSessionProperties();
+                res = StartTraceW(out _sessionHandle, SessionName, ref props);
+            }
+            return res;
+        }
+
         private SessionPropertiesBuffer CreateSessionProperties()
         {
             var buf = new SessionPropertiesBuffer();
@@ -977,8 +1249,10 @@ namespace TempPulse
             buf.Properties.BufferSize = 8; // 8 KB low-latency buffers
             buf.Properties.MinimumBuffers = 2;
             buf.Properties.MaximumBuffers = 16;
-            buf.Properties.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-            buf.Properties.FlushTimer = 1;
+            uint mode, flush;
+            SelectFlush(WindowsBuild, _legacyFlush, out mode, out flush);
+            buf.Properties.LogFileMode = mode;
+            buf.Properties.FlushTimer = flush;
             buf.Properties.LoggerNameOffset = (uint)Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
             return buf;
         }
@@ -1399,6 +1673,9 @@ namespace TempPulse
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
         #endregion
     }

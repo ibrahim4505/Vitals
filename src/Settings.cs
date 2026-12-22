@@ -427,6 +427,12 @@ namespace TempPulse
             WriteDiagnostic("GPU", sample, 2);
         }
 
+        // One line per wake hold window; not throttled with the periodic GPU sample.
+        internal static void LogGpuSettle(string details)
+        {
+            WriteDiagnostic("GPU.Settle", details, 0);
+        }
+
         private static void WriteDiagnostic(string area, string details, int seconds)
         {
             if (!DiagnosticsEnabled) return;
@@ -441,12 +447,62 @@ namespace TempPulse
                     Directory.CreateDirectory(SettingsDir);
                     string path = Path.Combine(SettingsDir, "diagnostics.log");
                     string line = now.ToString("o") + " " + area + " " + details + Environment.NewLine;
-                    bool append = !File.Exists(path) || new FileInfo(path).Length + Encoding.UTF8.GetByteCount(line) <= 65536;
-                    using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
-                        writer.Write(line);
+                    AppendBoundedLog(path, line, DiagnosticsLogLimit);
                 }
             }
             catch { } // Diagnostics must also work with a read-only profile.
+        }
+
+        internal const long DiagnosticsLogLimit = 65536;
+
+        // File.Replace with no backup can fail after deleting the archive (ERROR_UNABLE_TO_MOVE_REPLACEMENT, 1176);
+        // the full log is then the only copy, so move it into the archive slot once before truncating it.
+        // The caller starts a new file either way.
+        private static bool TryMoveAfterLostArchive(string path)
+        {
+            try
+            {
+                string rotated = RotatedLogPath(path);
+                if (File.Exists(rotated) || !File.Exists(path)) return false;
+                File.Move(path, rotated);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        internal static string RotatedLogPath(string path)
+        {
+            return Path.Combine(Path.GetDirectoryName(path),
+                Path.GetFileNameWithoutExtension(path) + ".1" + Path.GetExtension(path));
+        }
+
+        // Appends one line. When the line would push the log past the limit, the current log
+        // replaces the single rotated copy (name.1.ext) and a fresh log starts, so older lines
+        // survive one rotation and the two files together never exceed 2 * limit bytes.
+        // If the rotation fails (a file is locked or read-only) the log is truncated as before,
+        // so logging never stalls on a full log.
+        internal static void AppendBoundedLog(string path, string line, long limit)
+        {
+            long lineBytes = Encoding.UTF8.GetByteCount(line);
+            if (lineBytes > limit) return;
+            bool append = true;
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length + lineBytes > limit)
+            {
+                try
+                {
+                    // One step: a failed rotation leaves the previous archive in place (Neon/Astra: active log
+                    // held open without delete sharing deleted .1 first, then failed the move).
+                    string rotated = RotatedLogPath(path);
+                    if (File.Exists(rotated)) File.Replace(path, rotated, null);
+                    else File.Move(path, rotated);
+                }
+                catch (IOException) { TryMoveAfterLostArchive(path); append = false; }
+                catch (UnauthorizedAccessException) { TryMoveAfterLostArchive(path); append = false; }
+            }
+            using (var writer = new StreamWriter(path, append, new UTF8Encoding(false)))
+                writer.Write(line);
         }
 
         internal static TrayIconStyle MigrateLegacyTrayStyle(int legacyStyle)
