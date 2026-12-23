@@ -2203,8 +2203,9 @@ class Checks
             "game session with only ACPI readings is marked approximate");
     }
 
-    static void Main()
+    static void Main(string[] args)
     {
+        if (NvidiaHelperChecks.RunAsChild(args)) return;
         AdminRestartChecks();
         CpuTempSourceChecks();
         UpdateChecks();
@@ -2277,6 +2278,7 @@ class Checks
         OptimusStartupChecks();
         NvidiaRemovalChecks();
         NvidiaRemovalRaceChecks();
+        NvidiaHelperChecks.Run(Check);
         FpsFlushChecks();
         WakeSettleChecks();
         NvidiaReturnChecks();

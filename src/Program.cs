@@ -50,6 +50,14 @@ namespace TempPulse
         [STAThread]
         private static void Main(string[] args)
         {
+            // Before everything else, and without loading what only the window needs.
+            if (NvidiaHelperServer.TryRun(args)) return;
+            RunApp(args);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void RunApp(string[] args)
+        {
             // The update helper runs before the mutex, the settings and any window.
             int helperExit;
             if (UpdateInstaller.TryRunHelper(args, out helperExit))
@@ -1014,8 +1022,13 @@ namespace TempPulse
                 if (waitMs < 100) waitMs = 100;
                 try
                 {
-                    if (_stopEvent.Wait(waitMs))
-                        break;
+                    int lead = _engine.GpuReadLeadMs(waitMs);
+                    if (WaitForPoll(waitMs - lead)) break;
+                    if (lead > 0)
+                    {
+                        _engine.BeginGpuRead(lead);
+                        if (WaitForPoll(lead)) break;
+                    }
                 }
                 catch (ObjectDisposedException)
                 {
@@ -1030,20 +1043,47 @@ namespace TempPulse
                     if (_exiting) break;
                     UpdateFpsSnapshot();
 
-                    if (Interlocked.CompareExchange(ref _uiUpdatePending, 1, 0) == 0)
-                    {
-                        try { _uiContext.Post(OnUiRefresh, null); }
-                        catch
-                        {
-                            Interlocked.Exchange(ref _uiUpdatePending, 0);
-                            throw;
-                        }
-                    }
+                    PostUiRefresh();
                 }
                 catch (Exception ex)
                 {
                     AppSettings.LogError("Poll", ex);
                 }
+            }
+        }
+
+        // True when Vitals is closing. A GPU signal is handled inside the wait and does not move the next poll.
+        private bool WaitForPoll(int waitMs)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                int left = (int)Math.Max(0, waitMs - clock.ElapsedMilliseconds);
+                WaitHandle gpu = _engine.GpuAttention;
+                if (gpu == null) return _stopEvent.Wait(left);
+                int hit = WaitHandle.WaitAny(new[] { _stopEvent.WaitHandle, gpu }, left);
+                if (hit == 0) return true;
+                if (hit == WaitHandle.WaitTimeout) return false;
+                try
+                {
+                    _engine.ServiceGpu();
+                    PostUiRefresh();
+                }
+                catch (Exception ex)
+                {
+                    AppSettings.LogError("Poll", ex);
+                }
+            }
+        }
+
+        private void PostUiRefresh()
+        {
+            if (Interlocked.CompareExchange(ref _uiUpdatePending, 1, 0) != 0) return;
+            try { _uiContext.Post(OnUiRefresh, null); }
+            catch
+            {
+                Interlocked.Exchange(ref _uiUpdatePending, 0);
+                throw;
             }
         }
 

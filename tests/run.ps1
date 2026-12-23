@@ -3,6 +3,7 @@ $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $sources = (Get-ChildItem "$PSScriptRoot\..\src\*.cs").FullName
 $replays = @(
     (Join-Path $PSScriptRoot "UpdaterChecks.cs"),
+    (Join-Path $PSScriptRoot "NvidiaHelperChecks.cs"),
     (Join-Path $PSScriptRoot "Hardware\HardwareReplay.cs"),
     (Join-Path $PSScriptRoot "Hardware\Profiles.cs")
 )

@@ -946,6 +946,24 @@ namespace TempPulse
             return _nvmlShutdownHook != null ? _nvmlShutdownHook() : nvmlShutdown();
         }
         private bool _nvmlWasActive;
+
+        // Without a removal notification for the NVIDIA adapter, NVML and NVAPI run in a second process (NvidiaHelper.cs).
+        // Decided before every driver start; once chosen it stays, so two processes never use the driver in turns.
+        private volatile NvidiaHelperClient _helper;
+        internal Func<NvidiaHelperClient> HelperFactory; // Checks only.
+        private bool _helperOff;             // NVML cannot be used at all: the other GPU backends took over.
+        private bool _helperGaveUpShown;
+        private bool _helperAdapterStarted;
+        private long _helperPowerUnknownSince;
+        private int _helperLeadMs;           // The request of this cycle went out this long before its poll; 0 = with the poll before.
+        private NvidiaAsk _helperOnce;       // Resets to pass on with the next request.
+        private bool _helperWantsFan;
+        private NvidiaReading _nvReply;      // Set while a reading from the helper is being applied.
+        private NvidiaReading _nvFan;        // Last helper reading with a fan value.
+        private long _nvFanTicks;
+        private volatile bool _nvidiaGone;   // An NVIDIA adapter interface was disabled (helper sessions only).
+        private bool _nvidiaReturnExpected;  // The arrival that belongs to the last removal is still to come.
+        private List<string> _nvidiaIds = new List<string>();
         // NVML/NVAPI start is postponed until the single Optimus dGPU reports D0 (see ShouldDeferNvidiaInit).
         private bool _nvidiaDeferred;
         private DeferredNvidiaGate _deferredGate;
@@ -1073,6 +1091,11 @@ namespace TempPulse
                 // Identify the sleeping Optimus dGPU without the driver. PollNvml starts NVML and NVAPI in D0.
                 _gpuName = CleanNvidiaName(adapters[FindSingleNvidia(adapters)].Name);
                 FindNvidiaNode(adapters);
+                return;
+            }
+            if (!ChooseDirectNvml(adapters))
+            {
+                StartNvidiaHelper(adapters);
                 return;
             }
             InitNvml();
@@ -1266,6 +1289,8 @@ namespace TempPulse
             if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false);
             else _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
+            _helperOnce |= NvidiaAsk.Resumed;
+            if (_helper != null) { _helper.DiscardPending(); _helper.OnSignal(); }
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
             if (_superIoFan != null) _superIoFan.ResetRateLimit();
@@ -2870,6 +2895,7 @@ namespace TempPulse
             // first valid read (Astra, ecf4994: 60/65 C republished over a real 49/52 C at 100 ms polls). Only the
             // values go: channel discovery, retry counters and the query rate limits stay, so no extra query results.
             if (_nvApiFan != null) _nvApiFan.ClearCachedTemps();
+            _helperOnce |= NvidiaAsk.ClearTemps;
             _cachedFbHasHs = _cachedFbHasVramT = false;
             _cachedFbHsC = _cachedFbVramTC = 0f;
             _cachedFbHsSource = _cachedFbVramTSource = "";
@@ -2894,6 +2920,8 @@ namespace TempPulse
             Snapshot.GpuHotSpotC = Snapshot.GpuVramTempC = 0f;
             Snapshot.GpuHotSpotSource = Snapshot.GpuVramTempSource = "";
             if (_nvApiFan != null) _nvApiFan.ResetThermalProbe();
+            _helperOnce |= NvidiaAsk.ResetProbe;
+            _nvFan = null;
             _cachedFbHasHs = _cachedFbHasVramT = false;
             _cachedFbHsC = _cachedFbVramTC = 0f;
             _cachedFbHsSource = _cachedFbVramTSource = "";
@@ -2907,6 +2935,12 @@ namespace TempPulse
 
         private void ReconnectNvml()
         {
+            if (_helper != null)
+            {
+                ClearGpuReadings("GPU yeniden bağlanıyor");
+                _helper.Drop("lost", true);
+                return;
+            }
             _nvmlGpuSleeping = true; // Suppress NVAPI fan probes until a successful poll.
             ClearGpuReadings("GPU yeniden bağlanıyor");
             ReleaseNvml();
@@ -2914,6 +2948,12 @@ namespace TempPulse
             if (_lastNvmlReinitTicks != 0 && now - _lastNvmlReinitTicks < Stopwatch.Frequency * 5)
                 return;
             _lastNvmlReinitTicks = now;
+            List<DisplayAdapter> adapters = EnumerateDisplayAdapters();
+            if (!ChooseDirectNvml(adapters))
+            {
+                StartNvidiaHelper(adapters);
+                return;
+            }
             InitNvml();
             // The NVAPI reader is dropped before a PnP removal; its GPU handle does not survive a restart.
             if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero && _nvApiFan == null && Snapshot.GpuProblemCode == 0)
@@ -2947,7 +2987,7 @@ namespace TempPulse
 
         internal const string DisplayAdapterInterfaceGuid = "5B45201D-F2F2-4F3B-85BB-30FF1F953599"; // GUID_DEVINTERFACE_DISPLAY_ADAPTER
         internal const int CmNotifyFilterSize = 416; // sizeof(CM_NOTIFY_FILTER) on x64
-        internal const int CmActionInterfaceArrival = 0, CmActionQueryRemove = 2, CmActionQueryRemoveFailed = 3,
+        internal const int CmActionInterfaceArrival = 0, CmActionInterfaceRemoval = 1, CmActionQueryRemove = 2, CmActionQueryRemoveFailed = 3,
             CmActionRemovePending = 4, CmActionRemoveComplete = 5;
         private int _removalLockWaitMs = 10000; // Not a constant: checks shorten it.
 
@@ -3022,6 +3062,7 @@ namespace TempPulse
         {
             public IntPtr File = IntPtr.Zero;
             public IntPtr Notify = IntPtr.Zero;
+            public string Path;
         }
 
         private readonly object _nvidiaWatchLock = new object();
@@ -3122,7 +3163,7 @@ namespace TempPulse
             {
                 IntPtr file = OpenDeviceInterface(path, 0, 3 /* share read|write */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
                 if (file == IntPtr.Zero || file == new IntPtr(-1)) continue;
-                var watch = new NvidiaHandleWatch { File = file };
+                var watch = new NvidiaHandleWatch { File = file, Path = path };
                 int id;
                 lock (_nvidiaWatchLock)
                 {
@@ -3211,6 +3252,12 @@ namespace TempPulse
                 {
                     if (action == CmActionInterfaceArrival && IsNvidiaInterface(ReadInterfaceEventPath(data, size)))
                         _nvidiaArrived = true;
+                    // Too late to hold back a call that is running, but the session is over: nothing may use it when
+                    // the adapter comes back. With a handle watch the session was released before this point.
+                    else if (action == CmActionInterfaceRemoval && IsNvidiaInterface(ReadInterfaceEventPath(data, size)))
+                        _nvidiaGone = true;
+                    NvidiaHelperClient helper = _helper;
+                    if (helper != null && (_nvidiaGone || _nvidiaArrived)) helper.Attention.Set();
                     return 0;
                 }
 
@@ -3376,6 +3423,405 @@ namespace TempPulse
             }
         }
 
+        #region NVIDIA helper process (KI-14)
+
+        // True when every running NVIDIA adapter has a working removal notification, or there is none to protect.
+        // Which of several adapters NVML will open is not known before the first driver call, so one gap is enough
+        // for the helper. Administrator rights are not the question: the registered notification is.
+        private bool ChooseDirectNvml(List<DisplayAdapter> adapters)
+        {
+            if (_helper != null) return false;
+            EnsureNvidiaRemovalWatch();
+            var targets = new List<List<string>>();
+            foreach (DisplayAdapter a in adapters)
+                if (a.IsNvidia && a.Problem == 0) targets.Add(EnumerateAdapterInterfaces(a.InstanceId));
+            // No adapter list at all is an unknown target. A list without a running NVIDIA adapter has nothing NVML could
+            // open; it still goes through the helper when a stopped one could start in the middle of the attempt.
+            bool present = adapters.Count == 0 || adapters.Exists(a => a.IsNvidia);
+            bool direct = !present || targets.Count > 0 && NvidiaTargetsCovered(targets, WatchedNvidiaPaths());
+            if (direct) _guardCount = 0; // counted again from the notifications of this session
+            if (present) AppSettings.LogEvent("GPU.Helper", "path=" + (direct ? "direct" : "helper") + " adapters=" + targets.Count + " watches=" + WatchedNvidiaPaths().Count);
+            return direct;
+        }
+
+        // Each adapter needs at least one interface, and each of its interfaces a notification.
+        internal static bool NvidiaTargetsCovered(List<List<string>> targets, List<string> watched)
+        {
+            foreach (List<string> paths in targets)
+            {
+                if (paths.Count == 0) return false;
+                foreach (string p in paths)
+                    if (!watched.Exists(w => string.Equals(w, p, StringComparison.OrdinalIgnoreCase))) return false;
+            }
+            return true;
+        }
+
+        private List<string> WatchedNvidiaPaths()
+        {
+            var list = new List<string>();
+            lock (_nvidiaWatchLock)
+                foreach (NvidiaHandleWatch w in _nvidiaWatches.Values)
+                    if (w.File != IntPtr.Zero && w.Notify != IntPtr.Zero && w.Path != null) list.Add(w.Path);
+            return list;
+        }
+
+        private int _guardCount; // Notifications in place when NVML was connected in this process.
+
+        private bool NvidiaGuardAlive()
+        {
+            int alive = WatchedNvidiaPaths().Count;
+            if (alive > _guardCount) _guardCount = alive;
+            return alive > 0 && alive >= _guardCount;
+        }
+
+        private static List<string> EnumerateAdapterInterfaces(string instanceId)
+        {
+            var result = new List<string>();
+            Guid g = new Guid(DisplayAdapterInterfaceGuid);
+            uint len;
+            if (CM_Get_Device_Interface_List_SizeW(out len, ref g, instanceId, 0) != 0 || len < 2) return result;
+            var buf = new char[len];
+            if (CM_Get_Device_Interface_ListW(ref g, instanceId, buf, len, 0) != 0) return result;
+            return SplitMultiSz(buf);
+        }
+
+        private void StartNvidiaHelper(List<DisplayAdapter> adapters)
+        {
+            bool running = SetNvidiaIds(adapters) || adapters.Count == 0;
+            if (_helper == null)
+            {
+                // From here on only the interface notifications and the adapter state count. An open handle on part of the
+                // adapters would only stand in the way of a removal, and older signals belong to the direct session.
+                DropNvidiaHandleWatches(true);
+                _nvidiaGone = _nvidiaArrived = _nvidiaRemoved = _nvidiaReturnExpected = false;
+                _helper = HelperFactory != null ? HelperFactory() : new NvidiaHelperClient(null);
+            }
+            if (!running && !_nvmlWasActive && !_nvidiaDeferred)
+            {
+                // Every NVIDIA adapter is stopped: NVML has nothing to open, as with a failed start before.
+                UseOtherGpuBackends(adapters);
+                return;
+            }
+            int single = FindSingleNvidia(adapters);
+            if (!_nvmlWasActive && single >= 0) _gpuName = CleanNvidiaName(adapters[single].Name);
+            if (!_isDesktop && !_nvidiaDeferred && !_nvmlWasActive) FindNvidiaNode(adapters);
+            _helperAdapterStarted = running;
+            if (running && !NvidiaAsleep(DevicePower())) _helper.TryStart();
+        }
+
+        private bool SetNvidiaIds(List<DisplayAdapter> adapters)
+        {
+            bool running = false;
+            _nvidiaIds.Clear();
+            foreach (DisplayAdapter a in adapters)
+            {
+                if (!a.IsNvidia) continue;
+                _nvidiaIds.Add(a.InstanceId);
+                running |= a.Problem == 0;
+            }
+            return running;
+        }
+
+        private void UseOtherGpuBackends(List<DisplayAdapter> adapters)
+        {
+            _helperOff = true;
+            _nvidiaDeferred = false;
+            InitNonNvmlGpuBackends(adapters);
+            PublishGpuIdentity();
+        }
+
+        private void PublishGpuIdentity()
+        {
+            if (Snapshot.Gpu == null) return; // still in the constructor, which does this itself
+            Snapshot.Gpu.Name = _gpuName;
+            Snapshot.GpuShortName = FormatShortGpuName(_gpuName);
+            Snapshot.IsIntegratedGpu = _isIntegratedGpu;
+        }
+
+        private static bool NvidiaAsleep(int power) { return power >= 2 && power <= 4; }
+
+        // Windows reports an NVIDIA adapter as started and without a problem. Configuration Manager only.
+        private bool NvidiaAdapterStarted()
+        {
+            if (_nvidiaIds.Count == 0) return true; // no adapter list: only the helper can tell
+            foreach (string id in _nvidiaIds)
+            {
+                uint node, status, problem;
+                if (CM_Locate_DevNodeW(out node, id, 0) == 0 && CM_Get_DevNode_Status(out status, out problem, node, 0) == 0 &&
+                    (status & DN_STARTED) != 0 && (status & DN_HAS_PROBLEM) == 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>How long before a poll BeginGpuRead should run; 0 when the reading is asked for by the poll before.</summary>
+        public int GpuReadLeadMs(int intervalMs) { return _helper != null && !_helperOff && intervalMs >= 500 ? 250 : 0; }
+
+        /// <summary>Set when ServiceGpu should run before the next poll. null without a helper.</summary>
+        public System.Threading.WaitHandle GpuAttention
+        {
+            get { NvidiaHelperClient h = _helper; return h != null ? h.Attention : null; }
+        }
+
+        /// <summary>Asks for the reading of the poll that follows leadMs later, so slow intervals do not show an old one.</summary>
+        public void BeginGpuRead(int leadMs)
+        {
+            lock (_pollDisposeLock)
+            {
+                if (_disposed || _helper == null || _helperOff) return;
+                long now = Stopwatch.GetTimestamp();
+                _helperLeadMs = leadMs;
+                int power;
+                if (GateNvidiaHelper(now, out power)) AskNvidiaHelper(now + leadMs * Stopwatch.Frequency / 1000, power, leadMs);
+            }
+        }
+
+        /// <summary>Applies a loss or a late answer between two polls.</summary>
+        public void ServiceGpu()
+        {
+            lock (_pollDisposeLock)
+            {
+                if (!_disposed && _helper != null) PollNvidiaHelper(true);
+            }
+        }
+
+        private void PollNvidiaHelper(bool betweenPolls)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_helperOff)
+            {
+                if (betweenPolls || Snapshot.GpuProblemCode != 0) return;
+                PollOtherGpu();
+                return;
+            }
+            int power;
+            bool open = GateNvidiaHelper(now, out power);
+            if (_helperOff || !open) return;
+            long askedAt;
+            NvidiaReading reply = _helper.TakeReply(out askedAt);
+            if (reply != null)
+            {
+                if (reply.FanKnown) { _nvFan = reply; _nvFanTicks = now; }
+                _nvReply = reply;
+                try { ApplyNvidiaReading(askedAt, power); } // the wake-up waiting times count from the read, not from now
+                finally { _nvReply = null; }
+            }
+            if (!betweenPolls)
+            {
+                if (_helperLeadMs == 0) AskNvidiaHelper(now, power, 0);
+                _helperLeadMs = 0;
+            }
+        }
+
+        // Signals, losses, adapter and power state. True when requests may be sent and answers used. Never waits.
+        private bool GateNvidiaHelper(long now, out int power)
+        {
+            power = 0;
+            if (_nvidiaGone || _nvidiaArrived)
+            {
+                bool gone = _nvidiaGone, arrived = _nvidiaArrived;
+                _nvidiaGone = _nvidiaArrived = false;
+                if (gone) _nvidiaReturnExpected = true;
+                // An arrival without its removal: that one was missed, and the session is from before it.
+                if (gone || !_nvidiaReturnExpected) _helper.Drop("adapter", false);
+                if (arrived)
+                {
+                    if (!gone) _nvidiaReturnExpected = false;
+                    SetNvidiaIds(EnumerateDisplayAdapters());
+                    LocateNvidiaNode();
+                    _helper.OnSignal();
+                }
+            }
+            bool started = NvidiaAdapterStarted();
+            if (_helperAdapterStarted && !started) _helper.Drop("adapter", false);
+            _helperAdapterStarted = started;
+
+            string loss = _helper.TakeLoss();
+            if (loss != null)
+            {
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("GPU yeniden bağlanıyor");
+            }
+            if (Snapshot.GpuProblemCode != 0) return false;
+            if (!started)
+            {
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("GPU yeniden bağlanıyor");
+                return false;
+            }
+
+            if (!_isDesktop) power = DevicePower();
+            _report.PowerState = power;
+            _wakeSettle.ObservePower(power, now);
+            if (NvidiaAsleep(power))
+            {
+                // No request and no start while it sleeps; an answer on its way belongs to the time before.
+                _helperPowerUnknownSince = 0;
+                _helper.DiscardPending();
+                _gpuPoll.Reset();
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("Uyku modunda");
+                LogGpu(now, power, GpuState.Sleeping, -1, -1);
+                return false;
+            }
+            if (power == 0 && (_hasNvidiaNode || DevicePowerHook != null))
+            {
+                // One failed read must not wake a GPU that was asleep a moment ago.
+                if (_helperPowerUnknownSince == 0) { _helperPowerUnknownSince = now; LocateNvidiaNode(); }
+                if (now - _helperPowerUnknownSince < DeferredNvidiaGate.UnknownGraceSeconds * Stopwatch.Frequency) return false;
+            }
+            else _helperPowerUnknownSince = 0;
+
+            if (_helper.State == NvidiaHelperState.Ready)
+            {
+                NvidiaFrame hello = _helper.TakeHello();
+                return hello == null || AcceptNvidiaHelper(hello);
+            }
+            _helper.TryStart();
+            if (_helper.GaveUp)
+            {
+                // Never back into this process: the calls that ended the helper would end Vitals.
+                if (!_nvmlWasActive) UseOtherGpuBackends(EnumerateDisplayAdapters());
+                else if (!_helperGaveUpShown) ClearGpuReadings("GPU sensör okuma hatası");
+                _helperGaveUpShown = true;
+            }
+            else _helperGaveUpShown = false;
+            return false;
+        }
+
+        private bool AcceptNvidiaHelper(NvidiaFrame hello)
+        {
+            if (hello.OpenRc != 0)
+            {
+                AppSettings.LogEvent("GPU.Helper", "nvml rc=" + hello.OpenRc);
+                _helper.Drop("nvml", true);
+                // As before: an awake GPU without NVML goes to the other backends at once, one that was asleep gets retries.
+                if (!_nvmlWasActive && (!_nvidiaDeferred || hello.OpenRc == NvidiaReading.Missing))
+                    UseOtherGpuBackends(EnumerateDisplayAdapters());
+                return false;
+            }
+            bool first = !_nvmlWasActive;
+            _nvmlWasActive = true;
+            _nvidiaDeferred = false;
+            _gpuName = hello.Name;
+            _nvmlPciBusId = hello.Bus;
+            _nvmlFanV2Unsupported = _nvmlFanUnsupported = false;
+            _nvmlFanFailStreak = 0;
+            _nvFan = null;
+            _gpuPoll.Reset();
+            if (first && !_isDesktop && _nvidiaInstance == null) FindNvidiaNode(EnumerateDisplayAdapters());
+            if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // unknown power state: the first read may be the snapshot
+            PublishGpuIdentity();
+            return Snapshot.GpuProblemCode == 0;
+        }
+
+        private void AskNvidiaHelper(long pollAt, int power, int leadMs)
+        {
+            if (!_isDesktop && !_gpuPoll.ShouldRead(pollAt, power)) return;
+            NvidiaAsk ask = NvidiaAsk.ExtraTemps | _helperOnce;
+            if (!_isDesktop && _wakeSettle.MayNeedCross(pollAt, Stopwatch.Frequency)) ask |= NvidiaAsk.Core;
+            if (!_nvmlMemV2Unsupported) ask |= NvidiaAsk.MemoryV2;
+            if (!_nvmlFanUnsupported) ask |= NvidiaAsk.FanPercent;
+            if (!_nvmlFanV2Unsupported) ask |= NvidiaAsk.FanV2;
+            if (!_nvmlMemTempUnsupported) ask |= NvidiaAsk.MemoryTemp;
+            if (_helperWantsFan) ask |= NvidiaAsk.FanRpm;
+            if (_helper.TryAsk(ask, leadMs)) _helperOnce = 0;
+        }
+
+        private int Nv(int rc)
+        {
+            if (rc == NvidiaReading.Missing) throw new EntryPointNotFoundException();
+            return rc;
+        }
+
+        private int NvTemperature(out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out v);
+            v = _nvReply.Temp;
+            return _nvReply.TempRc;
+        }
+
+        private int NvPowerState(out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetPowerState(_nvmlDevice, out v);
+            v = _nvReply.Pstate;
+            return Nv(_nvReply.PstateRc);
+        }
+
+        private int NvPowerUsage(out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetPowerUsage(_nvmlDevice, out v);
+            v = _nvReply.PowerMw;
+            return _nvReply.PowerRc;
+        }
+
+        private bool NvCoreTemp(out float c)
+        {
+            c = 0f;
+            if (_nvReply == null) return _nvApiFan != null && _nvApiFan.TryReadCoreTemp(_gpuName, out c);
+            c = _nvReply.CoreC;
+            return _nvReply.HasCore;
+        }
+
+        private int NvUtilization(out NvmlUtilization v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetUtilizationRates(_nvmlDevice, out v);
+            v = new NvmlUtilization { gpu = _nvReply.Util };
+            return _nvReply.UtilRc;
+        }
+
+        private int NvClock(uint type, out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetClockInfo(_nvmlDevice, type, out v);
+            v = type == 0 ? _nvReply.Clock : _nvReply.MemClock;
+            return type == 0 ? _nvReply.ClockRc : _nvReply.MemClockRc;
+        }
+
+        private int NvFanSpeedV2(out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetFanSpeed_v2(_nvmlDevice, 0, out v);
+            v = _nvReply.FanPercent;
+            return Nv(_nvReply.FanV2Rc);
+        }
+
+        private int NvFanSpeed(out uint v)
+        {
+            if (_nvReply == null) return nvmlDeviceGetFanSpeed(_nvmlDevice, out v);
+            v = _nvReply.FanPercent;
+            return Nv(_nvReply.FanRc);
+        }
+
+        private int NvMemoryV2(ref NvmlMemoryV2 m)
+        {
+            if (_nvReply == null) return nvmlDeviceGetMemoryInfo_v2(_nvmlDevice, ref m);
+            m.total = _nvReply.MemTotal; m.used = _nvReply.MemUsed; m.free = _nvReply.MemFree; m.reserved = _nvReply.MemReserved;
+            return Nv(_nvReply.MemoryV2Rc);
+        }
+
+        private int NvMemory(out NvmlMemory m)
+        {
+            if (_nvReply == null) return nvmlDeviceGetMemoryInfo(_nvmlDevice, out m);
+            m = new NvmlMemory { total = _nvReply.MemTotal, used = _nvReply.MemUsed, free = _nvReply.MemFree };
+            return _nvReply.MemoryRc;
+        }
+
+        private int NvMemoryTemp()
+        {
+            if (_nvReply == null) return nvmlDeviceGetFieldValues(_nvmlDevice, 1, _nvmlMemTempField);
+            _nvmlMemTempField[0].nvmlReturn = _nvReply.MemTempFieldRc;
+            _nvmlMemTempField[0].value = _nvReply.MemTemp;
+            return Nv(_nvReply.MemTempRc);
+        }
+
+        private bool NvExtraTemps(out bool hasHotSpot, out float hotSpotC, out bool hasVram, out float vramC)
+        {
+            if (_nvReply == null) return _nvApiFan.TryReadExtraTemps(_gpuName, out hasHotSpot, out hotSpotC, out hasVram, out vramC);
+            hasHotSpot = _nvReply.HasHotSpot; hotSpotC = _nvReply.HotSpotC;
+            hasVram = _nvReply.HasVram; vramC = _nvReply.VramC;
+            return hasHotSpot || hasVram;
+        }
+
+        #endregion
+
         internal enum GpuState { Ready, Sleeping, Lost, Unknown }
 
         internal static GpuState ClassifyNvml(bool desktop, int rt, uint temp, int rps)
@@ -3411,7 +3857,7 @@ namespace TempPulse
         private const uint CM_GETIDLIST_FILTER_PRESENT = 0x100, CM_GETIDLIST_FILTER_CLASS = 0x200;
         private const uint CM_DRP_DEVICEDESC = 0x1, CM_DRP_DRIVER = 0xA, CM_DRP_FRIENDLYNAME = 0xD, CM_DRP_BUSNUMBER = 0x16;
         private const uint CM_DRP_DEVICE_POWER_DATA = 0x1F;
-        private const uint DN_HAS_PROBLEM = 0x400;
+        private const uint DN_HAS_PROBLEM = 0x400, DN_STARTED = 0x8;
 
         // One present display-class device node, read from Configuration Manager only.
         // These reads come from the PnP database and never enter the display driver.
@@ -3655,6 +4101,12 @@ namespace TempPulse
             }
 
             // D0 (or power data lost for UnknownGraceSeconds): start as the immediate startup path did.
+            List<DisplayAdapter> present = EnumerateDisplayAdapters();
+            if (!ChooseDirectNvml(present))
+            {
+                StartNvidiaHelper(present);
+                return false;
+            }
             InitNvml();
             if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero)
             {
@@ -3688,8 +4140,11 @@ namespace TempPulse
             catch (Exception ex) { AppSettings.LogError("GPU.Locate", ex); }
         }
 
+        internal Func<int> DevicePowerHook; // Checks only.
+
         private int DevicePower()
         {
+            if (DevicePowerHook != null) return DevicePowerHook();
             if (!_hasNvidiaNode) return 0;
             try
             {
@@ -3856,6 +4311,12 @@ namespace TempPulse
                 return _armed || SkipPair(now, freq, temp, powerOk, mw);
             }
 
+            // Whether MayHold could become true for a reading taken now; its values are not known yet.
+            public bool MayNeedCross(long now, long freq)
+            {
+                return _armed || _hasSnapshot && now - _since <= SkipWindowSeconds * freq;
+            }
+
             // The stale power value comes with the snapshot temperature (B4: confirmed 40 C, 6.100 W); a live reading
             // at another temperature that happens to hit the same mW is real power (Astra P1-2).
             public bool IsSnapshotPower(long now, long freq, int temp, bool powerOk, uint mw)
@@ -3950,7 +4411,18 @@ namespace TempPulse
 
         private void PollNvml()
         {
+            if (_helper != null) { PollNvidiaHelper(false); return; }
             if (ServiceNvidiaRemoval()) return;
+            if (_nvmlInitialized && !NvidiaGuardAlive())
+            {
+                // The notification is gone while NVML is connected: no further call from this process.
+                AppSettings.LogEvent("GPU.Helper", "guard lost");
+                AbandonUnreleasedNvidiaSession();
+                _nvmlGpuSleeping = true;
+                ClearGpuReadings("GPU yeniden bağlanıyor");
+                StartNvidiaHelper(EnumerateDisplayAdapters());
+                return;
+            }
             // A stopped adapter must not inherit activity from the working iGPU.
             if (Snapshot.GpuProblemCode != 0) return;
             long nowTicks = Stopwatch.GetTimestamp();
@@ -3980,34 +4452,45 @@ namespace TempPulse
                     return;
                 }
 
-                _nvmlFanPercent = -1;
-                if (_gpuFallbackActive)
-                {
-                    PollGenericGpuFallback();
-                    if (Snapshot.GpuPowerAvailable)
-                        Snapshot.GpuPowerStats.Record(Snapshot.GpuPowerWatts);
-                }
-                else
-                {
-                    Snapshot.GpuLoadAvailable = Snapshot.GpuClockAvailable = false;
-                    Snapshot.GpuPowerAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
-                    Snapshot.Gpu.SetUnavailable("GPU algılanmadı");
-                }
+                PollOtherGpu();
                 return;
             }
 
+            ApplyNvidiaReading(nowTicks, devicePower);
+        }
+
+        private void PollOtherGpu()
+        {
+            _nvmlFanPercent = -1;
+            if (_gpuFallbackActive)
+            {
+                PollGenericGpuFallback();
+                if (Snapshot.GpuPowerAvailable)
+                    Snapshot.GpuPowerStats.Record(Snapshot.GpuPowerWatts);
+            }
+            else
+            {
+                Snapshot.GpuLoadAvailable = Snapshot.GpuClockAvailable = false;
+                Snapshot.GpuPowerAvailable = Snapshot.VramAvailable = Snapshot.VramClockAvailable = false;
+                Snapshot.Gpu.SetUnavailable("GPU algılanmadı");
+            }
+        }
+
+        // Direct calls, or the results of the same calls from the helper (_nvReply).
+        private void ApplyNvidiaReading(long nowTicks, int devicePower)
+        {
             try
             {
                 // Avoid additional clock and power probes when the dGPU may be asleep.
                 uint temp = 0;
-                int rt = nvmlDeviceGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out temp);
+                int rt = NvTemperature(out temp);
                 bool tempValid = (rt == 0 && temp >= 5u && temp <= 130u);
 
                 uint pstate = 0;
                 int rps = 0;
                 if (tempValid)
                 {
-                    try { rps = nvmlDeviceGetPowerState(_nvmlDevice, out pstate); }
+                    try { rps = NvPowerState(out pstate); }
                     catch (EntryPointNotFoundException) { rps = 3; }
                 }
 
@@ -4030,7 +4513,7 @@ namespace TempPulse
                 }
 
                 uint powerMw;
-                int powerRc = nvmlDeviceGetPowerUsage(_nvmlDevice, out powerMw);
+                int powerRc = NvPowerUsage(out powerMw);
                 bool powerOk = powerRc == 0 && powerMw > 0u && powerMw < 1500000u;
                 if (!_isDesktop)
                 {
@@ -4038,7 +4521,7 @@ namespace TempPulse
                     float coreC;
                     _wakeSettle.CrossRaw = float.NaN;
                     if (_wakeSettle.MayHold(nowTicks, Stopwatch.Frequency, (int)temp, powerOk, powerMw)
-                        && _nvApiFan != null && _nvApiFan.TryReadCoreTemp(_gpuName, out coreC))
+                        && NvCoreTemp(out coreC))
                     {
                         crossC = (int)Math.Round(coreC, MidpointRounding.AwayFromZero);
                         _wakeSettle.CrossRaw = coreC;
@@ -4071,7 +4554,7 @@ namespace TempPulse
 
                 string sub = "";
                 NvmlUtilization util;
-                if (nvmlDeviceGetUtilizationRates(_nvmlDevice, out util) == 0 && util.gpu <= 100u)
+                if (NvUtilization(out util) == 0 && util.gpu <= 100u)
                 {
                     Snapshot.GpuLoadPercent = util.gpu;
                     Snapshot.GpuLoadAvailable = true;
@@ -4087,7 +4570,7 @@ namespace TempPulse
                 }
 
                 uint clockMhz;
-                if (nvmlDeviceGetClockInfo(_nvmlDevice, 0 /* NVML_CLOCK_GRAPHICS */, out clockMhz) == 0 && clockMhz > 0 && clockMhz <= 6000u)
+                if (NvClock(0 /* NVML_CLOCK_GRAPHICS */, out clockMhz) == 0 && clockMhz > 0 && clockMhz <= 6000u)
                 {
                     Snapshot.GpuClockMhz = (int)clockMhz;
                     Snapshot.GpuClockAvailable = true;
@@ -4099,7 +4582,7 @@ namespace TempPulse
                 }
 
                 uint memClockMhz;
-                if (nvmlDeviceGetClockInfo(_nvmlDevice, 2 /* NVML_CLOCK_MEM */, out memClockMhz) == 0 && memClockMhz > 0 && memClockMhz <= 30000u)
+                if (NvClock(2 /* NVML_CLOCK_MEM */, out memClockMhz) == 0 && memClockMhz > 0 && memClockMhz <= 30000u)
                 {
                     Snapshot.VramClockMhz = (int)memClockMhz;
                     Snapshot.VramClockAvailable = true;
@@ -4131,7 +4614,7 @@ namespace TempPulse
                     {
                         try
                         {
-                            if (nvmlDeviceGetFanSpeed_v2(_nvmlDevice, 0, out nvFanPct) == 0 && nvFanPct <= 100)
+                            if (NvFanSpeedV2(out nvFanPct) == 0 && nvFanPct <= 100)
                                 gotNvmlFan = true;
                         }
                         catch (EntryPointNotFoundException)
@@ -4144,7 +4627,7 @@ namespace TempPulse
                     {
                         try
                         {
-                            if (nvmlDeviceGetFanSpeed(_nvmlDevice, out nvFanPct) == 0 && nvFanPct <= 100)
+                            if (NvFanSpeed(out nvFanPct) == 0 && nvFanPct <= 100)
                                 gotNvmlFan = true;
                         }
                         catch { }
@@ -4170,7 +4653,7 @@ namespace TempPulse
                     try
                     {
                         var memV2 = new NvmlMemoryV2 { version = NvmlMemoryV2Version };
-                        int mv2 = nvmlDeviceGetMemoryInfo_v2(_nvmlDevice, ref memV2);
+                        int mv2 = NvMemoryV2(ref memV2);
                         if (mv2 == 0)
                         {
                             triedV2Ok = true;
@@ -4190,7 +4673,7 @@ namespace TempPulse
                 if (!triedV2Ok)
                 {
                     NvmlMemory mem;
-                    if (nvmlDeviceGetMemoryInfo(_nvmlDevice, out mem) != 0)
+                    if (NvMemory(out mem) != 0)
                         mem = new NvmlMemory();
                     vramOk = Snapshot.SetNvmlVram(mem.total, mem.used, mem.free);
                 }
@@ -4214,14 +4697,14 @@ namespace TempPulse
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct NvmlUtilization
+        internal struct NvmlUtilization
         {
             public uint gpu;
             public uint memory;
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct NvmlMemory
+        internal struct NvmlMemory
         {
             public ulong total;
             public ulong free;
@@ -4229,7 +4712,7 @@ namespace TempPulse
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct NvmlMemoryV2
+        internal struct NvmlMemoryV2
         {
             public uint version;
             public ulong total;
@@ -4238,19 +4721,19 @@ namespace TempPulse
             public ulong used;
         }
 
-        private static readonly uint NvmlMemoryV2Version = (uint)Marshal.SizeOf(typeof(NvmlMemoryV2)) | (2u << 24);
+        internal static readonly uint NvmlMemoryV2Version = (uint)Marshal.SizeOf(typeof(NvmlMemoryV2)) | (2u << 24);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlInit_v2();
+        internal static extern int nvmlInit_v2();
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int nvmlShutdown();
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+        internal static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct NvmlPciInfo
+        internal struct NvmlPciInfo
         {
             [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
             public byte[] busIdLegacy;
@@ -4264,39 +4747,39 @@ namespace TempPulse
         }
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetPciInfo_v3(IntPtr device, out NvmlPciInfo pci);
+        internal static extern int nvmlDeviceGetPciInfo_v3(IntPtr device, out NvmlPciInfo pci);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetName(IntPtr device, byte[] name, uint length);
+        internal static extern int nvmlDeviceGetName(IntPtr device, byte[] name, uint length);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
+        internal static extern int nvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetPowerState(IntPtr device, out uint pstate);
+        internal static extern int nvmlDeviceGetPowerState(IntPtr device, out uint pstate);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out NvmlUtilization utilization);
+        internal static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out NvmlUtilization utilization);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMhz);
+        internal static extern int nvmlDeviceGetClockInfo(IntPtr device, uint clockType, out uint clockMhz);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMilliwatts);
+        internal static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint powerMilliwatts);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
+        internal static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out NvmlMemory memory);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetMemoryInfo_v2(IntPtr device, ref NvmlMemoryV2 memory);
+        internal static extern int nvmlDeviceGetMemoryInfo_v2(IntPtr device, ref NvmlMemoryV2 memory);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetFanSpeed(IntPtr device, out uint speedPercent);
+        internal static extern int nvmlDeviceGetFanSpeed(IntPtr device, out uint speedPercent);
 
-        private const uint NVML_FI_DEV_MEMORY_TEMP = 82u;
+        internal const uint NVML_FI_DEV_MEMORY_TEMP = 82u;
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct NvmlFieldValue
+        internal struct NvmlFieldValue
         {
             public uint fieldId;
             public uint scopeId;
@@ -4308,10 +4791,10 @@ namespace TempPulse
         }
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetFieldValues(IntPtr device, int valuesCount, [In, Out] NvmlFieldValue[] values);
+        internal static extern int nvmlDeviceGetFieldValues(IntPtr device, int valuesCount, [In, Out] NvmlFieldValue[] values);
 
         [DllImport("nvml.dll", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int nvmlDeviceGetFanSpeed_v2(IntPtr device, uint fan, out uint speedPercent);
+        internal static extern int nvmlDeviceGetFanSpeed_v2(IntPtr device, uint fan, out uint speedPercent);
 
         internal static bool ShouldQueryNvidiaExtraTemps(bool gpuSleeping, uint problemCode)
         {
@@ -4329,7 +4812,7 @@ namespace TempPulse
             bool canQueryExtra = ShouldQueryNvidiaExtraTemps(_nvmlGpuSleeping, Snapshot.GpuProblemCode);
 
             // 1. Official NVML Field 82 (NVML_FI_DEV_MEMORY_TEMP) for GDDR6X / GDDR7 VRAM temperature
-            if (canQueryExtra && !_nvmlMemTempUnsupported && _nvmlDevice != IntPtr.Zero)
+            if (canQueryExtra && !_nvmlMemTempUnsupported && (_nvmlDevice != IntPtr.Zero || _nvReply != null))
             {
                 try
                 {
@@ -4337,7 +4820,7 @@ namespace TempPulse
                     _nvmlMemTempField[0].scopeId = 0;
                     _nvmlMemTempField[0].nvmlReturn = 0;
                     _nvmlMemTempField[0].value = 0;
-                    int rc = nvmlDeviceGetFieldValues(_nvmlDevice, 1, _nvmlMemTempField);
+                    int rc = NvMemoryTemp();
                     if (rc == 0)
                     {
                         int frc = _nvmlMemTempField[0].nvmlReturn;
@@ -4371,11 +4854,11 @@ namespace TempPulse
 
             // 2. Generation-aware NVAPI 0x65FE3AAD (runs inside the already-gated D0 NVML poll;
             //    reads Hot Spot / VRAM temp even at 0% D0 idle, while strictly blocked during D3 sleep)
-            if (canQueryExtra && _nvApiFan != null && _nvApiFan.IsThermalActive)
+            if (canQueryExtra && (_nvReply != null || _nvApiFan != null && _nvApiFan.IsThermalActive))
             {
                 bool nvHs, nvVram;
                 float nvHsC, nvVramC;
-                if (_nvApiFan.TryReadExtraTemps(_gpuName, out nvHs, out nvHsC, out nvVram, out nvVramC))
+                if (NvExtraTemps(out nvHs, out nvHsC, out nvVram, out nvVramC))
                 {
                     if (!hasHs && nvHs) { hasHs = true; hsC = nvHsC; hsSrc = "NVAPI"; }
                     if (!hasVram && nvVram) { hasVram = true; vramC = nvVramC; vramSrc = "NVAPI"; }
@@ -5335,7 +5818,17 @@ namespace TempPulse
 
             // Priority 2/3 (GPU): NVIDIA NVAPI (RPM & %) + AMD ADL2 (RPM & %)
             // Skip NVAPI if exact GPU RPM is already known from laptop OEM EC/ACPI OR if Optimus dGPU is sleeping (prevents 500ms D3 wakeup stall!)
-            if (gpuRpm < 0 && !_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsActive)
+            if (_helper != null)
+            {
+                _helperWantsFan = gpuRpm < 0 && !_nvmlGpuSleeping && !_gpuPoll.Quiet;
+                NvidiaReading fan = _nvFan;
+                if (_helperWantsFan && fan != null && Stopwatch.GetTimestamp() - _nvFanTicks <= 3 * Stopwatch.Frequency)
+                {
+                    if (fan.HasRpm && ValidFanRpm(fan.Rpm)) { gpuRpm = fan.Rpm; rpmSource = "NVAPI"; }
+                    if (gpuPct < 0 && fan.HasPercent && fan.Percent >= 0 && fan.Percent <= 100) { gpuPct = fan.Percent; pctSource = "NVAPI"; }
+                }
+            }
+            else if (gpuRpm < 0 && !_nvmlGpuSleeping && !_gpuPoll.Quiet && _nvApiFan != null && _nvApiFan.IsActive)
             {
                 bool nvHasRpm, nvHasPct;
                 int nvRpm, nvPct;
@@ -6345,6 +6838,11 @@ namespace TempPulse
             }
             // Outside the poll lock: unregistering waits for a running CM callback, which may wait for that lock.
             StopNvidiaRemovalWatch(true);
+            // It runs from our EXE: gone before Vitals is, so an update or a restart as administrator finds the file free.
+            if (_helper != null)
+            {
+                try { _helper.Dispose(); } catch { }
+            }
             lock (_pollDisposeLock)
             {
                 if (_pawnIo != null)

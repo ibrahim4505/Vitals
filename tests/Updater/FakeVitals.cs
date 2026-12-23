@@ -34,9 +34,25 @@ static class FakeVitals
         }
     }
 
+    // The NVIDIA helper runs from the same EXE. No driver here: only its process, its file lock and its end matter.
+    sealed class NoDriver : INvidiaDriver
+    {
+        public int Open(out string name, out int bus) { name = "Test GPU"; bus = 1; return 0; }
+        public NvidiaReading Read(NvidiaAsk ask) { return new NvidiaReading { TempRc = 0, Temp = 50 }; }
+    }
+
+    static NvidiaHelperClient StartHelper()
+    {
+        var helper = new NvidiaHelperClient(null);
+        for (int i = 0; i < 1500 && helper.State != NvidiaHelperState.Ready; i++) { helper.TryStart(); Thread.Sleep(10); }
+        if (helper.State != NvidiaHelperState.Ready) { Log("no-gpu-helper"); throw new InvalidOperationException("GPU helper did not start"); }
+        return helper;
+    }
+
     static void Main(string[] args)
     {
         SetErrorMode(0x8003); // no crash dialogs during the test
+        if (Array.IndexOf(args, NvidiaHelperServer.Arg) >= 0) { NvidiaHelperServer.Run(args, new NoDriver()); return; }
         string cut = Env("CUT");
         if (cut.Length > 0)
             UpdateInstaller.StepHook = s => { if (s == cut) { Log("cut " + s); Process.GetCurrentProcess().Kill(); Thread.Sleep(Timeout.Infinite); } };
@@ -59,6 +75,7 @@ static class FakeVitals
             UpdateStartup startup = UpdateInstaller.OnStartup(reason == null);
             if (startup == UpdateStartup.RollbackStarted) { Log("rollback-requested"); return; }
             if (startup == UpdateStartup.RestoreBlocked) { Log("restore-blocked"); reason = "rollback"; }
+            NvidiaHelperClient gpu = StartHelper();
 
             if (Array.IndexOf(args, "--update") >= 0)
             {
@@ -72,6 +89,7 @@ static class FakeVitals
                 int close;
                 if (int.TryParse(Env("CLOSE_MS"), out close)) Thread.Sleep(close);
                 UpdateInstaller.OnCleanExit();
+                gpu.Dispose();
                 Log("closed");
                 return;
             }
@@ -98,6 +116,7 @@ static class FakeVitals
             Thread.Sleep(2500); // background cleanup
             Log("ran");
             UpdateInstaller.OnCleanExit();
+            gpu.Dispose();
         }
     }
 }
