@@ -126,7 +126,7 @@ namespace TempPulse
         internal const int ExitRollbackFailed = 6;
 
         // Tests interrupt the sequence here. Always null in the product.
-        internal static Action<string> StepHook;
+        internal static Action<string> StepHook = null;
 
         private static UpdatePaths _pending;     // set while this process runs an unconfirmed new version
         private static long _healthySince;
@@ -210,9 +210,22 @@ namespace TempPulse
         /// <summary>Writes the staged EXE and the backup. Returns the SHA-256 of the installed EXE.</summary>
         internal static string Stage(UpdatePaths p, byte[] newExe, string newSha)
         {
-            File.WriteAllBytes(p.Staged, newExe);
+            // An unconfirmed update still needs its backup.
+            if (File.Exists(p.Journal)) throw new IOException("The previous update is not finished.");
+            DeleteStrict(p.Staged);
+            DeleteStrict(p.Restore);
+            DeleteStrict(p.Backup);
+
+            WriteNew(p.Staged, newExe);
             Step("staged");
-            return Sha256Hex(File.ReadAllBytes(p.Target));
+            byte[] current = File.ReadAllBytes(p.Target);
+            string oldSha = Sha256Hex(current);
+            WriteNew(p.Backup, current);
+            Step("backup");
+
+            using (OpenVerified(p.Staged, newSha)) { }
+            using (OpenVerified(p.Backup, oldSha)) { }
+            return oldSha;
         }
 
         // ---------------------------------------------------------------- helper
@@ -251,20 +264,33 @@ namespace TempPulse
 
         internal static int RunApply(UpdatePaths p, string oldSha, string newSha, IUpdateHost host)
         {
-            // v0.9.0 behaviour: swap without a backup, start once, never look again.
-            host.WaitForParentExit(20000);
-            string failure = "locked";
-            for (int i = 0; i < 10 && failure != null; i++)
+            if (!UpdateChecker.IsHex64(oldSha) || !UpdateChecker.IsHex64(newSha) || File.Exists(p.Journal)) return ExitRejected;
+            // Only the installation this file is an exact copy of, and only the version the app has verified.
+            if (!SameSha(p.Backup, oldSha) || !SameSha(p.Target, oldSha) || !IsVerifiedExe(p.Staged, newSha)) return ExitRejected;
+
+            var journal = new UpdateJournal { OldSha = oldSha, NewSha = newSha };
+            WriteJournal(p, journal);
+            Step("journal");
+
+            if (!host.WaitForParentExit(ParentExitTimeoutMs)) return Abandon(p, null, host, "timeout");
+            Step("parent-exited");
+
+            FileStream held = AcquireLock(p, 40, host.Sleep);
+            if (held == null) return Abandon(p, null, host, "locked");
+            try
             {
-                try { if (!MoveFileEx(p.Staged, p.Target, MOVEFILE_REPLACE_EXISTING)) throw new IOException(); failure = null; }
-                catch (IOException) { host.Sleep(1000); }
-                catch (UnauthorizedAccessException) { host.Sleep(1000); }
+                if (!SameSha(p.Target, oldSha)) return Abandon(p, held, host, "io");
+                string failure = Replace(p.Staged, p.Target, newSha, host);
+                if (failure != null) return Abandon(p, held, host, failure);
+                Step("swapped");
+
+                IUpdateChild child;
+                try { child = host.Launch(p.Target, ""); }
+                catch { return Rollback(p, journal, held, host); }
+                Step("launched");
+                return Watch(p, journal, child, held, host);
             }
-            if (failure != null) { TryDelete(p.Staged); TryLaunch(host, p.Target, FailedArg); return ExitNotApplied; }
-            Step("swapped");
-            TryLaunch(host, p.Target, "");
-            Step("launched");
-            return ExitOk;
+            finally { held.Dispose(); }
         }
 
         // The new version deletes the journal when it is healthy. A crash rolls back; being slow does not.
@@ -287,7 +313,24 @@ namespace TempPulse
         /// <summary>Restores the backup after an interrupted or repeatedly failing update.</summary>
         internal static int RunRecover(UpdatePaths p, IUpdateHost host)
         {
-            return ExitNotApplied;
+            if (!host.WaitForParentExit(ParentExitTimeoutMs)) return ExitNotApplied;
+            FileStream held = AcquireLock(p, 40, host.Sleep);
+            if (held == null) return ExitNotApplied; // another helper is already on it
+            try
+            {
+                UpdateJournal journal = ReadJournal(p);
+                bool missing = !File.Exists(p.Target);
+                if (!missing && (journal == null || !SameSha(p.Backup, journal.OldSha) || !SameSha(p.Target, journal.NewSha)))
+                {
+                    // Nothing to undo here: open what is installed.
+                    held.Dispose();
+                    host.Launch(p.Target, "");
+                    return ExitOk;
+                }
+                if (journal == null) journal = new UpdateJournal { OldSha = Sha256Hex(File.ReadAllBytes(p.Backup)) };
+                return Rollback(p, journal, held, host);
+            }
+            finally { held.Dispose(); }
         }
 
         private static int Rollback(UpdatePaths p, UpdateJournal journal, FileStream held, IUpdateHost host)
@@ -354,6 +397,41 @@ namespace TempPulse
 
         internal static UpdateStartup OnStartup(string exePath, bool allowRollback, Action<UpdatePaths, string> launchHelper)
         {
+            _pending = null;
+            _healthySince = 0;
+            try
+            {
+                var p = new UpdatePaths(exePath);
+                if (!File.Exists(p.Journal))
+                {
+                    if (HasLeftovers(p)) CleanInBackground(p);
+                    return UpdateStartup.Normal;
+                }
+                UpdateJournal journal = ReadJournal(p);
+                if (journal != null && SameSha(p.Target, journal.OldSha))
+                {
+                    // Interrupted before the swap, or already rolled back. A live helper holds the lock and is left alone.
+                    FileStream held = AcquireLock(p, 1, null);
+                    if (held != null)
+                    {
+                        using (held) TryDelete(p.Journal);
+                        CleanInBackground(p);
+                    }
+                    return UpdateStartup.Normal;
+                }
+                _pending = p;
+                if (journal == null || !SameSha(p.Target, journal.NewSha)) return UpdateStartup.Normal; // unknown version: ends when healthy
+
+                if (allowRollback && journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha))
+                {
+                    launchHelper(p, RecoverArg);
+                    _pending = null;
+                    return UpdateStartup.RollbackStarted;
+                }
+                journal.Starts++;
+                WriteJournal(p, journal);
+            }
+            catch { }
             return UpdateStartup.Normal;
         }
 

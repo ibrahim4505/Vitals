@@ -1,0 +1,233 @@
+# Updater end-to-end test with real processes. Windows PowerShell 5.1, no elevation.
+# Runs its independent groups side by side (about 2 minutes); -Only <group> runs one of them.
+# Everything happens in a new folder under %TEMP%: no installed Vitals, settings, registry or network.
+# -LegacyRef: commit whose cmd script is used for the first step from v0.9.0 (needs git); empty skips it.
+param([string]$LegacyRef = '163631c98f826ae860d86b0eb1dd71b363e0e92e', [string]$Only = '', [string]$BuildDir = '')
+$ErrorActionPreference = 'Stop'
+$cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
+$undoSteps = 'restore-copied', 'restored', 'rollback-journal'
+$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual')
+$repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('VitalsUpdaterE2E-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $root
+$script:failed = 0; $script:passed = 0; $script:case = 0
+$tr = -join [char[]](0x011F, 0x00FC, 0x015F, 0x0130)
+
+function Test([bool]$ok, [string]$name) {
+    if ($ok) { $script:passed++; Write-Output "PASS $name" } else { $script:failed++; Write-Output "FAIL $name" }
+}
+function Sha([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+function New-Install([string]$name = "Yeni %TEMP% (a&b)! ^ '$tr'") {
+    $script:case++
+    $dir = Join-Path $root ("{0} {1}" -f $script:case, $name)
+    $null = New-Item -ItemType Directory -Path $dir
+    $script:exe = Join-Path $dir 'Vitals.exe'; $script:dir = $dir
+    Copy-Item -LiteralPath $builds.A -Destination $script:exe
+    Get-ChildItem env:E2E_* | Remove-Item
+    $env:E2E_ID = [Guid]::NewGuid().ToString('N'); $env:E2E_NEW = $builds.B; $env:E2E_BAD_VERSION = 'B'
+    $script:log = Join-Path $root ("{0}.log" -f $script:case); $env:E2E_LOG = $script:log
+}
+function Start-App([string]$arguments = '') {
+    $psi = New-Object Diagnostics.ProcessStartInfo $script:exe, $arguments
+    $psi.UseShellExecute = $false
+    [Diagnostics.Process]::Start($psi)
+}
+function Log-Text { if (Test-Path -LiteralPath $script:log) { [IO.File]::ReadAllText($script:log) } else { '' } }
+function Wait-Log([string]$pattern, [int]$seconds = 60) {
+    $c = [Diagnostics.Stopwatch]::StartNew()
+    while ($c.Elapsed.TotalSeconds -lt $seconds) { if ((Log-Text) -match $pattern) { return $true }; Start-Sleep -Milliseconds 100 }
+    $false
+}
+# Processes started from this test folder only.
+function Our-Processes { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' -and $_.Path -and $_.Path.StartsWith($root, 'OrdinalIgnoreCase') }) }
+function Wait-Idle([int]$seconds = 90) {
+    $c = [Diagnostics.Stopwatch]::StartNew(); $quiet = 0
+    while ($c.Elapsed.TotalSeconds -lt $seconds) {
+        if ((Our-Processes).Count -eq 0) { $quiet++; if ($quiet -ge 5) { return } } else { $quiet = 0 }
+        Start-Sleep -Milliseconds 100
+    }
+}
+function Is-Version([string]$v) { (Test-Path -LiteralPath $script:exe) -and (Sha $script:exe) -eq (Sha $builds[$v]) }
+function File-Count { @(Get-ChildItem -LiteralPath $script:dir -Force).Count }
+function Want([string]$name) { $name -eq $Only }
+
+try {
+    $builds = @{}
+    if ($BuildDir) { foreach ($v in 'A', 'B', 'C') { $builds[$v] = Join-Path $BuildDir "build-$v.exe" } }
+    else {
+    $sources = (Get-ChildItem -LiteralPath (Join-Path $repo 'src') -Filter *.cs).FullName + (Join-Path $PSScriptRoot 'FakeVitals.cs')
+    foreach ($v in 'A', 'B', 'C') {
+        $builds[$v] = Join-Path $root "build-$v.exe"
+        & $csc /nologo /nowarn:0649,0169,0414 /codepage:65001 /platform:x64 /target:winexe /main:FakeVitals "/define:VERSION_$v" $refs "/out:$($builds[$v])" $sources
+        if ($LASTEXITCODE) { throw 'Build failed' }
+    }
+    }
+    if (-not $Only) {
+        # The groups mostly wait for processes and timers, so six at a time do not load the machine.
+        $queue = New-Object Collections.Queue (, $groups); $running = @(); $ran = 0
+        while ($queue.Count -or $running.Count) {
+            while ($queue.Count -and $running.Count -lt 6) {
+                $g = $queue.Dequeue(); $out = Join-Path $root "$g.txt"
+                $running += @{ Name = $g; Out = $out; P = (Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-LegacyRef', $LegacyRef, '-Only', $g, '-BuildDir', "`"$root`"") }
+            }
+            Start-Sleep -Milliseconds 250
+            foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
+                $text = Get-Content -LiteralPath $r.Out; $text | Where-Object { $_ -notlike 'E2E *' }
+                $sum = ($text | Where-Object { $_ -like 'E2E *' }) -join ''
+                if ($sum -match 'passed=(\d+) failed=(\d+)') { $script:passed += [int]$Matches[1]; $script:failed += [int]$Matches[2]; $ran++ }
+                else { $script:failed++; Write-Output "FAIL group $($r.Name) did not finish"; Get-Content -LiteralPath "$($r.Out).err" }
+                $running = @($running | Where-Object { $_ -ne $r })
+            }
+        }
+        Write-Output "groups=$ran of $($groups.Count)"
+    }
+
+    if (Want 'success') {
+        New-Install; $null = Start-App '--update'
+        $ok = Wait-Log 'helper-exit 0'; Wait-Idle
+        Test ($ok -and (Is-Version B) -and (Log-Text) -match 'B ran') 'success: special-character path, new version runs'
+        Test ((File-Count) -eq 1) 'success: no files left'
+    }
+    if (Want 'crash') {
+        New-Install; $env:E2E_MODE = 'throw'; $null = Start-App '--update'
+        $ok = Wait-Log 'A ran'; Wait-Idle
+        Test ($ok -and (Is-Version A) -and (Log-Text) -match 'A start --update-failed=launch') 'crash: unhandled exception restores and opens the old version'
+        Test ((File-Count) -eq 1) 'crash: no files left'
+    }
+    if (Want 'slow') {
+        New-Install; $env:E2E_MODE = 'slow'; $null = Start-App '--update'
+        $null = Wait-Log 'B start'; Start-Sleep -Seconds 40
+        Test ((Is-Version B) -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-backup.exe'))) 'slow: 40 s without UI, new version still running, backup kept'
+        $ok = Wait-Log 'B ran'; Wait-Idle
+        Test ($ok -and (Is-Version B) -and (Log-Text) -notmatch 'update-failed' -and (File-Count) -eq 1) 'slow: confirmed later, no rollback'
+    }
+    if (Want 'close') {
+        New-Install; $env:E2E_CLOSE_MS = '50000'; $null = Start-App '--update'
+        $null = Wait-Log 'handed-over'; Start-Sleep -Seconds 30
+        Test (Is-Version A) 'close: old EXE untouched while the app is still closing (30 s)'
+        $ok = Wait-Log 'B ran' 80; Wait-Idle
+        Test ($ok -and (Is-Version B)) 'close: 50 s shutdown is waited for'
+    }
+    if (Want 'lock') {
+        New-Install; $env:E2E_CLOSE_MS = '1500'; $null = Start-App '--update'
+        $null = Wait-Log 'handed-over'
+        $scan = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read')
+        $null = Wait-Log 'A closed'; Start-Sleep -Seconds 4; $scan.Dispose()
+        $ok = Wait-Log 'B ran'; Wait-Idle
+        Test ($ok -and (Is-Version B)) 'lock: temporary lock is waited out'
+
+        New-Install; $env:E2E_CLOSE_MS = '1500'; $null = Start-App '--update'
+        $null = Wait-Log 'handed-over'
+        $scan = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read')
+        $ok = Wait-Log 'update-failed=locked' 90; $scan.Dispose(); $null = Wait-Log 'A ran'; Wait-Idle
+        Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'lock: permanent lock keeps the old version and reports it'
+    }
+    if (Want 'denied') {
+        New-Install
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl = Get-Acl -LiteralPath $script:dir
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule $sid, 'CreateFiles,Delete,DeleteSubdirectoriesAndFiles', 'ContainerInherit,ObjectInherit', 'None', 'Deny'
+        $acl.AddAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $acl)
+        try {
+            $null = Start-App '--update'; $ok = Wait-Log 'not-writable'; Wait-Idle
+            Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'denied: read-only folder is refused before anything is written'
+        } finally { $null = $acl.RemoveAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $acl) }
+    }
+    if (Want 'foreign') {
+        New-Install
+        # A second installation: its helper must refuse our EXE as parent, and a helper without a valid parent does nothing.
+        $backup = Join-Path $script:dir 'Vitals.update-backup.exe'; Copy-Item -LiteralPath $script:exe -Destination $backup
+        Copy-Item -LiteralPath $builds.B -Destination (Join-Path $script:dir 'Vitals.update-new')
+        $a = (Sha $builds.A).ToLower(); $b = (Sha $builds.B).ToLower()
+        $me = Get-Process -Id $PID
+        $psi = New-Object Diagnostics.ProcessStartInfo $backup, "--apply-update --old $a --new $b --parent $PID --parent-start $($me.StartTime.ToFileTimeUtc())"
+        $psi.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($psi); $p.WaitForExit()
+        Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: a helper started by another program refuses'
+        $p = Start-App "--apply-update --old $a --new $b --parent $PID --parent-start 1"; $p.WaitForExit()
+        Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: the installed EXE is not a helper'
+    }
+    foreach ($step in $cutSteps) {
+        if (Want "cut-$step") {
+            foreach ($mode in '', 'throw') {
+                New-Install; $env:E2E_CUT = $step; $env:E2E_MODE = $mode
+                $null = Start-App '--update'
+                $ok = Wait-Log "cut $step"; Wait-Idle
+                $whole = (Is-Version A) -or (Is-Version B); $swapped = Is-Version B
+                Remove-Item env:E2E_CUT
+                for ($i = 0; $i -lt 4; $i++) {
+                    $p = Start-App; $p.WaitForExit(); Wait-Idle
+                    if ((File-Count) -eq 1) { break }
+                }
+                $want = if ($swapped -and $mode -eq '') { 'B' } else { 'A' }
+                Test ($ok -and $whole -and (Is-Version $want) -and (File-Count) -eq 1) "cut: killed after '$step', new version '$mode': EXE complete, ends clean on $want"
+            }
+        }
+    }
+    foreach ($step in $undoSteps) {
+        if (Want "undo-$step") {
+            New-Install; $env:E2E_CUT = $step; $env:E2E_MODE = 'throw'
+            $null = Start-App '--update'
+            $ok = Wait-Log "cut $step"; Wait-Idle
+            $whole = (Is-Version A) -or (Is-Version B)
+            Remove-Item env:E2E_CUT
+            for ($i = 0; $i -lt 4; $i++) { $p = Start-App; $p.WaitForExit(); Wait-Idle; if ((File-Count) -eq 1) { break } }
+            Test ($ok -and $whole -and (Is-Version A) -and (File-Count) -eq 1) "cut: rollback killed after '$step' is finished later"
+        }
+    }
+    if (Want 'manual') {
+        New-Install; $env:E2E_CUT = 'swapped'; $null = Start-App '--update'
+        $null = Wait-Log 'cut swapped'; Wait-Idle; Remove-Item env:E2E_CUT
+        $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
+        $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
+        Test ($ok -and (Is-Version A)) 'manual: opening the backup file restores the old version'
+    }
+
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ((Want 'legacy') -and $LegacyRef -and $git) {
+        # The real cmd script of v0.9.0, built from its own source.
+        $old = Join-Path $root 'legacy'; $null = New-Item -ItemType Directory -Path $old
+        $names = & $git.Source -C $repo ls-tree --name-only $LegacyRef src/ | Where-Object { $_ -like '*.cs' }
+        foreach ($n in $names) {
+            $out = Join-Path $old ([IO.Path]::GetFileName($n))
+            $pr = Start-Process -FilePath $git.Source -ArgumentList "-C `"$repo`" show ${LegacyRef}:$n" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out
+            if ($pr.ExitCode) { throw "git show $n" }
+        }
+        $driver = Join-Path $old 'Driver.cs'
+        [IO.File]::WriteAllText($driver, 'static class Driver { static void Main(string[] a) { System.IO.File.WriteAllText(a[0], TempPulse.UpdateChecker.BuildSwapScript(int.Parse(a[1]), a[2], a[3]), new System.Text.UTF8Encoding(false)); } }')
+        $gen = Join-Path $root 'legacy.exe'
+        & $csc /nologo /nowarn:0649,0169,0414 /codepage:65001 /platform:x64 /main:Driver $refs "/out:$gen" (Get-ChildItem -LiteralPath $old -Filter *.cs).FullName
+        if ($LASTEXITCODE) { throw 'Legacy build failed' }
+        function Invoke-Legacy {
+            $staged = "$($script:exe).new"; Copy-Item -LiteralPath $builds.B -Destination $staged
+            $cmdFile = Join-Path $root ("vitals_update_{0}.cmd" -f $script:case)
+            & $gen $cmdFile 999999 $script:exe $staged
+            $psi = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', "/c `"$cmdFile`""
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+            $p = [Diagnostics.Process]::Start($psi); if (-not $p.WaitForExit(60000)) { $p.Kill() }
+        }
+        New-Install 'Eski kurulum'; Invoke-Legacy; $ok = Wait-Log 'B ran'; Wait-Idle
+        Test ($ok -and (Is-Version B) -and (File-Count) -eq 1) 'legacy: the v0.9.0 script installs the new version'
+        [IO.File]::Delete($script:log); $env:E2E_NEW = $builds.C; $null = Start-App '--update'; $ok = Wait-Log 'C ran'; Wait-Idle
+        Test ($ok -and (Is-Version C) -and (File-Count) -eq 1) 'legacy: the update after that uses the new updater'
+
+        # Known limits of the first step: v0.9.0 code runs, nothing in a new release can change it.
+        New-Install 'Eski bozuk'; $env:E2E_MODE = 'throw'; Invoke-Legacy; $null = Wait-Log 'B start'; Wait-Idle
+        Write-Output ("INFO legacy, crashing new version: old version restored = " + (Is-Version A))
+        New-Install 'Eski %TEMP% yol'; Invoke-Legacy; Start-Sleep -Seconds 2; Wait-Idle
+        Write-Output ("INFO legacy, path with percent signs: updated = " + (Is-Version B) + ", old EXE intact = " + (Is-Version A))
+    }
+} finally {
+    Our-Processes | ForEach-Object { try { $_.Kill(); $null = $_.WaitForExit(5000) } catch { } }
+    Get-ChildItem env:E2E_* | Remove-Item
+    Start-Sleep -Milliseconds 500
+    if ($script:failed) { Get-ChildItem -LiteralPath $root -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName } }
+    # A scanner may still hold an EXE that has just run.
+    for ($i = 0; $i -lt 40 -and (Test-Path -LiteralPath $root); $i++) {
+        try { [IO.Directory]::Delete($root, $true) } catch { Start-Sleep -Milliseconds 250 }
+    }
+    if (Test-Path -LiteralPath $root) { Write-Output "INFO test folder left behind: $root" }
+}
+Write-Output "E2E passed=$script:passed failed=$script:failed"
+if ($script:failed) { exit 1 }

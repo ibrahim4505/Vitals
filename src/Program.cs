@@ -39,16 +39,29 @@ namespace TempPulse
         [STAThread]
         private static void Main(string[] args)
         {
+            // The update helper runs before the mutex, the settings and any window.
+            int helperExit;
+            if (UpdateInstaller.TryRunHelper(args, out helperExit))
+            {
+                Environment.ExitCode = helperExit;
+                return;
+            }
+
             bool isRestart = false;
             bool forceMinimized = false;
             bool updateFailed = false;
+            string updateFailedReason = null;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (args[i] == "--restart") isRestart = true;
                     else if (args[i] == "--minimized") forceMinimized = true;
-                    else if (args[i] == "--update-failed") updateFailed = true;
+                    else if (UpdateInstaller.ParseFailedReason(args[i]) != null)
+                    {
+                        updateFailed = true;
+                        updateFailedReason = UpdateInstaller.ParseFailedReason(args[i]);
+                    }
                 }
             }
 
@@ -59,9 +72,7 @@ namespace TempPulse
                 bool en = true;
                 try { en = AppSettings.Load().English; } catch { }
                 MessageBox.Show(
-                    en
-                        ? "Vitals could not replace Vitals.exe because the file was locked.\n\nClose other Vitals instances or antivirus locks and try updating again."
-                        : "Vitals.exe dosyası kilitli olduğu için güncelleme uygulanamadı.\n\nDiğer Vitals pencerelerini kapatıp güncellemeyi tekrar dene.",
+                    UpdateInstaller.FailureMessage(updateFailedReason, en),
                     en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -111,6 +122,10 @@ namespace TempPulse
 
                 try
                 {
+                    // Restores the previous version when an unconfirmed update keeps failing to start.
+                    if (UpdateInstaller.OnStartup(Application.ExecutablePath, !updateFailed) == UpdateStartup.RollbackStarted)
+                        return;
+
                     try
                     {
                         if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
@@ -1046,6 +1061,7 @@ namespace TempPulse
                     UpdateTrayVisuals();
                     CheckOverheatAlert();
                 }
+                UpdateInstaller.OnUiRefreshed();
             }
             catch (Exception ex)
             {
@@ -1348,6 +1364,7 @@ namespace TempPulse
         {
             if (_exiting) return;
             _exiting = true;
+            UpdateInstaller.OnCleanExit();
 
             try { _hotkeyWindow.Dispose(); } catch { }
             _stopEvent.Set();

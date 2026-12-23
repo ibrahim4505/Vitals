@@ -98,11 +98,15 @@ static class UpdaterChecks
 
     static UpdateStartup Start(UpdatePaths p, bool allowRollback, Host recover)
     {
-        return UpdateInstaller.OnStartup(p.Target, allowRollback, (q, args) =>
+        // OnStartup swallows exceptions, so an unwanted rollback is recorded here and not thrown.
+        bool unwanted = false;
+        UpdateStartup result = UpdateInstaller.OnStartup(p.Target, allowRollback, (q, args) =>
         {
-            if (args != UpdateInstaller.RecoverArg) throw new Exception("unexpected helper arguments " + args);
-            UpdateInstaller.RunRecover(q, recover);
+            unwanted = recover == null || args != UpdateInstaller.RecoverArg;
+            if (!unwanted) UpdateInstaller.RunRecover(q, recover);
         });
+        if (unwanted) Check(false, "a rollback was requested where none is allowed");
+        return result;
     }
 
     public static void Run(Action<bool, string> check)
@@ -191,6 +195,8 @@ static class UpdaterChecks
         var h = new Host { OnLaunch = (e, a) => new Child() };
         Check(Apply(p, h) == UpdateInstaller.ExitOk && Is(p.Target, New) && h.Launches.Count == 1, "a slow start alone never rolls back");
         Check(h.SleptMs >= 9 * 60 * 1000 && Is(p.Backup, Old) && File.Exists(p.Journal), "the backup outlives the watch while nothing is confirmed");
+        UpdateInstaller.CleanLeftovers(p);
+        Check(Is(p.Backup, Old), "cleanup never takes the backup of an unconfirmed version");
         Check(Start(p, true, null) == UpdateStartup.Normal && UpdateInstaller.Confirm(p), "a late confirmation still works");
 
         p = Staged();
