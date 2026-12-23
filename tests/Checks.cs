@@ -1905,6 +1905,22 @@ class Checks
             int firstWatch = init.IndexOf("EnsureNvidiaRemovalWatch();", StringComparison.Ordinal);
             Check(firstWatch > 0 && firstWatch < init.IndexOf("nvmlInit_v2()", StringComparison.Ordinal), "the watch exists before the first NVML call");
 
+            // NVML never ran (broken driver) and the poll shows another GPU: removing the NVIDIA card must not blank that one.
+            foreach (string session in new[] { "none", "_nvmlWasActive", "_nvidiaDeferred" })
+            {
+                engine = make(150);
+                opened.Add(watchFile(engine));
+                t.GetField("_nvmlInitialized", bf).SetValue(engine, false);
+                t.GetField("_nvmlDevice", bf).SetValue(engine, IntPtr.Zero);
+                if (session != "none") t.GetField(session, bf).SetValue(engine, true);
+                var snap = new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "Other GPU"), GpuLoadAvailable = true };
+                typeof(NativeSensorEngine).GetProperty("Snapshot").SetValue(engine, snap, null);
+                Check(send(engine, NativeSensorEngine.CmActionQueryRemove) == Allow, "a removal without a running session is allowed (" + session + ")");
+                bool away = (bool)t.GetMethod("ServiceNvidiaRemoval", bf).Invoke(engine, null);
+                Check(away == (session != "none") && snap.GpuLoadAvailable == !away,
+                    "a removed NVIDIA card pauses GPU polling only if its readings were shown (" + session + ")");
+            }
+
             // Exit: the driver must be released while removals are still noticed.
             engine = make(150);
             opened.Add(watchFile(engine));
