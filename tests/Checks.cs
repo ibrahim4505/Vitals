@@ -1629,8 +1629,85 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
+    static void AdminRestartChecks()
+    {
+        System.Windows.Forms.Button yes, no;
+        System.Windows.Forms.CheckBox skip;
+        System.Windows.Forms.Timer guard;
+        var nonPublic = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        using (var dlg = TempPulseAppContext.BuildAdminPrompt(VitalsThemes.Get(default(UiThemeId)), out yes, out no, out skip, out guard))
+        {
+            Check(dlg.AcceptButton != yes, "Enter on the admin prompt does not mean Yes");
+            Check(dlg.AcceptButton == no && dlg.CancelButton == no, "Enter and Esc on the admin prompt both mean Not now");
+            Check(dlg.ActiveControl == no, "focus on the admin prompt starts on Not now");
+            Check(!yes.Enabled, "Yes on the admin prompt starts disabled");
+            Check(!skip.Checked, "Do not ask again starts unchecked");
+            Check(guard != null && guard.Interval == AdminRestartPolicy.PromptInputGuardMs && !guard.Enabled, "prompt guard waits for the dialog to show");
+            typeof(System.Windows.Forms.Form).GetMethod("OnShown", nonPublic).Invoke(dlg, new object[] { EventArgs.Empty });
+            Check(guard.Enabled && !yes.Enabled, "showing the prompt starts the guard");
+            typeof(System.Windows.Forms.Timer).GetMethod("OnTick", nonPublic).Invoke(guard, new object[] { EventArgs.Empty });
+            Check(yes.Enabled && !guard.Enabled, "Yes on the admin prompt is enabled once the guard ends");
+        }
+        Check(AdminRestartPolicy.PromptInputGuardMs >= 500, "admin prompt ignores input for at least 500 ms");
+
+        foreach (string id in new[] { "admin_fps", "about_admin", "about_exit", "about_reset", "about_update", "about_pawnio", "about_pawnio_repair" })
+            Check(AdminRestartPolicy.IsGuardedAction(id, false), "guarded panel action " + id);
+        Check(AdminRestartPolicy.IsGuardedAction("close", true) && !AdminRestartPolicy.IsGuardedAction("close", false),
+            "the header X is guarded only when it quits Vitals");
+        Check(!AdminRestartPolicy.IsGuardedAction("nav_dashboard", true) && !AdminRestartPolicy.IsGuardedAction(null, true), "ordinary panel buttons are not guarded");
+
+        var gate = new PanelClickGate();
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release("admin_fps") == "admin_fps", "panel button fires on release over the same button");
+        gate.Press("admin_fps", true, true);
+        Check(gate.Release("admin_fps") == null, "the click that activates the panel cannot restart as admin");
+        gate.Press("close", AdminRestartPolicy.IsGuardedAction("close", true), true);
+        Check(gate.Release("close") == null, "the click that activates the panel cannot quit Vitals with X");
+        gate.Press("nav_dashboard", false, true);
+        Check(gate.Release("nav_dashboard") == "nav_dashboard", "the activation click still works for ordinary buttons");
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release("about_exit") == null, "press on one button and release on another fires nothing");
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release(null) == null, "dragging off a button cancels it");
+
+        Check(PanelClickGate.IsLeftClientActivation(new IntPtr((0x0201 << 16) | 1)), "left click in the client area is an activation click");
+        Check(!PanelClickGate.IsLeftClientActivation(new IntPtr((0x0204 << 16) | 1)) && !PanelClickGate.IsLeftClientActivation(new IntPtr((0x0201 << 16) | 2)),
+            "right clicks and caption clicks are not activation clicks");
+        int mark = PanelClickGate.MarkTick(0);
+        Check(mark != 0 && PanelClickGate.IsRecentActivation(mark + 100, mark), "a press right after activation counts as the activation click");
+        Check(!PanelClickGate.IsRecentActivation(mark + PanelClickGate.ActivationWindowMs + 1, mark) && !PanelClickGate.IsRecentActivation(mark, 0),
+            "an old activation does not swallow a later click");
+        Check(PanelClickGate.IsRecentActivation(int.MinValue + 50, int.MaxValue - 50), "the activation window survives TickCount wrap");
+        foreach (int tick in new[] { 0, 1, -1, int.MaxValue, int.MinValue })
+            Check(PanelClickGate.IsRecentActivation(tick, PanelClickGate.MarkTick(tick)), "activation and press in the same tick count as the activation click (tick " + tick + ")");
+
+        // The panel must use the gate: fire on release only, never from OnMouseDown.
+        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(
+            Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "MiniPanelForm.cs"));
+        int down = panelSrc.IndexOf("protected override void OnMouseDown(", StringComparison.Ordinal);
+        int up = panelSrc.IndexOf("protected override void OnMouseUp(", StringComparison.Ordinal);
+        int upEnd = panelSrc.IndexOf("protected override", up + 10, StringComparison.Ordinal);
+        string downBody = down >= 0 && up > down ? panelSrc.Substring(down, up - down) : "";
+        string upBody = up >= 0 && upEnd > up ? panelSrc.Substring(up, upEnd - up) : "";
+        Check(downBody.Contains("_clickGate.Press(") && !downBody.Contains("OnClick") && !downBody.Contains("FireButton("),
+            "panel OnMouseDown only records the press");
+        Check(upBody.Contains("_clickGate.Release(") && upBody.Contains("FireButton("), "panel OnMouseUp fires through the gate");
+        Check(downBody.Contains("IsGuardedAction(") && downBody.Contains("IsRecentActivation("), "panel passes guard and activation state to the gate");
+        Check(panelSrc.Contains("WM_MOUSEACTIVATE") && panelSrc.Contains("IsLeftClientActivation("), "panel marks activation clicks");
+
+        gate.Press("admin_fps", true, false);
+        gate.Cancel();
+        Check(gate.Release("admin_fps") == null, "losing focus cancels a pending press");
+        Check(gate.Release("admin_fps") == null, "a release without a press fires nothing");
+
+        Check(AdminRestartPolicy.RestartMutexWaitMs >= 10000,
+            "elevated restart waits at least 10 s for the old instance to release the mutex");
+    }
+
     static void Main()
     {
+        AdminRestartChecks();
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();

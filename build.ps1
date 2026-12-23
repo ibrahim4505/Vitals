@@ -12,6 +12,7 @@ $sources = @(
     (Join-Path $root "src\UiText.cs"),
     (Join-Path $root "src\VitalsTheme.cs"),
     (Join-Path $root "src\Settings.cs"),
+    (Join-Path $root "src\AdminRestartPolicy.cs"),
     (Join-Path $root "src\PawnIoRapl.cs"),
     (Join-Path $root "src\PawnIoRamTemp.cs"),
     (Join-Path $root "src\PawnIoPchTemp.cs"),
