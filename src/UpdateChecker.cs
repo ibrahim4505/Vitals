@@ -35,7 +35,9 @@ namespace TempPulse
         Verifying,
         Applying,
         IntegrityFailed,
-        DownloadFailed
+        DownloadFailed,
+        FolderNotWritable,
+        ApplyFailed
     }
 
     internal sealed class UpdateInfo
@@ -427,7 +429,7 @@ namespace TempPulse
             }
         }
 
-        private static bool IsHex64(string s)
+        internal static bool IsHex64(string s)
         {
             if (string.IsNullOrEmpty(s) || s.Length != 64) return false;
             for (int i = 0; i < 64; i++)
