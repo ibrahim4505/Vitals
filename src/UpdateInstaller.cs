@@ -375,7 +375,7 @@ namespace TempPulse
                 else
                 {
                     // First of all: the retries below take a while, and the user may open the failed version meanwhile.
-                    MarkOwed(p, journal);
+                    MarkOwed(p, journal, host);
                     DeleteStrict(p.Restore);
                     WriteNew(p.Restore, File.ReadAllBytes(p.Backup));
                     Step("restore-copied");
@@ -389,7 +389,7 @@ namespace TempPulse
             {
                 // Keep the journal and the backup: a later start or running the backup by hand can still restore.
                 // Again, in case an instance that was just opened wrote its own start in between.
-                MarkOwed(p, journal);
+                MarkOwed(p, journal, host);
                 held.Dispose();
                 TryLaunch(host, p.Target, FailedArg + "=rollback");
                 return ExitRollbackFailed;
@@ -403,11 +403,15 @@ namespace TempPulse
         }
 
         // The next normal start asks for the restore instead of testing the failed version again.
-        private static void MarkOwed(UpdatePaths p, UpdateJournal journal)
+        private static void MarkOwed(UpdatePaths p, UpdateJournal journal, IUpdateHost host)
         {
             if (!UpdateChecker.IsHex64(journal.OldSha) || !SameSha(p.Target, journal.NewSha)) return;
             journal.Starts = RestoreOwed;
-            try { WriteJournal(p, journal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            for (int i = 0; i < 10; i++)
+            {
+                if (i > 0) host.Sleep(100); // a scanner may hold it for a moment
+                try { WriteJournal(p, journal); return; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
         }
 
         private static int Abandon(UpdatePaths p, FileStream held, IUpdateHost host, string reason)

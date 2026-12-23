@@ -516,6 +516,24 @@ static class UpdaterChecks
         UpdateInstaller.OnCleanExit();
         Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-10: an instance that is already open cannot confirm an owed restore");
 
+        // A scanner holds the journal while the restore is marked as owed.
+        q = Staged();
+        block = null;
+        FileStream journalHeld = null;
+        int waits = 0;
+        var busyHost = new Host { OnLaunch = (e, a) =>
+        {
+            block = new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.Read);
+            journalHeld = new FileStream(q.Journal, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return new Child { Exit = () => CrashCode };
+        } };
+        busyHost.OnSleep = () => { if (journalHeld != null && ++waits == 3) journalHeld.Dispose(); };
+        UpdateInstaller.StepHook = step => { if (step == "restore-copied") throw new Interrupted(); }; // and the helper ends right after
+        try { Apply(q, busyHost); } catch (Interrupted) { }
+        UpdateInstaller.StepHook = null;
+        block.Dispose();
+        Check(UpdateInstaller.ReadJournal(q).Starts == UpdateInstaller.RestoreOwed, "KI-10: a briefly held journal is still marked as owed");
+
         // The third start is allowed to prove itself: the limit alone does not mean owed.
         q = Staged();
         Apply(q, new Host { OnLaunch = (e, a) => new Child() });
