@@ -1812,6 +1812,7 @@ class Checks
             };
             Func<object, int, uint> send = (e, action) =>
                 (uint)t.GetMethod("OnNvidiaAdapterEvent", bf).Invoke(e, new object[] { IntPtr.Zero, new IntPtr(1), action, IntPtr.Zero, 0u });
+            Action<System.Threading.Thread> join = th => Check(th.Join(30000), "the removal callback answers in bounded time");
             // The event arrives while a poll holds the lock for busyMs; returns the answer PnP gets.
             Func<object, int, int, uint> duringPoll = (e, action, busyMs) =>
             {
@@ -1820,9 +1821,9 @@ class Checks
                 lock (get(e, "_pollDisposeLock"))
                 {
                     callback.Start();
-                    if (busyMs < 0) callback.Join(); else System.Threading.Thread.Sleep(busyMs);
+                    if (busyMs < 0) join(callback); else System.Threading.Thread.Sleep(busyMs);
                 }
-                callback.Join();
+                join(callback);
                 return answer;
             };
 
@@ -1842,7 +1843,7 @@ class Checks
             uint late = 99;
             var waiting = new System.Threading.Thread(() => { late = send(engine, NativeSensorEngine.CmActionQueryRemove); });
             lock (get(engine, "_pollDisposeLock")) { waiting.Start(); System.Threading.Thread.Sleep(300); System.Threading.Volatile.Write(ref inPoll, false); }
-            waiting.Join();
+            join(waiting);
             Check(late == Allow && !overlapped && !(bool)get(engine, "_nvmlInitialized"), "a poll that ends in time is waited for, then the removal goes on");
 
             // These report a removal that is already decided: there is nothing left to refuse.
@@ -1868,10 +1869,50 @@ class Checks
                     lock (get(engine, "_nvidiaWatchLock")) ((System.Collections.IDictionary)get(engine, "_nvidiaWatches")).Clear();
                     if (!live) { t.GetField("_nvmlInitialized", bf).SetValue(engine, false); t.GetField("_nvmlDevice", bf).SetValue(engine, IntPtr.Zero); }
                 }
-                callback.Join();
+                join(callback);
                 Check(answer == (live ? Veto : Allow), live ? "a query on a replaced watch is refused while NVML is connected" : "a query on a replaced watch passes without an NVIDIA session");
-                Check((bool)get(engine, "_nvmlInitialized") == live && !(bool)get(engine, "_nvidiaRemoved"), "a query on a replaced watch does not touch the session (live=" + live + ")");
+                Check((bool)get(engine, "_nvmlInitialized") == live && (bool)get(engine, "_nvidiaRemoved") == !live,
+                    "a query on a replaced watch keeps a live session, or blocks a reconnect during the removal (live=" + live + ")");
             }
+
+            // Windows may tell us that the removal we refused has failed: the working watch must stay.
+            engine = make(150);
+            duringPoll(engine, NativeSensorEngine.CmActionQueryRemove, -1);
+            send(engine, NativeSensorEngine.CmActionQueryRemoveFailed);
+            Check(watchFile(engine) != IntPtr.Zero && !(bool)get(engine, "_nvidiaArrived"), "our own refusal does not drop the watch");
+            opened.Add(watchFile(engine));
+            // Refused by another program after we had released: reconnect.
+            engine = make(150);
+            t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() => 0));
+            send(engine, NativeSensorEngine.CmActionQueryRemove);
+            send(engine, NativeSensorEngine.CmActionQueryRemoveFailed);
+            Check((bool)get(engine, "_nvidiaArrived"), "a removal refused by someone else reconnects");
+
+            // NVML connected without a watch (opening or registering failed): the poll must try again, but not every time.
+            Check(NativeSensorEngine.ShouldRetryRemovalWatch(true, false, 100000, 0, 1000) && NativeSensorEngine.ShouldRetryRemovalWatch(true, false, 100000, 95000, 1000),
+                "a missing watch is retried");
+            Check(!NativeSensorEngine.ShouldRetryRemovalWatch(true, false, 100000, 95001, 1000) && !NativeSensorEngine.ShouldRetryRemovalWatch(true, true, 100000, 0, 1000) &&
+                !NativeSensorEngine.ShouldRetryRemovalWatch(false, false, 100000, 0, 1000), "at most every 5 s, and only while NVML has no watch");
+
+            // Exit: the driver must be released while removals are still noticed.
+            engine = make(150);
+            opened.Add(watchFile(engine));
+            int watchesAtShutdown = -1;
+            t.GetField("_nvmlShutdownHook", bf).SetValue(engine, new Func<int>(() =>
+            {
+                watchesAtShutdown = ((System.Collections.IDictionary)get(engine, "_nvidiaWatches")).Count;
+                return 0;
+            }));
+            t.GetField("_watchStopping", bf).SetValue(engine, false);
+            try { t.GetMethod("Dispose").Invoke(engine, null); }
+            catch (System.Reflection.TargetInvocationException) { } // the rest of the engine does not exist here
+            Check(watchesAtShutdown == 1, "exit releases NVML before it stops watching for a removal (" + watchesAtShutdown + ")");
+            Check(((System.Collections.IDictionary)get(engine, "_nvidiaWatches")).Count == 0, "exit stops watching afterwards");
+
+            string code = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "NativeSensors.cs")).Replace("\r\n", "\n");
+            int ctorLock = code.IndexOf("lock (_pollDisposeLock) StartGpuBackends(adapters);", StringComparison.Ordinal);
+            Check(ctorLock > 0 && code.IndexOf("_nvApiFan = new NvApiFanReader(_nvmlPciBusId);", StringComparison.Ordinal) > code.IndexOf("private void StartGpuBackends(", StringComparison.Ordinal),
+                "the first driver calls hold the lock a removal waits for");
 
             // A query that already finds the watch gone.
             engine = make(150);

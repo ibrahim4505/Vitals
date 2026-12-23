@@ -3039,6 +3039,11 @@ namespace TempPulse
             return now - removedAt >= gap && (lastCheck == 0 || now - lastCheck >= gap);
         }
 
+        internal static bool ShouldRetryRemovalWatch(bool connected, bool watching, long now, long lastTry, long frequency)
+        {
+            return false;
+        }
+
         private static List<string> EnumerateNvidiaAdapterInterfaces()
         {
             var result = new List<string>();
