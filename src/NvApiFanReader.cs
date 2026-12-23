@@ -1,6 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Stopwatch = TempPulse.HelperClock;
 
 namespace TempPulse
 {

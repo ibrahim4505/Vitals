@@ -3554,7 +3554,7 @@ namespace TempPulse
         }
 
         /// <summary>How long before a poll BeginGpuRead should run; 0 when the reading is asked for by the poll before.</summary>
-        public int GpuReadLeadMs(int intervalMs) { return _helper != null && !_helperOff && intervalMs >= 500 ? 250 : 0; }
+        public int GpuReadLeadMs(int intervalMs) { return _helper != null && !_helperOff && intervalMs >= 500 ? 100 : 0; } // measured answers take up to 20 ms
 
         /// <summary>Set when ServiceGpu should run before the next poll. null without a helper.</summary>
         public System.Threading.WaitHandle GpuAttention

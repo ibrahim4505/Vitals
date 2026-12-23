@@ -171,7 +171,20 @@ namespace TempPulse
         NvidiaReading Read(NvidiaAsk ask);
     }
 
-    /// <summary>Helper side.</summary>
+    // Stopwatch and Process would load System.dll into the helper: 3 MB of the 30 it may use, and NVML alone takes 20.
+    internal static class HelperClock
+    {
+        [DllImport("kernel32.dll")]
+        private static extern bool QueryPerformanceCounter(out long ticks);
+        [DllImport("kernel32.dll")]
+        private static extern bool QueryPerformanceFrequency(out long perSecond);
+
+        internal static readonly long Frequency = ReadFrequency();
+        private static long ReadFrequency() { long f; QueryPerformanceFrequency(out f); return f; }
+        internal static long GetTimestamp() { long t; QueryPerformanceCounter(out t); return t; }
+    }
+
+    /// <summary>Helper side. Uses mscorlib only, see HelperClock.</summary>
     internal static class NvidiaHelperServer
     {
         internal const string Arg = "--nvidia-helper";
@@ -182,6 +195,18 @@ namespace TempPulse
         private static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll")]
         private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")]
+        private static extern bool GetProcessTimes(IntPtr process, out long created, out long ended, out long kernel, out long user);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref int size);
+        [DllImport("kernel32.dll")]
+        private static extern bool RegisterWaitForSingleObject(out IntPtr wait, IntPtr handle, IntPtr callback, IntPtr context, uint ms, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandle(string name);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi)]
+        private static extern IntPtr GetProcAddress(IntPtr module, string name);
 
         /// <summary>Called first in Main: no mutex, no settings, no update state, no window.</summary>
         internal static bool TryRun(string[] args)
@@ -195,12 +220,14 @@ namespace TempPulse
         {
             SetErrorMode(0x8003); // no error dialogs
             uint session;
-            Process parent = FindParent(args);
-            if (parent == null || !uint.TryParse(UpdateInstaller.ArgValue(args, Arg), NumberStyles.None, CultureInfo.InvariantCulture, out session)) End(3);
+            IntPtr parent = FindParent(args);
+            if (!uint.TryParse(Value(args, Arg), NumberStyles.None, CultureInfo.InvariantCulture, out session) || parent == IntPtr.Zero) End(3);
 
             // The pipe closes with the parent, but a call that hangs in the driver never gets to read that.
-            new Thread(() => { try { parent.WaitForExit(); } catch { } End(0); }, 128 * 1024) { IsBackground = true }.Start();
-            Serve(driver, uint.Parse(UpdateInstaller.ArgValue(args, Arg), CultureInfo.InvariantCulture), Console.OpenStandardInput(), Console.OpenStandardOutput());
+            // Windows itself makes the call TerminateProcess(this process, 0) then: context first, "timed out" = 0 second.
+            IntPtr wait;
+            if (!RegisterWaitForSingleObject(out wait, parent, GetProcAddress(GetModuleHandle("kernel32.dll"), "TerminateProcess"), GetCurrentProcess(), uint.MaxValue, 8 /* once */)) End(3);
+            Serve(driver, session, Console.OpenStandardInput(), Console.OpenStandardOutput());
             End(0);
         }
 
@@ -238,20 +265,33 @@ namespace TempPulse
         }
 
         // Only the program that started us, running the same EXE.
-        private static Process FindParent(string[] args)
+        private static IntPtr FindParent(string[] args)
         {
             int pid;
-            long start;
-            if (!int.TryParse(UpdateInstaller.ArgValue(args, "--parent"), NumberStyles.None, CultureInfo.InvariantCulture, out pid) ||
-                !long.TryParse(UpdateInstaller.ArgValue(args, "--parent-start"), NumberStyles.None, CultureInfo.InvariantCulture, out start)) return null;
-            try
+            long start, created, ended, kernel, user;
+            if (!int.TryParse(Value(args, "--parent"), NumberStyles.None, CultureInfo.InvariantCulture, out pid) ||
+                !long.TryParse(Value(args, "--parent-start"), NumberStyles.None, CultureInfo.InvariantCulture, out start)) return IntPtr.Zero;
+            IntPtr p = OpenProcess(0x00101000 /* SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (p == IntPtr.Zero || !GetProcessTimes(p, out created, out ended, out kernel, out user) || created != start) return IntPtr.Zero;
+            string path = ImagePath(p);
+            return path != null && string.Equals(path, ImagePath(GetCurrentProcess()), StringComparison.OrdinalIgnoreCase) ? p : IntPtr.Zero;
+        }
+
+        private static string ImagePath(IntPtr process)
+        {
+            foreach (int length in new[] { 1024, 32768 }) // the long one costs memory for the life of the helper
             {
-                Process p = Process.GetProcessById(pid);
-                if (p.StartTime.ToFileTimeUtc() != start) return null;
-                using (Process self = Process.GetCurrentProcess())
-                    return string.Equals(p.MainModule.FileName, self.MainModule.FileName, StringComparison.OrdinalIgnoreCase) ? p : null;
+                var path = new StringBuilder(length);
+                int size = length;
+                if (QueryFullProcessImageNameW(process, 0, path, ref size)) return path.ToString();
             }
-            catch { return null; }
+            return null;
+        }
+
+        private static string Value(string[] args, string name)
+        {
+            int i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
     }
 
@@ -300,7 +340,7 @@ namespace TempPulse
     internal sealed class NvidiaHelperClient : IDisposable
     {
         // Old values leave the screen within 1 s of an unanswered request; a call this long is not coming back.
-        internal const int WithdrawMs = 750, HangMs = 3000, OpenMs = 10000, ExitMs = 1000;
+        internal const int WithdrawMs = 500, HangMs = 3000, OpenMs = 10000, ExitMs = 1000;
 
         private sealed class Session
         {
@@ -503,6 +543,8 @@ namespace TempPulse
             {
                 ProcessStartInfo psi = _startInfo(s.Id);
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
+                psi.EnvironmentVariables["COMPlus_gcConcurrent"] = "0"; // a small heap and no GC thread; it holds about 1 MB
+                psi.EnvironmentVariables["COMPlus_GCHeapHardLimit"] = "1000000"; // hexadecimal: 16 MB
                 psi.RedirectStandardInput = psi.RedirectStandardOutput = true;
                 Process p = Process.Start(psi);
                 if (_job != IntPtr.Zero) AssignProcessToJobObject(_job, p.Handle); // refused before Windows 8 inside another job
