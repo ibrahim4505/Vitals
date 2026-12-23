@@ -3184,8 +3184,11 @@ namespace TempPulse
             DropNvidiaHandleWatches(!stopping); // Not stopping = poll thread holding the poll lock.
         }
 
+        private const uint CmVeto = 1223; // ERROR_CANCELLED: the documented way to refuse a QUERYREMOVE.
+
         private uint OnNvidiaAdapterEvent(IntPtr notify, IntPtr context, int action, IntPtr data, uint size)
         {
+            bool query = context != IntPtr.Zero && action == CmActionQueryRemove;
             try
             {
                 if (context == IntPtr.Zero)
@@ -3199,9 +3202,10 @@ namespace TempPulse
                 lock (_nvidiaWatchLock) _nvidiaWatches.TryGetValue(context.ToInt32(), out watch);
                 // A late event for a dropped watch must not release an NVML session that already reconnected.
                 RemovalStep step = ClassifyHandleEvent(action, watch != null);
-                if (step == RemovalStep.Release)
+                if (step == RemovalStep.Release || query)
                 {
-                    ReleaseNvidiaForRemoval(context.ToInt32(), action == CmActionQueryRemove);
+                    // Refused: the handle stays open and the session goes on. Windows reports the removal as failed.
+                    if (!ReleaseNvidiaForRemoval(context.ToInt32(), query) && query) return CmVeto;
                     CloseWatchFile(watch); // Required for the removal to proceed.
                 }
                 else if (step == RemovalStep.Reopen)
@@ -3210,12 +3214,14 @@ namespace TempPulse
                     _nvidiaArrived = true;
                 }
             }
-            catch { }
+            catch { if (query) return CmVeto; }
             return 0;
         }
 
         // CM callback thread. Waits for an in-flight poll so no NVML or NVAPI call overlaps the removal.
-        private void ReleaseNvidiaForRemoval(int watchId, bool queryRemove)
+        // False: a driver call may still be running, or NVML is connected again. Nothing was changed, and a
+        // QUERYREMOVE must be refused. The events after it cannot be refused; polling stops as soon as it can.
+        private bool ReleaseNvidiaForRemoval(int watchId, bool queryRemove)
         {
             bool locked = false;
             try
@@ -3226,7 +3232,12 @@ namespace TempPulse
                     // The poll that held the lock may have dropped this watch and reconnected NVML already.
                     bool known;
                     lock (_nvidiaWatchLock) known = _nvidiaWatches.ContainsKey(watchId);
-                    if (!known) return;
+                    if (!known) return _disposed || (!_nvmlInitialized && _nvApiFan == null);
+                }
+                else if (queryRemove)
+                {
+                    AppSettings.LogThermal("GPU.Removal", "PnP removal refused: a sensor poll is still running");
+                    return false;
                 }
                 // QUERYREMOVE starts a removal: an older arrival or veto must not reconnect in the middle of it.
                 // Later events of the same removal keep the flag; it may be the adapter coming back.
@@ -3243,6 +3254,7 @@ namespace TempPulse
                     }
                     AppSettings.LogThermal("GPU.Removal", "NVML released before PnP removal");
                 }
+                return true;
             }
             finally
             {
