@@ -565,8 +565,14 @@ class Checks
         Check(tdp("AMD Ryzen AI 7 350 w/ Radeon 860M", true) == 28f, "Ryzen AI 7 without HX/HS is a 28 W part");
         Check(tdp("AMD Ryzen AI 9 365 w/ Radeon 880M", true) == 28f, "Ryzen AI 9 without HX is not a desktop part");
         Check(tdp("AMD Ryzen 9 8945HS w/ Radeon 780M Graphics", true) == 45f, "Ryzen 9 HS stays H class");
-        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", true) <= 55f, "a laptop never gets a desktop power class");
-        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", true) <= 55f, "a laptop with a desktop name is capped");
+        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", true) == 45f, "a laptop never gets a desktop power class");
+        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", true) == 45f, "a laptop with a desktop name is capped");
+        Check(tdp("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", true) == 55f, "Ryzen AI Max is a 55 W part");
+        Check(tdp("Intel(R) Pentium(R) Gold 7505 @ 2.00GHz", false) == 15f, "mobile Pentium Gold is low power even without PCSystemType");
+        Check(tdp("Intel(R) Celeron(R) G6900", false) == 65f && tdp("Intel(R) Pentium(R) Gold G7400", false) == 65f, "desktop Celeron/Pentium keep the desktop default");
+        Check(tdp("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", false) == 65f, "desktop APU keeps the desktop default");
+        Check(tdp("Intel(R) Core(TM) i9-14900HX", true) == 55f, "i9 HX is HX class");
+        Check(tdp("Intel(R) N100", true) == 10f && tdp("Intel(R) Core(TM) i5-8200Y CPU @ 1.30GHz", true) == 7f, "low power classes are pinned");
     }
 
     static void LaptopFanChecks()

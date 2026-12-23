@@ -1531,6 +1531,11 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 10f; _cpuIdleWatts = 2.0f;
             }
+            else if (up.Contains("RYZEN AI MAX"))
+            {
+                // Strix Halo: 55 W default (45-120 W configurable).
+                _cpuTdpWatts = 55f; _cpuIdleWatts = 5.0f;
+            }
             else if (up.Contains("RYZEN AI"))
             {
                 // Ryzen AI 300 without HX/HS: 28 W default (15-54 W configurable).
@@ -1548,7 +1553,7 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 17f; _cpuIdleWatts = 3.2f;
             }
-            else if (isMobile && (up.Contains("CELERON") || up.Contains("PENTIUM")))
+            else if ((up.Contains("CELERON") || up.Contains("PENTIUM")) && (isMobile || HasPlainModelNumber(tokens)))
             {
                 _cpuTdpWatts = 15f; _cpuIdleWatts = 3.5f;
             }
@@ -1570,6 +1575,21 @@ namespace TempPulse
                 _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
             }
             tdpWatts = _cpuTdpWatts; idleWatts = _cpuIdleWatts;
+        }
+
+        // Mobile Celeron/Pentium carry an all-digit model of 4+ digits (7505, 7305, 6405U is caught as U);
+        // desktop ones always have a G/J/N prefix (G6900, G7400).
+        private static bool HasPlainModelNumber(string[] tokens)
+        {
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tk = tokens[i];
+                if (tk.Length < 4) continue;
+                bool digits = true;
+                for (int c = 0; c < tk.Length && digits; c++) digits = tk[c] >= '0' && tk[c] <= '9';
+                if (digits) return true;
+            }
+            return false;
         }
 
         private static bool LowPowerFamilyToken(string tk)
