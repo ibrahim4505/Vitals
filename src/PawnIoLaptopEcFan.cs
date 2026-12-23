@@ -105,15 +105,7 @@ namespace TempPulse
             string combined = (deviceName ?? "") + " " + (boardVendor ?? "");
             _msiHost = !skipProbe && (combined.IndexOf("MSI", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Micro-Star", StringComparison.OrdinalIgnoreCase) >= 0);
-            _allowClevoHint =
-                combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Notebook", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Monster", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
+            _allowClevoHint = ClevoHint(deviceName, boardVendor);
             _allowThinkPadHint =
                 combined.IndexOf("ThinkPad", StringComparison.OrdinalIgnoreCase) >= 0;
 
@@ -243,9 +235,13 @@ namespace TempPulse
             return msiHost && version != null && version.StartsWith("15K1IMS1.1", StringComparison.Ordinal);
         }
 
+        private bool RetriesScan { get { return _msiHost || _allowClevoHint; } }
+
         private void EndFailedScan()
         {
-            _scanComplete = !_msiHost || _scanAttempts >= 3;
+            // MSI and Clevo-hinted hosts get 3 attempts: one EC glitch or a fan crossing 0 RPM during the
+            // probe must not end detection for the whole session.
+            _scanComplete = !RetriesScan || _scanAttempts >= 3;
             if (_scanComplete && _handle != INVALID_HANDLE_VALUE)
             {
                 CloseHandle(_handle);
@@ -256,14 +252,14 @@ namespace TempPulse
         private void ScanOnce()
         {
             if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
-            if (_msiHost)
+            if (RetriesScan)
             {
                 _scanAttempts++;
                 _lastAttachTicks = Stopwatch.GetTimestamp();
             }
             if (!AcquireEcMutex())
             {
-                if (_msiHost) EndFailedScan();
+                if (RetriesScan) EndFailedScan();
                 return;
             }
 
@@ -313,17 +309,22 @@ namespace TempPulse
                     return;
                 }
 
-                // 2. Clevo EC Fallback (only if chassis/brand hints match AND at least one valid spinning fan)
+                // 2. Clevo EC Fallback: chassis/brand hint, then both channels clean and steady over several samples.
                 if (_allowClevoHint && !_msiHost)
                 {
-                    int cRpm = ReadClevoFanRpm(0xD0);
-                    int gRpm = ReadClevoFanRpm(0xD2);
-                    if ((cRpm >= 300 && cRpm <= 9000) || (gRpm >= 300 && gRpm <= 9000))
+                    int[] cS = new int[ClevoProbeSamples], gS = new int[ClevoProbeSamples];
+                    for (int i = 0; i < ClevoProbeSamples; i++)
+                    {
+                        if (i > 0) Thread.Sleep(40);
+                        cS[i] = ReadClevoFanRpm(0xD0, true);
+                        gS[i] = ReadClevoFanRpm(0xD2, true);
+                    }
+                    if (ClevoProbeAccept(cS, gS))
                     {
                         _mode = EcMode.Clevo;
                         DetectedProfile = "Clevo EC";
-                        _cachedCpuRpm = cRpm;
-                        _cachedGpuRpm = gRpm;
+                        _cachedCpuRpm = cS[ClevoProbeSamples - 1];
+                        _cachedGpuRpm = gS[ClevoProbeSamples - 1];
                         _scanComplete = true;
                         return;
                     }
@@ -433,8 +434,8 @@ namespace TempPulse
                 }
                 else if (_mode == EcMode.Clevo)
                 {
-                    c = ReadClevoFanRpm(0xD0);
-                    g = ReadClevoFanRpm(0xD2);
+                    c = ReadClevoFanRpm(0xD0, false);
+                    g = ReadClevoFanRpm(0xD2, false);
                     _lastReadTicks = now;
                 }
                 else if (_mode == EcMode.ThinkPad)
@@ -561,15 +562,84 @@ namespace TempPulse
             return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
         }
 
-        private int ReadClevoFanRpm(byte hiAddr)
+        // Clevo barebones report "Notebook" as the board vendor (or as the first word of the name);
+        // other brands use it inside model names ("HP ProBook 450 G8 Notebook PC"), so it counts only there.
+        internal static bool ClevoHint(string deviceName, string boardVendor)
+        {
+            string name = (deviceName ?? "").Trim();
+            string vendor = (boardVendor ?? "").Trim();
+            string combined = name + " " + vendor;
+            bool notebookVendor = string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Notebook ", StringComparison.OrdinalIgnoreCase);
+            if (HasHpToken(vendor)) return false; // the board vendor says HP: no name makes it a Clevo
+            // A Clevo vendor wins before the HP scan of the name: model variant lists ("..._HP,...") must not exclude it.
+            if (notebookVendor || combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (HasHpToken(name)) return false;
+            return combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Monster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool HasHpToken(string text)
+        {
+            foreach (string token in text.Split(new[] { ' ', '-', '_', ',', '.', '(', ')', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (string.Equals(token, "HP", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(token, "Hewlett", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        internal static int DecodeClevoRpm(int raw, bool strict)
+        {
+            if (raw == 0 || raw == 0xFFFF) return 0;
+            if (raw < 200) return strict ? -1 : 0; // > 10 000 RPM is no fan period; at runtime it has long meant stopped
+            int rpm = 2156220 / raw;
+            return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
+        }
+
+        internal const int ClevoProbeSamples = 3;
+
+        // Attach only when both channels read cleanly in every sample (0 or 300..9000 RPM),
+        // at least one fan spins in all of them, and a spinning fan holds steady.
+        internal static bool ClevoProbeAccept(int[] cpu, int[] gpu)
+        {
+            if (cpu == null || gpu == null || cpu.Length < ClevoProbeSamples || gpu.Length != cpu.Length) return false;
+            int cState = ClevoChannelState(cpu), gState = ClevoChannelState(gpu);
+            if (cState < 0 || gState < 0) return false;
+            return cState == 1 || gState == 1;
+        }
+
+        // -1 invalid, 0 stopped in every sample, 1 spinning steadily in every sample.
+        private static int ClevoChannelState(int[] s)
+        {
+            int min = int.MaxValue, max = int.MinValue, zero = 0;
+            long sum = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                int v = s[i];
+                if (v == 0) { zero++; continue; }
+                if (v < 300 || v > 9000) return -1;
+                if (v < min) min = v;
+                if (v > max) max = v;
+                sum += v;
+            }
+            if (zero == s.Length) return 0;
+            if (zero > 0) return -1;
+            long mean = sum / s.Length;
+            return (max - min) <= Math.Max(300L, mean / 5) ? 1 : -1;
+        }
+
+        private int ReadClevoFanRpm(byte hiAddr, bool strict)
         {
             int raw;
             if (!ReadEcWordAtomic(hiAddr, out raw))
                 return -1;
-            if (raw == 0 || raw == 0xFFFF) return 0;
-            if (raw < 200) return 0;
-            int rpm = 2156220 / raw;
-            return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
+            return DecodeClevoRpm(raw, strict);
         }
 
         private int ReadThinkPadFanRpm()

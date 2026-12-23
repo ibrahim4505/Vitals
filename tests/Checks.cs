@@ -536,6 +536,40 @@ class Checks
         finally { UiText.English = original; }
     }
 
+    // C-2/H-4: the Clevo EC path must not attach on other brands or on noise.
+    static void ClevoDetectionChecks()
+    {
+        Check(!Ec.ClevoHint("HP ProBook 450 G8 Notebook PC", "HP"), "HP ProBook Notebook PC is not a Clevo hint");
+        Check(!Ec.ClevoHint("HP EliteBook 840 G7 Notebook PC", "Hewlett-Packard"), "HP EliteBook Notebook PC is not a Clevo hint");
+        Check(!Ec.ClevoHint("Lenovo IdeaPad 3 Notebook", "LENOVO"), "a model name containing Notebook is not a Clevo hint");
+        Check(!Ec.ClevoHint("ASUS TUF Gaming F15 FX506HM", "ASUSTeK COMPUTER INC."), "ASUS is not a Clevo hint");
+        Check(Ec.ClevoHint("Monster Abra A5 V15", "MONSTER"), "Monster Abra keeps the Clevo hint");
+        Check(Ec.ClevoHint("Notebook NH5xHP", "Notebook"), "Clevo barebone NH5xHP keeps the Clevo hint");
+        Check(Ec.ClevoHint("NH5xHP", "Notebook"), "Clevo board vendor Notebook keeps the Clevo hint");
+        Check(Ec.ClevoHint("CLEVO NP50", ""), "CLEVO name keeps the Clevo hint");
+        Check(Ec.ClevoHint("Excalibur G770", "CASPER"), "Excalibur keeps the Clevo hint");
+
+        Check(Ec.DecodeClevoRpm(0, true) == 0 && Ec.DecodeClevoRpm(0xFFFF, true) == 0, "Clevo stopped fan");
+        Check(Ec.DecodeClevoRpm(199, true) == -1 && Ec.DecodeClevoRpm(1, true) == -1, "Clevo probe treats raw below 200 as invalid, not a stopped fan");
+        Check(Ec.DecodeClevoRpm(199, false) == 0, "Clevo runtime keeps reading raw below 200 as stopped");
+        Check(Ec.DecodeClevoRpm(431, true) == 5002 && Ec.DecodeClevoRpm(431, false) == 5002, "Clevo period decode");
+        Check(Ec.ClevoHint("Notebook PD5x_7xHP", "Notebook") && Ec.ClevoHint("Notebook NP5x_NP6x_NP7xHNJ", "Notebook"), "Clevo PD/NP barebones keep the hint");
+        Check(Ec.ClevoHint("Notebook N85_N87,HJ,HP,HK1", "Notebook"), "a Clevo variant list containing HP keeps the hint");
+        Check(!Ec.ClevoHint("OMEN by HP Laptop 16-b0xxx", "HP") && !Ec.ClevoHint("Victus by HP Laptop 16-d0xxx", "HP"), "HP gaming laptops are not a Clevo hint");
+        Check(!Ec.ClevoHint("Notebook HP ProBook", "HP") && !Ec.ClevoHint("Notebook HP ProBook", "Hewlett-Packard"), "an HP board vendor outweighs a name that starts with Notebook");
+
+        Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 0, 0, 0 }), "steady CPU fan with stopped GPU fan attaches");
+        Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 3100, 3080, 3120 }), "two steady fans attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { -1, -1, -1 }), "an unreadable second channel blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, -1, 2420 }, new[] { 0, 0, 0 }), "one failed sample blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 0, 0, 0 }, new[] { 0, 0, 0 }), "no spinning fan does not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 350, 9000, 350 }, new[] { 0, 0, 0 }), "jumping values do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 150, 160, 155 }, new[] { 0, 0, 0 }), "implausibly slow spinning values do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 120, 0, 0 }), "a non-zero value under 300 RPM blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 9500, 9520, 9510 }, new[] { 0, 0, 0 }), "values above 9000 RPM do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400 }, new[] { 0 }), "a single sample does not attach");
+    }
+
     static void LaptopFanChecks()
     {
         Check(Ec.FirmwareLabel("15K1IMS1.101") == "15K1IMS1.101", "MSI version");
@@ -1712,6 +1746,7 @@ class Checks
         StudioChecks();
         DiskHealthChecks();
         SensorGuardChecks();
+        ClevoDetectionChecks();
         LaptopFanChecks();
         ReportChecks();
         DiagnosticChecks();
