@@ -358,13 +358,59 @@ namespace TempPulse
         // ACPI thermal zones report a firmware value that often lags or sits near the chassis, not the CPU package.
         internal static bool IsApproximate(CpuTempSource source)
         {
-            return false;
+            return source == CpuTempSource.ThermalZone || source == CpuTempSource.AcpiWmi;
         }
 
         // Fixed English labels for the hardware report.
         internal static string ReportLabel(CpuTempSource source)
         {
-            return null;
+            switch (source)
+            {
+                case CpuTempSource.IntelPackage: return "PawnIO Intel package";
+                case CpuTempSource.AmdPackage: return "PawnIO AMD Tctl";
+                case CpuTempSource.HwInfo: return "HWiNFO";
+                case CpuTempSource.Afterburner: return "MSI Afterburner";
+                case CpuTempSource.ThermalZone: return "Windows thermal zone (approximate)";
+                case CpuTempSource.AcpiWmi: return "ACPI thermal zone (approximate)";
+                default: return "--";
+            }
+        }
+    }
+
+    // Keeps one glitching read from switching the CPU temperature source (which restarts its statistics).
+    internal sealed class CpuTempSourceGate
+    {
+        internal const int ConfirmReads = 3;
+        private CpuTempSource _committed;
+        private CpuTempSource _pending;
+        private int _pendingCount;
+
+        internal CpuTempSource Committed { get { return _committed; } }
+
+        // Returns true when this reading should be shown and recorded; false while a new source is still unconfirmed.
+        internal bool Accept(CpuTempSource source)
+        {
+            if (_committed == CpuTempSource.None || source == _committed)
+            {
+                _committed = source;
+                _pending = CpuTempSource.None;
+                _pendingCount = 0;
+                return true;
+            }
+            if (source == _pending) _pendingCount++;
+            else { _pending = source; _pendingCount = 1; }
+            if (_pendingCount < ConfirmReads) return false;
+            _committed = source;
+            _pending = CpuTempSource.None;
+            _pendingCount = 0;
+            return true;
+        }
+
+        // No source could be read. The committed source stays, so its statistics survive a short gap.
+        internal void Miss()
+        {
+            _pending = CpuTempSource.None;
+            _pendingCount = 0;
         }
     }
 
@@ -441,8 +487,29 @@ namespace TempPulse
         // sourceKey names where the value came from (0 = unspecified). Min/avg/max and history describe one source.
         public void UpdateTemp(float tempC, string subtitle, int sourceKey)
         {
+            if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+            {
+                SetUnavailable("Termal sensör okunamadı");
+                return;
+            }
+            bool sourceChanged;
+            lock (_sync)
+            {
+                sourceChanged = _tempCount > 0 && sourceKey != _sourceKey;
+                _sourceKey = sourceKey;
+                if (sourceChanged)
+                {
+                    _minC = float.MaxValue;
+                    _maxC = float.MinValue;
+                    _tempSum = 0.0;
+                    _tempCount = 0;
+                }
+            }
+            if (sourceChanged) History.Clear();
             UpdateTemp(tempC, subtitle);
         }
+
+        private int _sourceKey;
 
         public void UpdateTemp(float tempC, string subtitle)
         {
@@ -738,6 +805,7 @@ namespace TempPulse
         private long _lastAcpiTempTicks;
         private long _acpiTempFailUntilTicks;
         private float _lastAcpiTempC = -1f;
+        private readonly CpuTempSourceGate _cpuTempSourceGate = new CpuTempSourceGate();
         private bool _nvmlFanV2Unsupported;
         private bool _nvmlFanUnsupported;
         private bool _nvmlMemTempUnsupported;
@@ -989,15 +1057,26 @@ namespace TempPulse
 
                 // 4. CPU Temperature
                 float cpuTemp;
-                if (ReadCpuTemperature(out cpuTemp))
+                CpuTempSource cpuTempSource;
+                if (ReadCpuTemperature(out cpuTemp, out cpuTempSource))
                 {
-                    string sub = string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
-                        Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent);
-                    Snapshot.Cpu.UpdateTemp(cpuTemp, sub);
+                    // A new source must hold for a few reads before it replaces the old one and restarts the
+                    // statistics; until then the last value of the old source stays on screen.
+                    if (_cpuTempSourceGate.Accept(cpuTempSource))
+                    {
+                        string sub = string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
+                            Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent);
+                        if (CpuTempSources.IsApproximate(cpuTempSource))
+                            sub += "  •  " + UiText.Get("ACPI (yaklaşık)");
+                        Snapshot.Cpu.UpdateTemp(cpuTemp, sub, (int)cpuTempSource);
+                        Snapshot.CpuTempSource = cpuTempSource;
+                    }
                 }
                 else
                 {
+                    _cpuTempSourceGate.Miss();
                     Snapshot.Cpu.SetUnavailable("Termal sensör okunamadı");
+                    Snapshot.CpuTempSource = CpuTempSource.None;
                 }
 
                 // 5. SSD / NVMe Temperatures (poll at most once every 10 seconds to keep main loop <1ms)
@@ -1963,21 +2042,29 @@ namespace TempPulse
             }
         }
 
-        private bool ReadCpuTemperature(out float tempC)
+        private bool ReadCpuTemperature(out float tempC, out CpuTempSource source)
         {
             tempC = 0f;
+            source = CpuTempSource.None;
 
             // Priority 1: Direct Intel Package Digital Thermal Sensor via PawnIO MSR 0x1B1
             if (_pawnIo != null && _pawnIo.TryReadIntelPackageTempC(out tempC))
+            {
+                source = CpuTempSource.IntelPackage;
                 return true;
+            }
 
             // Priority 2: Direct AMD Ryzen Package Temperature via PawnIO SMN 0x00059800
             if (_pawnIo != null && _pawnIo.TryReadAmdPackageTempC(out tempC))
+            {
+                source = CpuTempSource.AmdPackage;
                 return true;
+            }
 
             // Priority 3: Desktop/AMD HWiNFO SM2 or MSI Afterburner Shared Memory
-            if (TryReadFallbackCpuTemp(out tempC))
+            if (TryReadFallbackCpuTemp(out tempC, out source))
                 return true;
+            source = CpuTempSource.None;
 
             // Priority 4: Windows Thermal Zone PerformanceCounter (works without Admin on many systems)
             if (_thermalCounter != null)
@@ -1991,6 +2078,7 @@ namespace TempPulse
                         if (c >= 2f && c <= 135f)
                         {
                             tempC = c;
+                            source = CpuTempSource.ThermalZone;
                             return true;
                         }
                     }
@@ -2013,6 +2101,7 @@ namespace TempPulse
                     if (_lastAcpiTempC > 0f)
                     {
                         tempC = _lastAcpiTempC;
+                        source = CpuTempSource.AcpiWmi;
                         return true;
                     }
                     return false;
@@ -2040,6 +2129,7 @@ namespace TempPulse
                         {
                             _lastAcpiTempC = maxT;
                             tempC = maxT;
+                            source = CpuTempSource.AcpiWmi;
                             return true;
                         }
                     }
@@ -2054,9 +2144,10 @@ namespace TempPulse
             return false;
         }
 
-        private bool TryReadFallbackCpuTemp(out float tempC)
+        private bool TryReadFallbackCpuTemp(out float tempC, out CpuTempSource source)
         {
             tempC = 0f;
+            source = CpuTempSource.None;
             long now = Stopwatch.GetTimestamp();
             if (_lastHwInfoCpuTempProbeTicks != 0 && (now - _lastHwInfoCpuTempProbeTicks) < Stopwatch.Frequency * 3)
                 return false;
@@ -2098,6 +2189,7 @@ namespace TempPulse
                             {
                                 _lastHwInfoCpuTempProbeTicks = 0;
                                 tempC = best;
+                                source = CpuTempSource.HwInfo;
                                 return true;
                             }
                         }
@@ -2133,6 +2225,7 @@ namespace TempPulse
                                     {
                                         _lastHwInfoCpuTempProbeTicks = 0;
                                         tempC = val;
+                                        source = CpuTempSource.Afterburner;
                                         return true;
                                     }
                                 }

@@ -213,6 +213,8 @@ namespace TempPulse
                 else missing++;
             };
             sensor(en ? "CPU temperature" : "CPU sıcaklığı", Temp(s.Cpu));
+            if (s.Cpu != null && s.Cpu.Available)
+                row(en ? "CPU temp source" : "CPU sıcaklık kaynağı", CpuTempSources.ReportLabel(s.CpuTempSource));
             sensor(en ? "CPU power" : "CPU gücü", !s.CpuPowerAvailable ? State(false) :
                 s.CpuPowerEstimated ? "ESTIMATED" : State(true, s.CpuPowerFromPawnIo ? "PawnIO" : info.CpuSource));
             bool blocked = s.GpuProblemCode != 0;

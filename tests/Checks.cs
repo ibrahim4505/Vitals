@@ -1666,6 +1666,17 @@ class Checks
         Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.IntelPackage)) && !rep.Contains("approximate"),
             "report names a package CPU temperature source");
 
+        var sg = new CpuTempSourceGate();
+        Check(sg.Accept(CpuTempSource.IntelPackage) && sg.Committed == CpuTempSource.IntelPackage, "first CPU temperature source is taken at once");
+        Check(!sg.Accept(CpuTempSource.AcpiWmi) && sg.Accept(CpuTempSource.IntelPackage) && sg.Committed == CpuTempSource.IntelPackage,
+            "one stray read from another source does not switch the CPU temperature source");
+        Check(!sg.Accept(CpuTempSource.AcpiWmi) && !sg.Accept(CpuTempSource.AcpiWmi), "a new source waits for confirmation");
+        Check(sg.Accept(CpuTempSource.AcpiWmi) && sg.Committed == CpuTempSource.AcpiWmi, "a new source is taken after 3 reads in a row");
+        sg.Miss();
+        Check(sg.Accept(CpuTempSource.AcpiWmi), "the committed source survives a failed read");
+        sg.Accept(CpuTempSource.HwInfo); sg.Accept(CpuTempSource.HwInfo); sg.Miss();
+        Check(!sg.Accept(CpuTempSource.HwInfo), "a failed read restarts the confirmation of a new source");
+
         // Game session: a source change mid-session must not average two sensors together.
         var gst = new GameSessionTracker();
         var gs = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };

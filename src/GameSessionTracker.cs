@@ -43,7 +43,8 @@ namespace TempPulse
             sb.AppendFormat(english ? "Avg FPS: {0}  |  1% Low: {1}  |  0.1% Low: {2}" : "Ortalama FPS: {0}  |  %1 Low: {1}  |  %0.1 Low: {2}",
                 AvgFps, OnePercentLowFps > 0 ? OnePercentLowFps.ToString() : "--", PointOnePercentLowFps > 0 ? PointOnePercentLowFps.ToString() : "--").AppendLine();
             if (HasCpuTemp)
-                sb.AppendFormat(english ? "CPU Avg / Max: {0:0}°C / {1:0}°C" : "CPU Ort / Maks: {0:0}°C / {1:0}°C", CpuAvgC, CpuMaxC).AppendLine();
+                sb.AppendFormat(english ? "CPU Avg / Max: {0:0}°C / {1:0}°C" : "CPU Ort / Maks: {0:0}°C / {1:0}°C", CpuAvgC, CpuMaxC)
+                    .Append(CpuTempApproximate ? (english ? " (ACPI, approximate)" : " (ACPI, yaklaşık)") : "").AppendLine();
             if (HasGpuTemp)
             {
                 sb.AppendFormat(english ? "GPU Avg / Max: {0:0}°C / {1:0}°C" : "GPU Ort / Maks: {0:0}°C / {1:0}°C", GpuAvgC, GpuMaxC);
@@ -96,6 +97,7 @@ namespace TempPulse
             public double CpuTempSum;
             public int CpuTempCount;
             public float CpuTempMax;
+            public CpuTempSource CpuTempSourceSeen;
 
             public double GpuTempSum;
             public int GpuTempCount;
@@ -122,7 +124,7 @@ namespace TempPulse
                 Array.Clear(FtHist, 0, FtHist.Length);
                 FtTotalSamples = 0;
                 FtSumMs = 0.0;
-                CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f; CpuTempSourceSeen = CpuTempSource.None;
                 GpuTempSum = 0.0; GpuTempCount = 0; GpuTempMax = 0f;
                 HasGpuHotSpot = false; GpuHotSpotMax = 0f;
                 HasVram = false; VramMaxGb = 0f;
@@ -157,6 +159,12 @@ namespace TempPulse
 
                 if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
                 {
+                    // Average and peak describe one sensor: a source change starts them again.
+                    if (CpuTempCount > 0 && snap.CpuTempSource != CpuTempSourceSeen)
+                    {
+                        CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                    }
+                    CpuTempSourceSeen = snap.CpuTempSource;
                     CpuTempSum += snap.Cpu.CurrentC;
                     CpuTempCount++;
                     if (snap.Cpu.CurrentC > CpuTempMax) CpuTempMax = snap.Cpu.CurrentC;
@@ -227,6 +235,7 @@ namespace TempPulse
                     OnePercentLowFps = low1,
                     PointOnePercentLowFps = low01,
                     HasCpuTemp = CpuTempCount > 0,
+                    CpuTempApproximate = CpuTempCount > 0 && CpuTempSources.IsApproximate(CpuTempSourceSeen),
                     CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount) : 0f,
                     CpuMaxC = CpuTempMax,
                     HasGpuTemp = GpuTempCount > 0,

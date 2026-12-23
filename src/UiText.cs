@@ -114,6 +114,7 @@ namespace TempPulse
             { "Bellek (RAM)", "Memory (RAM)" },
             { "Değişim yok", "No change" },
             { "Bir daha sorma", "Do not ask again" },
+            { "ACPI (yaklaşık)", "ACPI (approximate)" },
             { "BÖLÜM", "SECTION" },
             { "CANLI SİSTEM & SENSÖR TANILAMA", "LIVE SYSTEM & SENSOR DIAGNOSTICS" },
             { "CPU SICAKLIĞI (°C)", "CPU TEMP (°C)" },
