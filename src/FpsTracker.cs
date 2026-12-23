@@ -1039,6 +1039,13 @@ namespace TempPulse
             return tier == WindowTier || tier == ForeignWindowTier;
         }
 
+        public long LateFramesDropped { get { return 0; } }
+
+        internal static string FormatLossCounters(long lateFrames, uint eventsLost, uint realTimeBuffersLost, bool queried)
+        {
+            return "";
+        }
+
         internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u, int windowGen = -1)
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))

@@ -978,6 +978,34 @@ class Checks
         }
     }
 
+    // F-1/F-5: frames and events that FPS never sees must be counted, without changing what FPS counts.
+    static void FpsLossCounterChecks()
+    {
+        long f = 10000000L, period = f / 60;
+        var ft = NewFpsTracker();
+        long t = f;
+        for (int i = 0; i < 30; i++) { t += period; ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL); }
+        Check(ft.LateFramesDropped == 0, "no late frame counted on an in-order stream");
+        float late = ft.RecordPresentEvent(4242u, t - period / 2, f, 1, 0xD1UL);
+        float dup = ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL);
+        Check(late == 0f && dup == 0f, "late and duplicate frames are still dropped from FPS");
+        Check(ft.LateFramesDropped == 2, "late and duplicate frames are counted (" + ft.LateFramesDropped + ")");
+        float next = ft.RecordPresentEvent(4242u, t + period, f, 1, 0xD1UL);
+        Check(next > 16f && next < 17.5f, "the stream continues unchanged after a late frame");
+        ft.RecordPresentEvent(9999u, 1, f, 1, 0xD1UL);
+        Check(ft.LateFramesDropped == 2, "frames of another process are not counted as late");
+
+        Check(FpsTracker.FormatLossCounters(3, 2u, 1u, true) == "late=3 events=2 rtbuffers=1", "loss counter text");
+        Check(FpsTracker.FormatLossCounters(0, 0u, 0u, false) == "late=0 events=-- rtbuffers=--", "loss counter text before an ETW query");
+
+        var s = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU"),
+            FpsTrackingActive = true, EtwLossStatus = "late=3 events=2 rtbuffers=1" };
+        string rep = HardwareReport.Format(s, new ReportState(), "--");
+        Check(rep.Contains("late=3 events=2 rtbuffers=1"), "report shows the ETW loss counters");
+        s.FpsTrackingActive = false;
+        Check(!HardwareReport.Format(s, new ReportState(), "--").Contains("rtbuffers"), "no loss counters while ETW is inactive");
+    }
+
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
@@ -1703,6 +1731,7 @@ class Checks
         NvidiaReturnChecks();
         SnapshotSkipChecks();
         FpsTierReturnChecks();
+        FpsLossCounterChecks();
         FpsWindowChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
