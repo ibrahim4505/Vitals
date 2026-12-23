@@ -56,14 +56,14 @@ static class FakeVitals
         {
             if (!created) { Log("second-instance"); return; }
             Log("start " + string.Join(" ", args));
-            if (UpdateInstaller.OnStartup(self, reason == null) == UpdateStartup.RollbackStarted) { Log("rollback-requested"); return; }
+            if (UpdateInstaller.OnStartup(reason == null) == UpdateStartup.RollbackStarted) { Log("rollback-requested"); return; }
 
             if (Array.IndexOf(args, "--update") >= 0)
             {
                 byte[] data = File.ReadAllBytes(Env("NEW"));
                 string sha;
                 using (var h = SHA256.Create()) sha = BitConverter.ToString(h.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
-                if (!UpdateInstaller.IsFolderWritable(self)) { Log("not-writable"); return; }
+                if (!UpdateInstaller.IsInstallWritable(self)) { Log("not-writable"); return; }
                 try { UpdateInstaller.PrepareAndLaunch(self, data, sha); }
                 catch (Exception ex) { Log("prepare-failed " + ex.Message); return; }
                 Log("handed-over");
@@ -76,7 +76,15 @@ static class FakeVitals
 
             string mode = Version == Env("BAD_VERSION") ? Env("MODE") : "";
             if (mode == "throw") throw new InvalidOperationException("test crash");
-            if (mode == "exit0") return;
+            if (mode == "uithrow")
+            {
+                UpdateInstaller.GuardUiExceptions();
+                var timer = new System.Windows.Forms.Timer { Interval = 500 };
+                timer.Tick += (s, e) => { throw new InvalidOperationException("test UI crash"); };
+                timer.Start();
+                System.Windows.Forms.Application.Run();
+                return;
+            }
             if (mode == "slow") Thread.Sleep(45000); // first sensor cycle
             var clock = Stopwatch.StartNew();
             string journal = new UpdatePaths(self).Journal;

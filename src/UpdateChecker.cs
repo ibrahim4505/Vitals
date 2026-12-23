@@ -122,7 +122,7 @@ namespace TempPulse
                 case UpdateStatusKind.DownloadFailed:
                     return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
                 case UpdateStatusKind.FolderNotWritable:
-                    return english ? "Cannot write to the Vitals folder. Restart as administrator." : "Vitals klasörüne yazılamıyor. Yönetici olarak yeniden başlat.";
+                    return english ? "The Vitals folder or Vitals.exe is write-protected." : "Vitals klasörü veya Vitals.exe yazmaya kapalı.";
                 case UpdateStatusKind.ApplyFailed:
                     return english ? "Update could not be applied. Your version is unchanged." : "Güncelleme uygulanamadı. Mevcut sürümün değişmedi.";
                 default:
@@ -226,7 +226,7 @@ namespace TempPulse
                 try
                 {
                     string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-                    if (!UpdateInstaller.IsFolderWritable(currentExe))
+                    if (!UpdateInstaller.IsInstallWritable(currentExe))
                     {
                         failure = UpdateStatusKind.FolderNotWritable;
                         throw new UnauthorizedAccessException("Install folder is not writable.");

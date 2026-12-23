@@ -6,7 +6,7 @@ param([string]$LegacyRef = '163631c98f826ae860d86b0eb1dd71b363e0e92e', [string]$
 $ErrorActionPreference = 'Stop'
 $cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
 $undoSteps = 'restore-copied', 'restored', 'rollback-journal'
-$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual')
+$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed')
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
@@ -96,6 +96,24 @@ try {
         Test ($ok -and (Is-Version A) -and (Log-Text) -match 'A start --update-failed=launch') 'crash: unhandled exception restores and opens the old version'
         Test ((File-Count) -eq 1) 'crash: no files left'
     }
+    if (Want 'encoded') {
+        # Application.ExecutablePath decodes this name; the updater must not.
+        New-Install 'My%20Tools 50%25'; $null = Start-App '--update'
+        $ok = Wait-Log 'B ran'; Wait-Idle
+        Test ($ok -and (Is-Version B) -and (File-Count) -eq 1) 'encoded: folder name with %20 updates and confirms'
+        New-Install; $env:E2E_MODE = 'uithrow'; $null = Start-App '--update'
+        $ok = Wait-Log 'A ran'; Wait-Idle
+        Test ($ok -and (Is-Version A) -and (Log-Text) -match 'update-failed=launch') 'crash: exception inside the message loop restores the old version'
+    }
+    if (Want 'killed') {
+        New-Install; $env:E2E_MODE = 'slow'; $null = Start-App '--update'
+        $null = Wait-Log 'B start'; Start-Sleep -Seconds 2
+        Our-Processes | Where-Object { $_.Path -eq $script:exe } | ForEach-Object { $_.Kill() }
+        Wait-Idle
+        Test ((Is-Version B) -and (Log-Text) -notmatch 'update-failed' -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-backup.exe'))) 'killed: ending a slow new version is no rollback and keeps the backup'
+        $env:E2E_MODE = ''; $p = Start-App; $p.WaitForExit(); Wait-Idle
+        Test ((Is-Version B) -and (File-Count) -eq 1) 'killed: the next start confirms it'
+    }
     if (Want 'slow') {
         New-Install; $env:E2E_MODE = 'slow'; $null = Start-App '--update'
         $null = Wait-Log 'B start'; Start-Sleep -Seconds 40
@@ -133,7 +151,15 @@ try {
         try {
             $null = Start-App '--update'; $ok = Wait-Log 'not-writable'; Wait-Idle
             Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'denied: read-only folder is refused before anything is written'
-        } finally { $null = $acl.RemoveAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $acl) }
+            # Unconfirmed update that cannot be undone without rights: Vitals must still open.
+            [IO.Directory]::SetAccessControl($script:dir, $($free = Get-Acl -LiteralPath $script:dir; $null = $free.RemoveAccessRule($rule); $free))
+            $a = (Sha $builds.A).ToLower(); $b = (Sha $builds.B).ToLower()
+            Copy-Item -LiteralPath $builds.A -Destination (Join-Path $script:dir 'Vitals.update-backup.exe'); Copy-Item -LiteralPath $builds.B -Destination $script:exe -Force
+            [IO.File]::WriteAllText((Join-Path $script:dir 'Vitals.update-journal'), "vitals-update=1`nold=$a`nnew=$b`nstarts=9`n")
+            $deny = Get-Acl -LiteralPath $script:dir; $deny.AddAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $deny)
+            $p = Start-App; $p.WaitForExit()
+            Test ((Is-Version B) -and (Log-Text) -match 'B ran' -and (Log-Text) -notmatch 'rollback-requested') 'denied: without rights to restore, Vitals still opens'
+        } finally { $free = Get-Acl -LiteralPath $script:dir; $null = $free.RemoveAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $free) }
     }
     if (Want 'foreign') {
         New-Install
@@ -156,7 +182,7 @@ try {
                 $ok = Wait-Log "cut $step"; Wait-Idle
                 $whole = (Is-Version A) -or (Is-Version B); $swapped = Is-Version B
                 Remove-Item env:E2E_CUT
-                for ($i = 0; $i -lt 4; $i++) {
+                for ($i = 0; $i -lt 6; $i++) {
                     $p = Start-App; $p.WaitForExit(); Wait-Idle
                     if ((File-Count) -eq 1) { break }
                 }
@@ -172,7 +198,7 @@ try {
             $ok = Wait-Log "cut $step"; Wait-Idle
             $whole = (Is-Version A) -or (Is-Version B)
             Remove-Item env:E2E_CUT
-            for ($i = 0; $i -lt 4; $i++) { $p = Start-App; $p.WaitForExit(); Wait-Idle; if ((File-Count) -eq 1) { break } }
+            for ($i = 0; $i -lt 6; $i++) { $p = Start-App; $p.WaitForExit(); Wait-Idle; if ((File-Count) -eq 1) { break } }
             Test ($ok -and $whole -and (Is-Version A) -and (File-Count) -eq 1) "cut: rollback killed after '$step' is finished later"
         }
     }
@@ -185,6 +211,7 @@ try {
     }
 
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ((Want 'legacy') -and -not ($LegacyRef -and $git)) { Write-Output 'SKIP legacy: needs git on PATH and -LegacyRef' }
     if ((Want 'legacy') -and $LegacyRef -and $git) {
         # The real cmd script of v0.9.0, built from its own source.
         $old = Join-Path $root 'legacy'; $null = New-Item -ItemType Directory -Path $old

@@ -112,7 +112,7 @@ namespace TempPulse
         internal const string RecoverArg = "--recover-update";
         internal const string FailedArg = "--update-failed";
 
-        internal const int MaxUnconfirmedStarts = 2;
+        internal const int MaxUnconfirmedStarts = 3;
         internal const int ParentExitTimeoutMs = 120000;
         internal const int HelperReadyTimeoutMs = 30000;
         internal const int WatchTimeoutMs = 10 * 60 * 1000;
@@ -140,10 +140,11 @@ namespace TempPulse
 
         // ---------------------------------------------------------------- running app: prepare
 
-        internal static bool IsFolderWritable(string targetExe)
+        internal static bool IsInstallWritable(string targetExe)
         {
             try
             {
+                if (File.Exists(targetExe) && (File.GetAttributes(targetExe) & FileAttributes.ReadOnly) != 0) return false;
                 string probe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetExe)),
                     Path.GetFileNameWithoutExtension(targetExe) + ".update-probe-" + Guid.NewGuid().ToString("N"));
                 using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
@@ -279,7 +280,9 @@ namespace TempPulse
             if (held == null) return Abandon(p, null, host, "locked");
             try
             {
-                if (!SameSha(p.Target, oldSha)) return Abandon(p, held, host, "io");
+                // Without the journal nobody would keep the backup: the old version was opened again and cancelled this.
+                UpdateJournal current = ReadJournal(p);
+                if (current == null || current.NewSha != newSha || !SameSha(p.Target, oldSha)) return Abandon(p, held, host, "io");
                 string failure = Replace(p.Staged, p.Target, newSha, host);
                 if (failure != null) return Abandon(p, held, host, failure);
                 Step("swapped");
@@ -302,24 +305,41 @@ namespace TempPulse
                 if (child.HasExited)
                 {
                     if (!File.Exists(p.Journal)) return ExitOk;
-                    // 0 = left on purpose (another instance was already open): decided by the start counter.
-                    return child.ExitCode == 0 ? ExitOk : Rollback(p, journal, held, host);
+                    // Closed, ended by the user or signed out: decided by the start counter.
+                    return IsCrash(child.ExitCode) ? Rollback(p, journal, held, host) : ExitOk;
                 }
                 host.Sleep(WatchStepMs);
             }
             return ExitOk; // still running, not confirmed: the backup and the journal stay
         }
 
+        /// <summary>Only exit codes of a crash: task manager, Process.Kill and sign-out end a process with others.</summary>
+        internal static bool IsCrash(int exitCode)
+        {
+            uint c = unchecked((uint)exitCode);
+            if (c == 0xC000013A || c == 0xC000026B) return false; // console closed, session ending
+            return c >> 28 == 0xC || c == UnhandledException || c == 0x80131623; // NTSTATUS error, .NET exception, FailFast
+        }
+
+        private const uint UnhandledException = 0xE0434352;
+
         /// <summary>Restores the backup after an interrupted or repeatedly failing update.</summary>
         internal static int RunRecover(UpdatePaths p, IUpdateHost host)
         {
             if (!host.WaitForParentExit(ParentExitTimeoutMs)) return ExitNotApplied;
             FileStream held = AcquireLock(p, 40, host.Sleep);
-            if (held == null) return ExitNotApplied; // another helper is already on it
+            if (held == null)
+            {
+                // Another helper is at work or the folder is not writable. The user asked for Vitals: open it.
+                TryLaunch(host, p.Target, FailedArg + "=rollback");
+                return ExitNotApplied;
+            }
             try
             {
                 UpdateJournal journal = ReadJournal(p);
                 bool missing = !File.Exists(p.Target);
+                if (journal == null && !missing && File.Exists(p.Journal))
+                    journal = new UpdateJournal { OldSha = Sha256Hex(File.ReadAllBytes(p.Backup)), NewSha = Sha256Hex(File.ReadAllBytes(p.Target)) }; // damaged
                 if (!missing && (journal == null || !SameSha(p.Backup, journal.OldSha) || !SameSha(p.Target, journal.NewSha)))
                 {
                     // Nothing to undo here: open what is installed.
@@ -386,9 +406,13 @@ namespace TempPulse
         /// Called once the single-instance mutex is owned. Never throws and never blocks a normal start:
         /// without a journal it only looks for leftovers.
         /// </summary>
-        internal static UpdateStartup OnStartup(string exePath, bool allowRollback)
+        internal static UpdateStartup OnStartup(bool allowRollback)
         {
-            return OnStartup(exePath, allowRollback, (p, args) =>
+            // Not Application.ExecutablePath: it decodes "%20" in folder names, and then the journal is never found.
+            string exe;
+            try { using (Process cur = Process.GetCurrentProcess()) exe = cur.MainModule.FileName; }
+            catch { return UpdateStartup.Normal; }
+            return OnStartup(exe, allowRollback, (p, args) =>
             {
                 using (Process self = Process.GetCurrentProcess())
                 using (Process.Start(HelperStartInfo(p.Backup, args + ParentArgs(self)))) { }
@@ -422,7 +446,7 @@ namespace TempPulse
                 _pending = p;
                 if (journal == null || !SameSha(p.Target, journal.NewSha)) return UpdateStartup.Normal; // unknown version: ends when healthy
 
-                if (allowRollback && journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha))
+                if (allowRollback && journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha) && CanLock(p))
                 {
                     launchHelper(p, RecoverArg);
                     _pending = null;
@@ -435,6 +459,32 @@ namespace TempPulse
             return UpdateStartup.Normal;
         }
 
+        private static bool CanLock(UpdatePaths p)
+        {
+            FileStream held = AcquireLock(p, 1, null);
+            if (held == null) return false;
+            held.Dispose();
+            return true;
+        }
+
+        /// <summary>
+        /// While this version is unproven, an exception in the UI ends the process as a crash. The usual dialog would
+        /// end it with exit code 0, which looks like a normal exit. Call on the UI thread before the message loop.
+        /// </summary>
+        internal static void GuardUiExceptions()
+        {
+            if (_pending == null) return;
+            System.Windows.Forms.Application.ThreadException += (s, e) =>
+            {
+                AppSettings.LogError("Update.Ui", e.Exception);
+                if (_pending != null) Environment.Exit(unchecked((int)UnhandledException));
+                // Confirmed meanwhile: what WinForms does without a handler.
+                System.Windows.Forms.DialogResult answer;
+                using (var dlg = new System.Windows.Forms.ThreadExceptionDialog(e.Exception)) answer = dlg.ShowDialog();
+                if (answer == System.Windows.Forms.DialogResult.Abort) { System.Windows.Forms.Application.Exit(); Environment.Exit(0); }
+            };
+        }
+
         /// <summary>After every successful UI refresh. A sensor cycle that takes long only delays the confirmation.</summary>
         internal static void OnUiRefreshed()
         {
@@ -444,7 +494,11 @@ namespace TempPulse
             if (_healthySince == 0) { _healthySince = now; return; }
             if ((now - _healthySince) * 1000 / Stopwatch.Frequency < HealthyAfterMs) return;
             _pending = null;
-            ThreadPool.QueueUserWorkItem(_ => { if (Confirm(p)) CleanInBackground(p); });
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                for (int i = 0; i < 20 && !Confirm(p); i++) Thread.Sleep(500); // a scanner may hold the journal
+                CleanInBackground(p);
+            });
         }
 
         /// <summary>The user closed the new version or restarted it as administrator: its UI was working.</summary>

@@ -123,7 +123,7 @@ namespace TempPulse
                 try
                 {
                     // Restores the previous version when an unconfirmed update keeps failing to start.
-                    if (UpdateInstaller.OnStartup(Application.ExecutablePath, !updateFailed) == UpdateStartup.RollbackStarted)
+                    if (UpdateInstaller.OnStartup(!updateFailed) == UpdateStartup.RollbackStarted)
                         return;
 
                     try
@@ -142,6 +142,7 @@ namespace TempPulse
                         Application.SetCompatibleTextRenderingDefault(false);
                     }
 
+                    UpdateInstaller.GuardUiExceptions();
                     using (var ctx = new TempPulseAppContext(forceMinimized))
                     {
                         Application.Run(ctx);

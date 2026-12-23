@@ -60,6 +60,7 @@ static class UpdaterChecks
 
     static readonly byte[] Old = FakePe(1), New = FakePe(77);
     static readonly string OldSha = Sha(Old), NewSha = Sha(New);
+    const int CrashCode = unchecked((int)0xE0434352);
     static string _root;
     static int _n;
 
@@ -149,7 +150,8 @@ static class UpdaterChecks
         Check(UpdateJournal.Parse("") == null && UpdateJournal.Parse("vitals-update=1\nold=x\nnew=y\nstarts=0") == null &&
             UpdateJournal.Parse(new UpdateJournal { OldSha = OldSha, NewSha = NewSha }.Format().Replace("starts=0", "starts=-1")) == null, "damaged journal is refused");
         string src = File.ReadAllText(Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "UpdateChecker.cs"));
-        Check(!src.Contains("cmd.exe") && !src.Contains(".cmd\""), "no command script is written or started");
+        src += File.ReadAllText(Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "UpdateInstaller.cs"));
+        Check(!src.Contains("\"cmd") && !src.Contains(".cmd\""), "no command script is written or started");
     }
 
     static void Success()
@@ -175,7 +177,7 @@ static class UpdaterChecks
     static void FailedStart()
     {
         UpdatePaths p = Staged();
-        var h = new Host { OnLaunch = (e, a) => new Child { Exit = () => unchecked((int)0xE0434352) } };
+        var h = new Host { OnLaunch = (e, a) => new Child { Exit = () => CrashCode } };
         Check(Apply(p, h) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "a crashing new version is rolled back at once");
         Check(h.Launches.Count == 2 && h.Launches[1] == "Vitals.exe|--update-failed=launch", "the old version opens with the reason");
         Check(Start(p, false, null) == UpdateStartup.Normal && OnlyTarget(p), "the old version removes the leftovers");
@@ -203,6 +205,21 @@ static class UpdaterChecks
         h = new Host { OnLaunch = (e, a) => new Child { Exit = () => 0 } };
         Check(Apply(p, h) == UpdateInstaller.ExitOk && Is(p.Target, New) && File.Exists(p.Journal) && Is(p.Backup, Old),
             "a deliberate exit is not a crash and keeps the backup");
+
+        // Ended by the user or by Windows: task manager, Process.Kill, sign-out, console close.
+        foreach (int code in new[] { 1, -1, 0x40010004, unchecked((int)0xC000013A), unchecked((int)0xC000026B) })
+        {
+            p = Staged();
+            h = new Host { OnLaunch = (e, a) => new Child { Exit = () => code } };
+            Check(Apply(p, h) == UpdateInstaller.ExitOk && Is(p.Target, New) && Is(p.Backup, Old) && File.Exists(p.Journal),
+                "ending a slow new version is not a crash (exit code " + code.ToString("X") + ")");
+        }
+        foreach (int code in new[] { unchecked((int)0xC0000005), unchecked((int)0xC0000409), unchecked((int)0xE0434352), unchecked((int)0x80131623) })
+        {
+            p = Staged();
+            h = new Host { OnLaunch = (e, a) => new Child { Exit = () => code } };
+            Check(Apply(p, h) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "a crash rolls back at once (exit code " + code.ToString("X") + ")");
+        }
     }
 
     static void NotApplied()
@@ -261,6 +278,16 @@ static class UpdaterChecks
         p = Staged();
         h = new Host { OnParentWait = () => File.WriteAllBytes(p.Target, FakePe(9)) };
         Check(Apply(p, h) == UpdateInstaller.ExitNotApplied && Is(p.Target, FakePe(9)), "an EXE replaced by the user meanwhile is not overwritten");
+
+        // The old version was opened again before the helper got the lock, and tidied the update away.
+        p = Staged();
+        h = new Host { OnParentWait = () => UpdateInstaller.Confirm(p), OnLaunch = (e, a) => new Child { Exit = () => CrashCode } };
+        Check(Apply(p, h) == UpdateInstaller.ExitNotApplied && Is(p.Target, Old), "without its journal the helper never swaps");
+
+        p = Staged();
+        File.SetAttributes(p.Target, FileAttributes.ReadOnly);
+        Check(!UpdateInstaller.IsInstallWritable(p.Target), "a read-only EXE is refused before the download");
+        File.SetAttributes(p.Target, FileAttributes.Normal);
 
         p = Staged();
         UpdateInstaller.WriteJournal(p, new UpdateJournal { OldSha = OldSha, NewSha = NewSha });
@@ -329,7 +356,7 @@ static class UpdaterChecks
                 if (s == "launched") armed = true;
                 if (armed && s == step) { cut = true; throw new Interrupted(); }
             };
-            try { Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => 1 } }); } catch (Interrupted) { }
+            try { Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => CrashCode } }); } catch (Interrupted) { }
             UpdateInstaller.StepHook = null;
             Check(cut && Whole(p) && (Is(p.Target, Old) || Is(p.Backup, Old)), "a rollback cut after " + step + " leaves a complete EXE and the old version");
             for (int i = 0; i < 5 && !Is(p.Target, Old); i++) Start(p, true, new Host());
@@ -340,7 +367,7 @@ static class UpdaterChecks
 
         UpdatePaths q = Staged();
         FileStream held = null;
-        var h = new Host { OnLaunch = (e, a) => { held = new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => 1 }; } };
+        var h = new Host { OnLaunch = (e, a) => { held = new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => CrashCode }; } };
         Check(Apply(q, h) == UpdateInstaller.ExitRollbackFailed && Is(q.Target, New) && Is(q.Backup, Old) && File.Exists(q.Journal) &&
             h.Launches.Last() == "Vitals.exe|--update-failed=rollback", "a blocked rollback keeps the backup and says so");
         held.Dispose();
@@ -365,6 +392,25 @@ static class UpdaterChecks
         File.WriteAllText(p.Journal, "damaged");
         Check(Start(p, true, null) == UpdateStartup.Normal && Is(p.Backup, Old), "a damaged journal does not stop the start or drop the backup");
 
+        // Someone else holds the lock: the app must still open instead of handing over to a helper that cannot work.
+        p = Staged();
+        Apply(p, new Host { OnLaunch = (e, a) => new Child() });
+        for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(p, true, null);
+        using (UpdateInstaller.AcquireLock(p, 1, null))
+        {
+            Check(Start(p, true, null) == UpdateStartup.Normal, "without the update lock the app opens instead of asking for a rollback");
+            var busy = new Host();
+            Check(UpdateInstaller.RunRecover(p, busy) == UpdateInstaller.ExitNotApplied && busy.Launches.Single() == "Vitals.exe|--update-failed=rollback",
+                "a recovery that cannot work opens the installed version with a message");
+        }
+        Check(Start(p, true, new Host()) == UpdateStartup.RollbackStarted && Is(p.Target, Old), "the rollback follows once the lock is free");
+
+        // Running the backup by hand restores even when the journal is damaged.
+        p = Staged();
+        Apply(p, new Host { OnLaunch = (e, a) => new Child() });
+        File.WriteAllText(p.Journal, "damaged");
+        Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "the backup restores with a damaged journal");
+
         // Running the backup by hand when there is nothing to undo.
         p = Staged();
         var h = new Host();
@@ -380,11 +426,11 @@ static class UpdaterChecks
         string[] names = { "Vitals.exe.new", "Vitals.exe.old", "notlar.txt", "Vitals 2.exe", "Vitals 2.update-backup.exe", "Vitals 2.update-journal", "vitals_update_1.cmd" };
         foreach (string n in names) File.WriteAllText(Path.Combine(dir, n), n);
         UpdateInstaller.Stage(p, New, NewSha);
-        Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => 1 } });
+        Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => CrashCode } });
         Start(p, false, null);
         Check(Eventually(() => Directory.GetFiles(dir).Length == names.Length + 1) && Is(p.Target, Old), "update and rollback remove only their own files");
         Check(names.All(n => File.ReadAllText(Path.Combine(dir, n)) == n), "files of others are unchanged");
-        Check(UpdateInstaller.IsFolderWritable(p.Target) && !UpdateInstaller.IsFolderWritable(Path.Combine(dir, "yok", "Vitals.exe")) &&
+        Check(UpdateInstaller.IsInstallWritable(p.Target) && !UpdateInstaller.IsInstallWritable(Path.Combine(dir, "yok", "Vitals.exe")) &&
             Directory.GetFiles(dir).Length == names.Length + 1, "the write test leaves nothing behind");
     }
 
@@ -396,7 +442,7 @@ static class UpdaterChecks
         string[] reasons = { "locked", "timeout", "launch", "io", "rollback" };
         Check(reasons.Select(r => UpdateInstaller.FailureMessage(r, false)).Distinct().Count() == 5 && reasons.Select(r => UpdateInstaller.FailureMessage(r, true)).Distinct().Count() == 5,
             "every reason has its own text in both languages");
-        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.FolderNotWritable, "", 0, false).Contains("yazılamıyor") &&
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.FolderNotWritable, "", 0, false).Contains("yazmaya kapalı") &&
             UpdateChecker.FormatStatusMessage(UpdateStatusKind.ApplyFailed, "", 0, true).Contains("unchanged"), "status texts");
     }
 }
