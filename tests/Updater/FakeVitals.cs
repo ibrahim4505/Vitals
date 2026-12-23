@@ -56,7 +56,9 @@ static class FakeVitals
         {
             if (!created) { Log("second-instance"); return; }
             Log("start " + string.Join(" ", args));
-            if (UpdateInstaller.OnStartup(reason == null) == UpdateStartup.RollbackStarted) { Log("rollback-requested"); return; }
+            UpdateStartup startup = UpdateInstaller.OnStartup(reason == null);
+            if (startup == UpdateStartup.RollbackStarted) { Log("rollback-requested"); return; }
+            if (startup == UpdateStartup.RestoreBlocked) { Log("restore-blocked"); reason = "rollback"; }
 
             if (Array.IndexOf(args, "--update") >= 0)
             {

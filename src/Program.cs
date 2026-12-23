@@ -36,6 +36,17 @@ namespace TempPulse
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        private static void ShowUpdateFailure(string reason)
+        {
+            bool en = true;
+            try { en = AppSettings.Load().English; } catch { }
+            MessageBox.Show(
+                UpdateInstaller.FailureMessage(reason, en),
+                en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -69,13 +80,7 @@ namespace TempPulse
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                bool en = true;
-                try { en = AppSettings.Load().English; } catch { }
-                MessageBox.Show(
-                    UpdateInstaller.FailureMessage(updateFailedReason, en),
-                    en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
+                ShowUpdateFailure(updateFailedReason);
             }
 
             bool createdNew = false;
@@ -123,8 +128,8 @@ namespace TempPulse
                 try
                 {
                     // Restores the previous version when an unconfirmed update keeps failing to start.
-                    if (UpdateInstaller.OnStartup(!updateFailed) == UpdateStartup.RollbackStarted)
-                        return;
+                    UpdateStartup startup = UpdateInstaller.OnStartup(!updateFailed);
+                    if (startup == UpdateStartup.RollbackStarted) return;
 
                     try
                     {
@@ -142,6 +147,7 @@ namespace TempPulse
                         Application.SetCompatibleTextRenderingDefault(false);
                     }
 
+                    if (startup == UpdateStartup.RestoreBlocked) ShowUpdateFailure("rollback");
                     UpdateInstaller.GuardUiExceptions();
                     using (var ctx = new TempPulseAppContext(forceMinimized))
                     {

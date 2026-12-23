@@ -93,7 +93,7 @@ namespace TempPulse
     {
         Normal,
         RollbackStarted, // the backup was launched to restore the previous version: this process must exit
-        RestoreBlocked
+        RestoreBlocked   // the previous version should come back but cannot now: open, tell the user, confirm nothing
     }
 
     /// <summary>
@@ -114,6 +114,7 @@ namespace TempPulse
         internal const string FailedArg = "--update-failed";
 
         internal const int MaxUnconfirmedStarts = 3;
+        // Journal start counter once the new version has failed: it can never confirm itself any more.
         internal const int RestoreOwed = MaxUnconfirmedStarts + 1;
         internal const int ParentExitTimeoutMs = 120000;
         internal const int HelperReadyTimeoutMs = 30000;
@@ -130,7 +131,15 @@ namespace TempPulse
         // Tests interrupt the sequence here. Always null in the product.
         internal static Action<string> StepHook = null;
 
-        private static UpdatePaths _pending;     // set while this process runs an unconfirmed new version
+        /// <summary>This process runs an unconfirmed version and may confirm it.</summary>
+        private sealed class PendingStart
+        {
+            public UpdatePaths Paths;
+            public string OwnSha;
+            public UpdateJournal Seen; // null: the journal was damaged
+        }
+
+        private static PendingStart _pending;
         private static long _healthySince;
         private static FileStream _appLock;      // held until this process ends once an update has been handed over
 
@@ -365,6 +374,8 @@ namespace TempPulse
                 if (File.Exists(p.Target) && !SameSha(p.Target, journal.NewSha)) failure = "io"; // not ours any more
                 else
                 {
+                    // First of all: the retries below take a while, and the user may open the failed version meanwhile.
+                    MarkOwed(p, journal);
                     DeleteStrict(p.Restore);
                     WriteNew(p.Restore, File.ReadAllBytes(p.Backup));
                     Step("restore-copied");
@@ -377,12 +388,8 @@ namespace TempPulse
             if (failure != null)
             {
                 // Keep the journal and the backup: a later start or running the backup by hand can still restore.
-                // The restore is owed now, so the next normal start asks for it instead of testing this version again.
-                if (UpdateChecker.IsHex64(journal.OldSha) && UpdateChecker.IsHex64(journal.NewSha))
-                {
-                    journal.Starts = MaxUnconfirmedStarts;
-                    try { WriteJournal(p, journal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
+                // Again, in case an instance that was just opened wrote its own start in between.
+                MarkOwed(p, journal);
                 held.Dispose();
                 TryLaunch(host, p.Target, FailedArg + "=rollback");
                 return ExitRollbackFailed;
@@ -393,6 +400,14 @@ namespace TempPulse
             held.Dispose();
             TryLaunch(host, p.Target, FailedArg + "=launch");
             return ExitRolledBack;
+        }
+
+        // The next normal start asks for the restore instead of testing the failed version again.
+        private static void MarkOwed(UpdatePaths p, UpdateJournal journal)
+        {
+            if (!UpdateChecker.IsHex64(journal.OldSha) || !SameSha(p.Target, journal.NewSha)) return;
+            journal.Starts = RestoreOwed;
+            try { WriteJournal(p, journal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         private static int Abandon(UpdatePaths p, FileStream held, IUpdateHost host, string reason)
@@ -441,8 +456,11 @@ namespace TempPulse
                     if (HasLeftovers(p)) CleanInBackground(p);
                     return UpdateStartup.Normal;
                 }
-                UpdateJournal journal = ReadJournal(p);
-                if (journal != null && SameSha(p.Target, journal.OldSha))
+                // Held by a scanner is not the same as damaged: decide nothing about the update in this session.
+                UpdateJournal journal;
+                string own = TrySha(p.Target);
+                if (own == null || !TryReadJournal(p, out journal)) return UpdateStartup.Normal;
+                if (journal != null && own == journal.OldSha)
                 {
                     // Interrupted before the swap, or already rolled back. A live helper holds the lock and is left alone.
                     FileStream held = AcquireLock(p, 1, null);
@@ -456,19 +474,27 @@ namespace TempPulse
                 // Opened with a failure message while the update is still pending: the restore was blocked. This version has
                 // failed, so neither closing it nor a working UI may confirm it (KI-10).
                 if (!allowRollback) return UpdateStartup.Normal;
-                if (journal == null || !SameSha(p.Target, journal.NewSha))
+                var pending = new PendingStart { Paths = p, OwnSha = own, Seen = journal };
+                if (journal == null || own != journal.NewSha)
                 {
-                    _pending = p; // unknown version: ends when healthy
+                    _pending = pending; // damaged journal or a version copied here by hand: ends when healthy
                     return UpdateStartup.Normal;
                 }
-                if (journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha))
+                if (journal.Starts >= MaxUnconfirmedStarts)
                 {
-                    // Without the lock the restore has to wait for a later start. It stays owed: no confirmation here either.
-                    if (!CanLock(p)) return UpdateStartup.Normal;
-                    launchHelper(p, RecoverArg);
-                    return UpdateStartup.RollbackStarted;
+                    string backup = File.Exists(p.Backup) ? TrySha(p.Backup) : "";
+                    if (backup == null) return UpdateStartup.RestoreBlocked;
+                    if (backup == journal.OldSha)
+                    {
+                        // Without the lock the restore has to wait for a later start. No confirmation here either.
+                        if (!CanLock(p)) return UpdateStartup.RestoreBlocked;
+                        try { launchHelper(p, RecoverArg); }
+                        catch { return UpdateStartup.RestoreBlocked; }
+                        return UpdateStartup.RollbackStarted;
+                    }
+                    journal.Starts = MaxUnconfirmedStarts - 1; // nothing to go back to: this version may prove itself
                 }
-                _pending = p;
+                _pending = pending;
                 journal.Starts++;
                 WriteJournal(p, journal);
             }
@@ -494,8 +520,8 @@ namespace TempPulse
             System.Windows.Forms.Application.ThreadException += (s, e) =>
             {
                 AppSettings.LogError("Update.Ui", e.Exception);
-                UpdatePaths p = _pending;
-                if (p != null && File.Exists(p.Backup)) Environment.Exit(unchecked((int)UnhandledException));
+                PendingStart start = _pending;
+                if (start != null && File.Exists(start.Paths.Backup)) Environment.Exit(unchecked((int)UnhandledException));
                 // Confirmed meanwhile, or nothing to go back to: what WinForms does without a handler.
                 System.Windows.Forms.DialogResult answer;
                 using (var dlg = new System.Windows.Forms.ThreadExceptionDialog(e.Exception)) answer = dlg.ShowDialog();
@@ -506,31 +532,48 @@ namespace TempPulse
         /// <summary>After every successful UI refresh. A sensor cycle that takes long only delays the confirmation.</summary>
         internal static void OnUiRefreshed()
         {
-            UpdatePaths p = _pending;
-            if (p == null) return;
+            PendingStart start = _pending;
+            if (start == null) return;
             long now = Stopwatch.GetTimestamp();
             if (_healthySince == 0) { _healthySince = now; return; }
             if ((now - _healthySince) * 1000 / Stopwatch.Frequency < HealthyAfterMs) return;
             _pending = null;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                for (int i = 0; i < 20 && !Confirm(p); i++) Thread.Sleep(500); // a scanner may hold the journal
-                CleanInBackground(p);
+                for (int i = 0; i < 20; i++)
+                {
+                    if (Confirm(start)) { CleanInBackground(start.Paths); return; }
+                    Thread.Sleep(500); // a scanner may hold the journal
+                }
             });
         }
 
         /// <summary>The user closed the new version or restarted it as administrator: its UI was working.</summary>
         internal static void OnCleanExit()
         {
-            UpdatePaths p = _pending;
+            PendingStart start = _pending;
             _pending = null;
-            if (p != null) Confirm(p); // the files go at the next start
+            if (start != null) Confirm(start); // the files go at the next start
         }
 
-        internal static bool ConfirmPending() { return _pending != null && Confirm(_pending); }
-
-        internal static bool Confirm(UpdatePaths p)
+        internal static bool ConfirmPending()
         {
+            PendingStart start = _pending;
+            return start != null && Confirm(start);
+        }
+
+        // The journal may have changed since this process started, so it is judged again as it is now.
+        private static bool Confirm(PendingStart start)
+        {
+            UpdatePaths p = start.Paths;
+            if (!File.Exists(p.Journal)) return true;
+            UpdateJournal now;
+            if (!TryReadJournal(p, out now)) return false;
+            bool mine;
+            if (now == null || start.Seen == null) mine = now == null && start.Seen == null; // damaged then and now
+            else if (now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) mine = false; // a later update
+            else mine = start.OwnSha != now.NewSha || now.Starts <= MaxUnconfirmedStarts; // copied by hand, or not failed
+            if (!mine) return false;
             TryDelete(p.Journal);
             return !File.Exists(p.Journal);
         }
@@ -623,8 +666,16 @@ namespace TempPulse
 
         internal static UpdateJournal ReadJournal(UpdatePaths p)
         {
-            try { return UpdateJournal.Parse(File.ReadAllText(p.Journal, Encoding.ASCII)); }
-            catch { return null; }
+            UpdateJournal journal;
+            return TryReadJournal(p, out journal) ? journal : null;
+        }
+
+        /// <summary>False: could not be read now. True with null: read, but damaged.</summary>
+        private static bool TryReadJournal(UpdatePaths p, out UpdateJournal journal)
+        {
+            journal = null;
+            try { journal = UpdateJournal.Parse(File.ReadAllText(p.Journal, Encoding.ASCII)); return true; }
+            catch { return false; }
         }
 
         internal static void WriteJournal(UpdatePaths p, UpdateJournal journal)
@@ -665,12 +716,19 @@ namespace TempPulse
 
         private static bool SameSha(string path, string sha)
         {
+            string actual = TrySha(path);
+            return actual != null && string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>null when the file is missing or cannot be read now.</summary>
+        private static string TrySha(string path)
+        {
             try
             {
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-                    return string.Equals(Sha256Hex(fs), sha, StringComparison.OrdinalIgnoreCase);
+                    return Sha256Hex(fs);
             }
-            catch { return false; }
+            catch { return null; }
         }
 
         private static bool IsVerifiedExe(string path, string sha)

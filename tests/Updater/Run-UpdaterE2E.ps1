@@ -6,7 +6,7 @@ param([string]$LegacyRef = '163631c98f826ae860d86b0eb1dd71b363e0e92e', [string]$
 $ErrorActionPreference = 'Stop'
 $cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
 $undoSteps = 'restore-copied', 'restored', 'rollback-journal'
-$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked')
+$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked', 'reopened')
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
@@ -221,6 +221,17 @@ try {
         $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
         $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran' 30; Wait-Idle
         Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'blocked: opening the backup restores the old version'
+    }
+    if (Want 'reopened') {
+        # KI-10: nothing is visible while the helper retries, so the user opens Vitals again and closes it.
+        New-Install; $env:E2E_MODE = 'uithrow'; $null = Start-App '--update'
+        $null = Wait-Log 'B start'
+        $scan = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read')
+        Start-Sleep -Seconds 4; $null = Start-App
+        $ok = Wait-Log 'restore-blocked' 20; $null = Wait-Log 'helper-exit 6' 60; $null = Wait-Log 'B ran' 40; Wait-Idle; $scan.Dispose()
+        Test ($ok -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-journal')) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) 'reopened: a start during the retries keeps journal and backup'
+        $null = Start-App; $ok = Wait-Log 'A ran' 40; Wait-Idle
+        Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'reopened: the next start restores the old version'
     }
     if (Want 'manual') {
         New-Install; $env:E2E_CUT = 'swapped'; $null = Start-App '--update'
