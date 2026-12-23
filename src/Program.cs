@@ -1026,7 +1026,8 @@ namespace TempPulse
                     if (WaitForPoll(waitMs - lead)) break;
                     if (lead > 0)
                     {
-                        _engine.BeginGpuRead(lead);
+                        try { _engine.BeginGpuRead(lead); }
+                        catch (Exception ex) { AppSettings.LogError("Poll", ex); }
                         if (WaitForPoll(lead)) break;
                     }
                 }

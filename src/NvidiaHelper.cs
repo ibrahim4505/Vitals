@@ -311,11 +311,11 @@ namespace TempPulse
         /// <summary>The first start and three more failed in a row.</summary>
         public bool GaveUp { get { return _failures > MaxRestarts; } }
 
-        /// <summary>Earliest time of the next start; long.MaxValue after giving up.</summary>
+        /// <summary>Earliest time of the next start. After giving up only one try per window is left.</summary>
         public long NextStart(long now)
         {
             if (!_started) return now;
-            if (GaveUp) return long.MaxValue;
+            if (GaveUp) return _endedAt + WindowSeconds * _hz;
             // An ordinary end (the adapter went away) waits as long as the first failure.
             long at = _endedAt + DelaySeconds[Math.Max(0, Math.Min(_failures, DelaySeconds.Length) - 1)] * _hz;
             // Every start after the first one counts, whatever asked for it.
@@ -424,6 +424,7 @@ namespace TempPulse
             lock (_gate)
             {
                 if (_state != NvidiaHelperState.Ready || _hello != null || _waitingFor != 0) return false;
+                _reply = null; // nobody took it in time
                 _waitingFor = ++_seq;
                 _askedAt = Stopwatch.GetTimestamp();
                 _attentionAfter = attentionAfterMs > 0 ? _askedAt + attentionAfterMs * Stopwatch.Frequency / 1000 : long.MaxValue;
@@ -542,9 +543,13 @@ namespace TempPulse
             try
             {
                 ProcessStartInfo psi = _startInfo(s.Id);
+                try
+                {
+                    psi.EnvironmentVariables["COMPlus_gcConcurrent"] = "0"; // a small heap and no GC thread; it holds about 1 MB
+                    psi.EnvironmentVariables["COMPlus_GCHeapHardLimit"] = "1000000"; // hexadecimal: 16 MB
+                }
+                catch (ArgumentException) { psi = _startInfo(s.Id); } // both "Path" and "PATH" exist: go without, untouched
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
-                psi.EnvironmentVariables["COMPlus_gcConcurrent"] = "0"; // a small heap and no GC thread; it holds about 1 MB
-                psi.EnvironmentVariables["COMPlus_GCHeapHardLimit"] = "1000000"; // hexadecimal: 16 MB
                 psi.RedirectStandardInput = psi.RedirectStandardOutput = true;
                 Process p = Process.Start(psi);
                 if (_job != IntPtr.Zero) AssignProcessToJobObject(_job, p.Handle); // refused before Windows 8 inside another job
@@ -661,8 +666,10 @@ namespace TempPulse
             }
             _work.Set();
             EndProcess(s, ExitMs);
-            try { _thread.Join(ExitMs); } catch { }
-            if (_job != IntPtr.Zero) CloseHandle(_job); // ends whatever is still in it
+            bool joined = false;
+            try { joined = _thread.Join(ExitMs); } catch { }
+            // Ends whatever is still in it. A thread still creating a process may be about to use the handle.
+            if (joined && _job != IntPtr.Zero) CloseHandle(_job);
         }
 
         #region Job object: Windows ends the helper when Vitals ends in any way

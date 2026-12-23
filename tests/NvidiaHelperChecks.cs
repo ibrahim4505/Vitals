@@ -163,7 +163,7 @@ static class NvidiaHelperChecks
         FrameChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -184,7 +184,7 @@ static class NvidiaHelperChecks
             now += delay * hz; p.OnStart(now);
         }
         p.OnEnd(now, true);
-        Check(p.GaveUp && p.NextStart(now + 100000 * hz) == long.MaxValue, "no fourth automatic retry");
+        Check(p.GaveUp && p.NextStart(now) == now + 600 * hz, "no fourth automatic retry within 10 minutes, then one more try");
         // Signals may ask again and again: the window still holds.
         var starts = new List<long>();
         for (long t = now; t < now + 7200 * hz; t += hz / 4)
@@ -500,10 +500,13 @@ static class NvidiaHelperChecks
             var w = Stopwatch.StartNew();
             long slowest = 0;
             if (mode != "ok") Poll(e); // sends the request that crashes or hangs, unless the second one already went out
+            FieldInfo asked = typeof(NvidiaHelperClient).GetField("_askedAt", Bf);
             while (w.ElapsedMilliseconds < 3000 && e.Snapshot.Gpu.Available)
                 if (e.GpuAttention.WaitOne(3000)) { long t = w.ElapsedMilliseconds; e.ServiceGpu(); slowest = Math.Max(slowest, w.ElapsedMilliseconds - t); }
-            Check(!e.Snapshot.Gpu.Available && !e.Snapshot.GpuLoadAvailable && !e.Snapshot.GpuPowerAvailable && !e.Snapshot.VramAvailable && !e.Snapshot.GpuHotSpotAvailable && w.ElapsedMilliseconds < 1000,
-                "engine " + mode + ": old values gone within 1 s without a poll (" + w.ElapsedMilliseconds + " ms)");
+            // From the request that got no answer, whenever that was sent.
+            long since = mode == "ok" ? w.ElapsedMilliseconds : (Stopwatch.GetTimestamp() - (long)asked.GetValue(c)) * 1000 / Stopwatch.Frequency;
+            Check(!e.Snapshot.Gpu.Available && !e.Snapshot.GpuLoadAvailable && !e.Snapshot.GpuPowerAvailable && !e.Snapshot.VramAvailable && !e.Snapshot.GpuHotSpotAvailable && since < 1000,
+                "engine " + mode + ": old values gone within 1 s without a poll (" + since + " ms)");
             Check(e.Snapshot.Gpu.UnavailableReason == "GPU yeniden ba\u011Flan\u0131yor", "engine " + mode + ": says reconnecting (" + e.Snapshot.Gpu.UnavailableReason + ")");
             Check(slowest < 150, "engine " + mode + ": the sensor lock does not wait (" + slowest + " ms)");
             if (mode != "ok") return;
@@ -543,17 +546,78 @@ static class NvidiaHelperChecks
         }
     }
 
+    // Windows stops telling the power state: nothing old may stay on the screen or come back later.
+    static void EngineUnknownPower()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Check(e.Snapshot.Gpu.Available, "unknown power: ready");
+            c.TryAsk(NvidiaAsk.Core, 0); Thread.Sleep(200); // an answer is waiting
+            power = 0; Poll(e);
+            Check(e.Snapshot.Gpu.Available, "unknown power: one failed query changes nothing");
+            Thread.Sleep(1100); Poll(e);
+            Check(!e.Snapshot.Gpu.Available, "unknown power: values gone after 1 s");
+            long at;
+            Check(c.TakeReply(out at) == null, "unknown power: the waiting answer is dropped");
+        }
+    }
+
+    // The notification of a direct session disappears. Its device handle is no real one: any NVML call would end this process.
+    static void EngineGuardLost()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(null, null);
+            e.HelperFactory = () => c;
+            Set(e, "_nvmlWasActive", true); Set(e, "_nvmlInitialized", true); Set(e, "_nvmlDevice", new IntPtr(777));
+            e.Snapshot.Gpu.UpdateTemp(45, "direct");
+            lock (Get(e, "_pollDisposeLock")) typeof(NativeSensorEngine).GetMethod("PollNvml", Bf).Invoke(e, null);
+            Check(Get(e, "_helper") == c && !(bool)Get(e, "_nvmlInitialized") && !e.Snapshot.Gpu.Available, "a direct session without its notification goes to the helper");
+            // The abandoned session is not shut down in this process either.
+            int calls = 0;
+            NativeSensorEngine back = NewEngine(null, null);
+            Set(back, "_nvmlShutdownHook", new Func<int>(() => { calls++; return 0; }));
+            Set(back, "_nvmlAbandoned", 1); Set(back, "_nvidiaRemoved", true); Set(back, "_nvidiaArrived", true); Set(back, "_watchUnavailable", true);
+            lock (Get(back, "_pollDisposeLock")) typeof(NativeSensorEngine).GetMethod("ServiceNvidiaRemoval", Bf).Invoke(back, null);
+            Check(calls == 0 && (int)Get(back, "_nvmlAbandoned") == 0, "no driver call after a return without a notification");
+        }
+    }
+
+    // MSYS and npm shells pass on both "Path" and "PATH"; .NET then refuses to list the environment.
+    static void BadEnvironment()
+    {
+        int asked = 0;
+        using (var c = new NvidiaHelperClient(s =>
+        {
+            ProcessStartInfo psi = Info("ok")(s);
+            if (asked++ == 0) typeof(ProcessStartInfo).GetField("environmentVariables", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(psi, new BadVariables());
+            return psi;
+        }))
+            Check(Ready(c) && c.Starts == 1, "starts without the heap settings when the environment cannot be read");
+    }
+
+    sealed class BadVariables : System.Collections.Specialized.StringDictionary
+    {
+        public override string this[string key] { get { throw new ArgumentException("duplicate"); } set { throw new ArgumentException("duplicate"); } }
+    }
+
     // NVML does not work: the other GPU takes over, and a later loss does not touch it.
     static void EngineOther()
     {
         using (var c = new NvidiaHelperClient(Info("ok")))
         {
             NativeSensorEngine e = NewEngine(c, null);
+            Check(Ready(c), "other GPU: ready");
             Set(e, "_helperOff", true);
-            Set(e, "_nvidiaGone", true);
             e.Snapshot.Gpu.UpdateTemp(45, "other");
-            e.ServiceGpu();
-            Check(e.Snapshot.Gpu.Available && c.Starts == 0, "another GPU in use is not blanked by the NVIDIA card");
+            Set(e, "_nvidiaGone", true);
+            using (Process p = Process.GetProcessById(c.ProcessId)) p.Kill();
+            Check(c.Attention.WaitOne(2000), "other GPU: the end is signalled");
+            for (int i = 0; i < 5; i++) { e.ServiceGpu(); e.BeginGpuRead(100); Thread.Sleep(20); }
+            Check(e.Snapshot.Gpu.Available && c.Starts == 1, "another GPU in use is not blanked by the NVIDIA card");
         }
     }
 }

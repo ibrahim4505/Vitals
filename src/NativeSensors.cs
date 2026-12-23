@@ -953,6 +953,7 @@ namespace TempPulse
         internal Func<NvidiaHelperClient> HelperFactory; // Checks only.
         private bool _helperOff;             // NVML cannot be used at all: the other GPU backends took over.
         private bool _helperGaveUpShown;
+        private bool _helperOpened;          // A new session has not been asked yet.
         private bool _helperAdapterStarted;
         private long _helperPowerUnknownSince;
         private int _helperLeadMs;           // The request of this cycle went out this long before its poll; 0 = with the poll before.
@@ -3344,6 +3345,9 @@ namespace TempPulse
                 RefreshNvidiaHandleWatches();
                 if (_nvidiaRemoved)
                 {
+                    AbandonUnreleasedNvidiaSession();
+                    // Not even nvmlShutdown without a notification in place: the helper takes over from here.
+                    if (_nvmlAbandoned > 0 && !NvidiaTargetsCovered(RunningNvidiaTargets(EnumerateDisplayAdapters()), WatchedNvidiaPaths())) _nvmlAbandoned = 0;
                     ResetForNvidiaReturn();
                     LocateNvidiaNode();
                     AppSettings.LogThermal("GPU.Return", "NVIDIA adapter back; reconnecting NVML"
@@ -3432,21 +3436,28 @@ namespace TempPulse
         {
             if (_helper != null) return false;
             EnsureNvidiaRemovalWatch();
-            var targets = new List<List<string>>();
-            foreach (DisplayAdapter a in adapters)
-                if (a.IsNvidia && a.Problem == 0) targets.Add(EnumerateAdapterInterfaces(a.InstanceId));
+            List<List<string>> targets = RunningNvidiaTargets(adapters);
             // No adapter list at all is an unknown target. A list without a running NVIDIA adapter has nothing NVML could
             // open; it still goes through the helper when a stopped one could start in the middle of the attempt.
             bool present = adapters.Count == 0 || adapters.Exists(a => a.IsNvidia);
-            bool direct = !present || targets.Count > 0 && NvidiaTargetsCovered(targets, WatchedNvidiaPaths());
+            bool direct = !present || NvidiaTargetsCovered(targets, WatchedNvidiaPaths());
             if (direct) _guardCount = 0; // counted again from the notifications of this session
             if (present) AppSettings.LogEvent("GPU.Helper", "path=" + (direct ? "direct" : "helper") + " adapters=" + targets.Count + " watches=" + WatchedNvidiaPaths().Count);
             return direct;
         }
 
-        // Each adapter needs at least one interface, and each of its interfaces a notification.
+        private static List<List<string>> RunningNvidiaTargets(List<DisplayAdapter> adapters)
+        {
+            var targets = new List<List<string>>();
+            foreach (DisplayAdapter a in adapters)
+                if (a.IsNvidia && a.Problem == 0) targets.Add(EnumerateAdapterInterfaces(a.InstanceId));
+            return targets;
+        }
+
+        // Each adapter needs at least one interface, and each of its interfaces a notification. No adapter: not covered.
         internal static bool NvidiaTargetsCovered(List<List<string>> targets, List<string> watched)
         {
+            if (targets.Count == 0) return false;
             foreach (List<string> paths in targets)
             {
                 if (paths.Count == 0) return false;
@@ -3496,7 +3507,7 @@ namespace TempPulse
                 _nvidiaGone = _nvidiaArrived = _nvidiaRemoved = _nvidiaReturnExpected = false;
                 _helper = HelperFactory != null ? HelperFactory() : new NvidiaHelperClient(null);
             }
-            if (!running && !_nvmlWasActive && !_nvidiaDeferred)
+            if (!running && !_nvmlWasActive)
             {
                 // Every NVIDIA adapter is stopped: NVML has nothing to open, as with a failed start before.
                 UseOtherGpuBackends(adapters);
@@ -3605,7 +3616,12 @@ namespace TempPulse
                 try { ApplyNvidiaReading(askedAt, power); } // the wake-up waiting times count from the read, not from now
                 finally { _nvReply = null; }
             }
-            if (!betweenPolls)
+            if (betweenPolls)
+            {
+                // A new session does not wait for the next poll: its answer comes back through GpuAttention.
+                if (_helperOpened) AskNvidiaHelper(now, power, 1);
+            }
+            else
             {
                 if (_helperLeadMs == 0) AskNvidiaHelper(now, power, 0);
                 _helperLeadMs = 0;
@@ -3618,14 +3634,16 @@ namespace TempPulse
             power = 0;
             if (_nvidiaGone || _nvidiaArrived)
             {
+                // Cleared only when seen: a signal that comes in between stays for the next look.
                 bool gone = _nvidiaGone, arrived = _nvidiaArrived;
-                _nvidiaGone = _nvidiaArrived = false;
+                if (gone) _nvidiaGone = false;
+                if (arrived) _nvidiaArrived = false;
                 if (gone) _nvidiaReturnExpected = true;
                 // An arrival without its removal: that one was missed, and the session is from before it.
                 if (gone || !_nvidiaReturnExpected) _helper.Drop("adapter", false);
                 if (arrived)
                 {
-                    if (!gone) _nvidiaReturnExpected = false;
+                    _nvidiaReturnExpected = false;
                     SetNvidiaIds(EnumerateDisplayAdapters());
                     LocateNvidiaNode();
                     _helper.OnSignal();
@@ -3667,7 +3685,16 @@ namespace TempPulse
             {
                 // One failed read must not wake a GPU that was asleep a moment ago.
                 if (_helperPowerUnknownSince == 0) { _helperPowerUnknownSince = now; LocateNvidiaNode(); }
-                if (now - _helperPowerUnknownSince < DeferredNvidiaGate.UnknownGraceSeconds * Stopwatch.Frequency) return false;
+                if (now - _helperPowerUnknownSince < DeferredNvidiaGate.UnknownGraceSeconds * Stopwatch.Frequency)
+                {
+                    _helper.DiscardPending();
+                    if (now - _helperPowerUnknownSince >= Stopwatch.Frequency)
+                    {
+                        _nvmlGpuSleeping = true;
+                        ClearGpuReadings("GPU sensör okuma hatası");
+                    }
+                    return false;
+                }
             }
             else _helperPowerUnknownSince = 0;
 
@@ -3700,7 +3727,7 @@ namespace TempPulse
                 return false;
             }
             bool first = !_nvmlWasActive;
-            _nvmlWasActive = true;
+            _nvmlWasActive = _helperOpened = true;
             _nvidiaDeferred = false;
             _gpuName = hello.Name;
             _nvmlPciBusId = hello.Bus;
@@ -3724,7 +3751,7 @@ namespace TempPulse
             if (!_nvmlFanV2Unsupported) ask |= NvidiaAsk.FanV2;
             if (!_nvmlMemTempUnsupported) ask |= NvidiaAsk.MemoryTemp;
             if (_helperWantsFan) ask |= NvidiaAsk.FanRpm;
-            if (_helper.TryAsk(ask, leadMs)) _helperOnce = 0;
+            if (_helper.TryAsk(ask, leadMs)) { _helperOnce = 0; _helperOpened = false; }
         }
 
         private int Nv(int rc)
