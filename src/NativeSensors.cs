@@ -783,6 +783,7 @@ namespace TempPulse
         private string _wmiVendor = "";
         private string _wmiModel = "";
         private bool _isDesktop;
+        private bool _isMobile;
         private bool _isIntegratedGpu;
         private long _lastHwInfoCpuTempProbeTicks;
         private long _lastHwInfoGpuProbeTicks;
@@ -1267,6 +1268,7 @@ namespace TempPulse
             catch { }
 
             _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
+            _isMobile = pcType == 2;
             _boardVendor = bbVendor ?? "";
             _wmiVendor = !string.IsNullOrEmpty(rawCsVendor) ? rawCsVendor : rawBbVendor;
             _wmiModel = !IsPlaceholderHardwareString(csModel) ? CleanDuplicatedModelSuffix(csModel) : "";
@@ -1470,15 +1472,25 @@ namespace TempPulse
 
         private void DetectCpuTdpProfile()
         {
-            string up = (_cpuName ?? "").ToUpperInvariant();
+            CpuTdpProfile(_cpuName, _isMobile, out _cpuTdpWatts, out _cpuIdleWatts);
+        }
+
+        // Watts for the load model when no measured CPU power exists. isMobile: PCSystemType reports a laptop.
+        internal static void CpuTdpProfile(string cpuName, bool isMobile, out float tdpWatts, out float idleWatts)
+        {
+            float _cpuTdpWatts, _cpuIdleWatts;
+            string up = (cpuName ?? "").ToUpperInvariant();
             // Extract actual CPU model token (e.g. "I5-11400H", "I9-13900K", "7700X", "7840HS", "258V")
             // so words like "11TH", "12TH", "13TH", "14TH", "WITH", or "8-CORE PROCESSOR" never trigger false matches.
             string[] tokens = up.Split(new[] { ' ', '\t', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
             bool tokHx = false, tokHs = false, tokH = false, tokP = false, tokU = false, tokV = false;
-            bool tokK = false, tokX3d = false, tokX = false;
+            bool tokK = false, tokX3d = false, tokX = false, tokY = false, tokLow = false;
             for (int i = 0; i < tokens.Length; i++)
             {
                 string tk = tokens[i];
+                // Ryzen AI names put the class in a token of its own: "Ryzen AI 9 HX 370".
+                if (tk == "HX") { tokHx = true; continue; }
+                if (tk == "HS") { tokHs = true; continue; }
                 if (tk.EndsWith("TH") || tk.EndsWith("-CORE") || tk == "CORE" || tk == "GEN" || tk == "WITH")
                     continue;
                 bool hasDigit = false;
@@ -1487,10 +1499,14 @@ namespace TempPulse
                     if (tk[c] >= '0' && tk[c] <= '9') { hasDigit = true; break; }
                 }
                 if (!hasDigit) continue;
+                // Core m (m3-7Y30, m3-8100Y) and the N/J low-power families (N100, i3-N305, N4020, J4125).
+                if (tk.StartsWith("M3-") || tk.StartsWith("M5-") || tk.StartsWith("M7-")) { tokY = true; continue; }
+                if (LowPowerFamilyToken(tk)) { tokLow = true; continue; }
 
                 if (tk.EndsWith("HX")) tokHx = true;
                 else if (tk.EndsWith("HS")) tokHs = true;
-                else if (tk.EndsWith("HK") || tk.EndsWith("H")) tokH = true;
+                else if (tk.EndsWith("HK") || tk.EndsWith("HQ") || tk.EndsWith("MQ") || tk.EndsWith("H")) tokH = true;
+                else if (tk.EndsWith("Y")) tokY = true;
                 else if (tk.EndsWith("P")) tokP = true;
                 else if (tk.EndsWith("U") || tk.EndsWith("G7") || tk.EndsWith("G4") || tk.EndsWith("G1")) tokU = true;
                 else if (tk.EndsWith("V")) tokV = true;
@@ -1507,6 +1523,24 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
             }
+            else if (tokY)
+            {
+                _cpuTdpWatts = 7f; _cpuIdleWatts = 2.0f;
+            }
+            else if (tokLow || up.Contains("ATOM") || (up.Contains("PENTIUM") && up.Contains("SILVER")))
+            {
+                _cpuTdpWatts = 10f; _cpuIdleWatts = 2.0f;
+            }
+            else if (up.Contains("RYZEN AI MAX"))
+            {
+                // Strix Halo: 55 W default (45-120 W configurable).
+                _cpuTdpWatts = 55f; _cpuIdleWatts = 5.0f;
+            }
+            else if (up.Contains("RYZEN AI"))
+            {
+                // Ryzen AI 300 without HX/HS: 28 W default (15-54 W configurable).
+                _cpuTdpWatts = 28f; _cpuIdleWatts = 4.5f;
+            }
             else if (tokP)
             {
                 _cpuTdpWatts = 28f; _cpuIdleWatts = 4.5f;
@@ -1518,6 +1552,10 @@ namespace TempPulse
             else if (up.Contains("ULTRA") && tokV)
             {
                 _cpuTdpWatts = 17f; _cpuIdleWatts = 3.2f;
+            }
+            else if ((up.Contains("CELERON") || up.Contains("PENTIUM")) && (isMobile || HasPlainModelNumber(tokens)))
+            {
+                _cpuTdpWatts = 15f; _cpuIdleWatts = 3.5f;
             }
             else if (up.Contains("RYZEN 9") || up.Contains("I9-") || up.Contains("ULTRA 9"))
             {
@@ -1531,6 +1569,38 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 65f; _cpuIdleWatts = 9f;
             }
+            // A laptop never runs a desktop power class, whatever its CPU name says: fall back to H class.
+            if (isMobile && _cpuTdpWatts > 55f)
+            {
+                _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
+            }
+            tdpWatts = _cpuTdpWatts; idleWatts = _cpuIdleWatts;
+        }
+
+        // Mobile Celeron/Pentium carry an all-digit model of 4+ digits (7505, 7305, 6405U is caught as U);
+        // desktop ones always have a G/J/N prefix (G6900, G7400).
+        private static bool HasPlainModelNumber(string[] tokens)
+        {
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tk = tokens[i];
+                if (tk.Length < 4) continue;
+                bool digits = true;
+                for (int c = 0; c < tk.Length && digits; c++) digits = tk[c] >= '0' && tk[c] <= '9';
+                if (digits) return true;
+            }
+            return false;
+        }
+
+        private static bool LowPowerFamilyToken(string tk)
+        {
+            int at = tk.StartsWith("N") || tk.StartsWith("J") ? 0 : -1;
+            if (at < 0)
+            {
+                int dash = tk.IndexOf("-N", StringComparison.Ordinal);
+                if (dash >= 0) at = dash + 1;
+            }
+            return at >= 0 && at + 1 < tk.Length && tk[at + 1] >= '0' && tk[at + 1] <= '9';
         }
 
         private void InitCpuPerfCounter()
