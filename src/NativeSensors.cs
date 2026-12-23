@@ -2821,7 +2821,7 @@ namespace TempPulse
         {
             if (_nvmlInitialized)
             {
-                try { nvmlShutdown(); } catch { }
+                try { CallNvmlShutdown(); } catch { }
             }
             _nvmlInitialized = false;
             _nvmlDevice = IntPtr.Zero;
@@ -2945,7 +2945,7 @@ namespace TempPulse
         internal const int CmNotifyFilterSize = 416; // sizeof(CM_NOTIFY_FILTER) on x64
         internal const int CmActionInterfaceArrival = 0, CmActionQueryRemove = 2, CmActionQueryRemoveFailed = 3,
             CmActionRemovePending = 4, CmActionRemoveComplete = 5;
-        private const int RemovalLockWaitMs = 10000;
+        private int _removalLockWaitMs = 10000; // Not a constant: checks shorten it.
 
         internal enum RemovalStep { None, Release, Reopen }
 
@@ -3220,7 +3220,7 @@ namespace TempPulse
             bool locked = false;
             try
             {
-                System.Threading.Monitor.TryEnter(_pollDisposeLock, RemovalLockWaitMs, ref locked);
+                System.Threading.Monitor.TryEnter(_pollDisposeLock, _removalLockWaitMs, ref locked);
                 if (locked)
                 {
                     // The poll that held the lock may have dropped this watch and reconnected NVML already.
