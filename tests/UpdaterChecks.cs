@@ -149,6 +149,10 @@ static class UpdaterChecks
         Check(j != null && j.OldSha == OldSha && j.NewSha == NewSha && j.Starts == 2, "journal round trip");
         Check(UpdateJournal.Parse("") == null && UpdateJournal.Parse("vitals-update=1\nold=x\nnew=y\nstarts=0") == null &&
             UpdateJournal.Parse(new UpdateJournal { OldSha = OldSha, NewSha = NewSha }.Format().Replace("starts=0", "starts=-1")) == null, "damaged journal is refused");
+        // run.ps1 compiles src\*.cs, the release build a fixed list: a file missing there breaks only the release.
+        string repo = Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), build = File.ReadAllText(Path.Combine(repo, "build.ps1"));
+        foreach (string f in Directory.GetFiles(Path.Combine(repo, "src"), "*.cs"))
+            Check(build.Contains("\"src\\" + Path.GetFileName(f) + "\""), "build.ps1 compiles " + Path.GetFileName(f));
         string src = File.ReadAllText(Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "UpdateChecker.cs"));
         src += File.ReadAllText(Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "UpdateInstaller.cs"));
         Check(!src.Contains("\"cmd") && !src.Contains(".cmd\""), "no command script is written or started");
