@@ -556,6 +556,7 @@ class Checks
         Check(Ec.ClevoHint("Notebook PD5x_7xHP", "Notebook") && Ec.ClevoHint("Notebook NP5x_NP6x_NP7xHNJ", "Notebook"), "Clevo PD/NP barebones keep the hint");
         Check(Ec.ClevoHint("Notebook N85_N87,HJ,HP,HK1", "Notebook"), "a Clevo variant list containing HP keeps the hint");
         Check(!Ec.ClevoHint("OMEN by HP Laptop 16-b0xxx", "HP") && !Ec.ClevoHint("Victus by HP Laptop 16-d0xxx", "HP"), "HP gaming laptops are not a Clevo hint");
+        Check(!Ec.ClevoHint("Notebook HP ProBook", "HP") && !Ec.ClevoHint("Notebook HP ProBook", "Hewlett-Packard"), "an HP board vendor outweighs a name that starts with Notebook");
 
         Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 0, 0, 0 }), "steady CPU fan with stopped GPU fan attaches");
         Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 3100, 3080, 3120 }), "two steady fans attach");
