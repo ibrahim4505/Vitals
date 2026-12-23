@@ -32,6 +32,7 @@ $sources = @(
     (Join-Path $root "src\PanelDashboardLayouts.cs"),
     (Join-Path $root "src\HardwareReport.cs"),
     (Join-Path $root "src\UpdateChecker.cs"),
+    (Join-Path $root "src\UpdateInstaller.cs"),
     (Join-Path $root "src\MiniPanelForm.cs"),
     (Join-Path $root "src\Program.cs")
 )
