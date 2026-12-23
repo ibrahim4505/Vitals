@@ -235,9 +235,13 @@ namespace TempPulse
             return msiHost && version != null && version.StartsWith("15K1IMS1.1", StringComparison.Ordinal);
         }
 
+        private bool RetriesScan { get { return _msiHost || _allowClevoHint; } }
+
         private void EndFailedScan()
         {
-            _scanComplete = !_msiHost || _scanAttempts >= 3;
+            // MSI and Clevo-hinted hosts get 3 attempts: one EC glitch or a fan crossing 0 RPM during the
+            // probe must not end detection for the whole session.
+            _scanComplete = !RetriesScan || _scanAttempts >= 3;
             if (_scanComplete && _handle != INVALID_HANDLE_VALUE)
             {
                 CloseHandle(_handle);
@@ -248,14 +252,14 @@ namespace TempPulse
         private void ScanOnce()
         {
             if (_scanComplete || _handle == INVALID_HANDLE_VALUE) return;
-            if (_msiHost)
+            if (RetriesScan)
             {
                 _scanAttempts++;
                 _lastAttachTicks = Stopwatch.GetTimestamp();
             }
             if (!AcquireEcMutex())
             {
-                if (_msiHost) EndFailedScan();
+                if (RetriesScan) EndFailedScan();
                 return;
             }
 
@@ -312,8 +316,8 @@ namespace TempPulse
                     for (int i = 0; i < ClevoProbeSamples; i++)
                     {
                         if (i > 0) Thread.Sleep(40);
-                        cS[i] = ReadClevoFanRpm(0xD0);
-                        gS[i] = ReadClevoFanRpm(0xD2);
+                        cS[i] = ReadClevoFanRpm(0xD0, true);
+                        gS[i] = ReadClevoFanRpm(0xD2, true);
                     }
                     if (ClevoProbeAccept(cS, gS))
                     {
@@ -430,8 +434,8 @@ namespace TempPulse
                 }
                 else if (_mode == EcMode.Clevo)
                 {
-                    c = ReadClevoFanRpm(0xD0);
-                    g = ReadClevoFanRpm(0xD2);
+                    c = ReadClevoFanRpm(0xD0, false);
+                    g = ReadClevoFanRpm(0xD2, false);
                     _lastReadTicks = now;
                 }
                 else if (_mode == EcMode.ThinkPad)
@@ -565,17 +569,17 @@ namespace TempPulse
             string name = (deviceName ?? "").Trim();
             string vendor = (boardVendor ?? "").Trim();
             string combined = name + " " + vendor;
+            bool notebookVendor = string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Notebook ", StringComparison.OrdinalIgnoreCase);
+            // A Clevo vendor wins before the HP scan: model variant lists ("..._HP,...") must not exclude it.
+            if (notebookVendor || combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             foreach (string token in combined.Split(new[] { ' ', '-', '_', ',', '.', '(', ')', '/' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 if (string.Equals(token, "HP", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(token, "Hewlett", StringComparison.OrdinalIgnoreCase))
                     return false;
             }
-            bool notebookVendor = string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("Notebook ", StringComparison.OrdinalIgnoreCase);
-            return notebookVendor ||
-                combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            return combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -583,10 +587,10 @@ namespace TempPulse
                 combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        internal static int DecodeClevoRpm(int raw)
+        internal static int DecodeClevoRpm(int raw, bool strict)
         {
             if (raw == 0 || raw == 0xFFFF) return 0;
-            if (raw < 200) return -1; // would be > 10 000 RPM: not a fan period
+            if (raw < 200) return strict ? -1 : 0; // > 10 000 RPM is no fan period; at runtime it has long meant stopped
             int rpm = 2156220 / raw;
             return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
         }
@@ -623,12 +627,12 @@ namespace TempPulse
             return (max - min) <= Math.Max(300L, mean / 5) ? 1 : -1;
         }
 
-        private int ReadClevoFanRpm(byte hiAddr)
+        private int ReadClevoFanRpm(byte hiAddr, bool strict)
         {
             int raw;
             if (!ReadEcWordAtomic(hiAddr, out raw))
                 return -1;
-            return DecodeClevoRpm(raw);
+            return DecodeClevoRpm(raw, strict);
         }
 
         private int ReadThinkPadFanRpm()

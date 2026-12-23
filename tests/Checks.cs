@@ -549,9 +549,13 @@ class Checks
         Check(Ec.ClevoHint("CLEVO NP50", ""), "CLEVO name keeps the Clevo hint");
         Check(Ec.ClevoHint("Excalibur G770", "CASPER"), "Excalibur keeps the Clevo hint");
 
-        Check(Ec.DecodeClevoRpm(0) == 0 && Ec.DecodeClevoRpm(0xFFFF) == 0, "Clevo stopped fan");
-        Check(Ec.DecodeClevoRpm(199) == -1 && Ec.DecodeClevoRpm(1) == -1, "Clevo raw below 200 is invalid, not a stopped fan");
-        Check(Ec.DecodeClevoRpm(431) == 5002, "Clevo period decode");
+        Check(Ec.DecodeClevoRpm(0, true) == 0 && Ec.DecodeClevoRpm(0xFFFF, true) == 0, "Clevo stopped fan");
+        Check(Ec.DecodeClevoRpm(199, true) == -1 && Ec.DecodeClevoRpm(1, true) == -1, "Clevo probe treats raw below 200 as invalid, not a stopped fan");
+        Check(Ec.DecodeClevoRpm(199, false) == 0, "Clevo runtime keeps reading raw below 200 as stopped");
+        Check(Ec.DecodeClevoRpm(431, true) == 5002 && Ec.DecodeClevoRpm(431, false) == 5002, "Clevo period decode");
+        Check(Ec.ClevoHint("Notebook PD5x_7xHP", "Notebook") && Ec.ClevoHint("Notebook NP5x_NP6x_NP7xHNJ", "Notebook"), "Clevo PD/NP barebones keep the hint");
+        Check(Ec.ClevoHint("Notebook N85_N87,HJ,HP,HK1", "Notebook"), "a Clevo variant list containing HP keeps the hint");
+        Check(!Ec.ClevoHint("OMEN by HP Laptop 16-b0xxx", "HP") && !Ec.ClevoHint("Victus by HP Laptop 16-d0xxx", "HP"), "HP gaming laptops are not a Clevo hint");
 
         Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 0, 0, 0 }), "steady CPU fan with stopped GPU fan attaches");
         Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 3100, 3080, 3120 }), "two steady fans attach");
