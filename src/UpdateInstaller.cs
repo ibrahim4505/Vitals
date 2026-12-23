@@ -317,8 +317,10 @@ namespace TempPulse
         internal static bool IsCrash(int exitCode)
         {
             uint c = unchecked((uint)exitCode);
-            if (c == 0xC000013A || c == 0xC000026B) return false; // console closed, session ending
-            return c >> 28 == 0xC || c == UnhandledException || c == 0x80131623; // NTSTATUS error, .NET exception, FailFast
+            // Console closed, session ending, process started while the session ends.
+            if (c == 0xC000013A || c == 0xC000026B || c == 0xC0000142) return false;
+            // NTSTATUS error, .NET exception, CLR error or FailFast, C++ exception.
+            return c >> 28 == 0xC || c == UnhandledException || c >> 16 == 0x8013 || c == 0xE06D7363;
         }
 
         private const uint UnhandledException = 0xE0434352;
@@ -477,8 +479,9 @@ namespace TempPulse
             System.Windows.Forms.Application.ThreadException += (s, e) =>
             {
                 AppSettings.LogError("Update.Ui", e.Exception);
-                if (_pending != null) Environment.Exit(unchecked((int)UnhandledException));
-                // Confirmed meanwhile: what WinForms does without a handler.
+                UpdatePaths p = _pending;
+                if (p != null && File.Exists(p.Backup)) Environment.Exit(unchecked((int)UnhandledException));
+                // Confirmed meanwhile, or nothing to go back to: what WinForms does without a handler.
                 System.Windows.Forms.DialogResult answer;
                 using (var dlg = new System.Windows.Forms.ThreadExceptionDialog(e.Exception)) answer = dlg.ShowDialog();
                 if (answer == System.Windows.Forms.DialogResult.Abort) { System.Windows.Forms.Application.Exit(); Environment.Exit(0); }

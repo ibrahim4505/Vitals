@@ -34,7 +34,16 @@ function Start-App([string]$arguments = '') {
     $psi.UseShellExecute = $false
     [Diagnostics.Process]::Start($psi)
 }
-function Log-Text { if (Test-Path -LiteralPath $script:log) { [IO.File]::ReadAllText($script:log) } else { '' } }
+# The app may be writing: share the file.
+function Log-Text {
+    if (-not (Test-Path -LiteralPath $script:log)) { return '' }
+    for ($i = 0; ; $i++) {
+        try {
+            $r = New-Object IO.StreamReader ([IO.File]::Open($script:log, 'Open', 'Read', 'ReadWrite'))
+            try { return $r.ReadToEnd() } finally { $r.Dispose() }
+        } catch { if ($i -ge 50) { throw }; Start-Sleep -Milliseconds 20 }
+    }
+}
 function Wait-Log([string]$pattern, [int]$seconds = 60) {
     $c = [Diagnostics.Stopwatch]::StartNew()
     while ($c.Elapsed.TotalSeconds -lt $seconds) { if ((Log-Text) -match $pattern) { return $true }; Start-Sleep -Milliseconds 100 }

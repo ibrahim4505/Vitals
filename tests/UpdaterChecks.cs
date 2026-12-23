@@ -207,14 +207,14 @@ static class UpdaterChecks
             "a deliberate exit is not a crash and keeps the backup");
 
         // Ended by the user or by Windows: task manager, Process.Kill, sign-out, console close.
-        foreach (int code in new[] { 1, -1, 0x40010004, unchecked((int)0xC000013A), unchecked((int)0xC000026B) })
+        foreach (int code in new[] { 1, -1, 0x40010004, unchecked((int)0xC000013A), unchecked((int)0xC000026B), unchecked((int)0xC0000142) })
         {
             p = Staged();
             h = new Host { OnLaunch = (e, a) => new Child { Exit = () => code } };
             Check(Apply(p, h) == UpdateInstaller.ExitOk && Is(p.Target, New) && Is(p.Backup, Old) && File.Exists(p.Journal),
                 "ending a slow new version is not a crash (exit code " + code.ToString("X") + ")");
         }
-        foreach (int code in new[] { unchecked((int)0xC0000005), unchecked((int)0xC0000409), unchecked((int)0xE0434352), unchecked((int)0x80131623) })
+        foreach (int code in new[] { unchecked((int)0xC0000005), unchecked((int)0xC0000409), unchecked((int)0xE0434352), unchecked((int)0x80131623), unchecked((int)0x80131506), unchecked((int)0xE06D7363) })
         {
             p = Staged();
             h = new Host { OnLaunch = (e, a) => new Child { Exit = () => code } };
