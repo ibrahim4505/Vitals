@@ -1894,6 +1894,17 @@ class Checks
             Check(!NativeSensorEngine.ShouldRetryRemovalWatch(true, false, 100000, 95001, 1000) && !NativeSensorEngine.ShouldRetryRemovalWatch(true, true, 100000, 0, 1000) &&
                 !NativeSensorEngine.ShouldRetryRemovalWatch(false, false, 100000, 0, 1000), "at most every 5 s, and only while NVML has no watch");
 
+            // The poll really makes that attempt. Registers a notification only; no NVIDIA call.
+            engine = make(150);
+            opened.Add(watchFile(engine));
+            ((System.Collections.IDictionary)get(engine, "_nvidiaWatches")).Clear();
+            Check(!(bool)t.GetMethod("ServiceNvidiaRemoval", bf).Invoke(engine, null) && get(engine, "_cmCallback") != null, "the poll retries a missing watch");
+            t.GetMethod("StopNvidiaRemovalWatch", bf).Invoke(engine, new object[] { true });
+            string init = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "NativeSensors.cs"));
+            init = init.Substring(init.IndexOf("private void InitNvml()", StringComparison.Ordinal));
+            int firstWatch = init.IndexOf("EnsureNvidiaRemovalWatch();", StringComparison.Ordinal);
+            Check(firstWatch > 0 && firstWatch < init.IndexOf("nvmlInit_v2()", StringComparison.Ordinal), "the watch exists before the first NVML call");
+
             // Exit: the driver must be released while removals are still noticed.
             engine = make(150);
             opened.Add(watchFile(engine));
