@@ -375,7 +375,7 @@ namespace TempPulse
 
             if (_settings.TrayShowCpu)
             {
-                string txt = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
+                string txt = snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°") : "--";
                 Color col = snap.Cpu.Available ? th.GetTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
                 float ratio = snap.Cpu.Available ? Math.Max(0f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(25f, warn - 25f))) : 0f;
                 x = DrawChip(g, "CPU", CpuAccent, txt, col, ratio, x, height, 28, ref hasItem, draw);
@@ -407,7 +407,7 @@ namespace TempPulse
 
             if (!hasItem)
             {
-                string txt = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
+                string txt = snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°") : "--";
                 Color col = snap.Cpu.Available ? th.GetTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
                 float ratio = snap.Cpu.Available ? Math.Max(0f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(25f, warn - 25f))) : 0f;
                 x = DrawChip(g, "CPU", CpuAccent, txt, col, ratio, x, height, 28, ref hasItem, draw);

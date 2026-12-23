@@ -361,6 +361,18 @@ namespace TempPulse
             return source == CpuTempSource.ThermalZone || source == CpuTempSource.AcpiWmi;
         }
 
+        // CPU temperature for display: "~" marks an approximate (ACPI thermal zone) value.
+        internal static string Format(SystemSnapshot s, string format)
+        {
+            return (IsApproximate(s.CpuTempSource) ? "~" : "") + string.Format(format, s.Cpu.CurrentC);
+        }
+
+        // Suffix for a CPU title where the value itself is drawn elsewhere: " · ~ACPI" for an approximate value.
+        internal static string TitleTag(SystemSnapshot s)
+        {
+            return s.Cpu != null && s.Cpu.Available && IsApproximate(s.CpuTempSource) ? " · ~ACPI" : "";
+        }
+
         // Fixed English labels for the hardware report.
         internal static string ReportLabel(CpuTempSource source)
         {
@@ -377,40 +389,55 @@ namespace TempPulse
         }
     }
 
-    // Keeps one glitching read from switching the CPU temperature source (which restarts its statistics).
+    // Decides which CPU temperature source owns the statistics (min/avg/max, history). Every reading is shown;
+    // only readings from the committed source are recorded. Another source takes over once the committed one
+    // has been absent for ConfirmSeconds while other sources answer, so a short glitch (a failed HWiNFO read
+    // is retried only after 3 s) does not wipe the statistics.
     internal sealed class CpuTempSourceGate
     {
-        internal const int ConfirmReads = 3;
+        internal const double ConfirmSeconds = 5.0;
         private CpuTempSource _committed;
-        private CpuTempSource _pending;
-        private int _pendingCount;
+        private bool _pending;
+        private long _pendingSinceTicks;
 
         internal CpuTempSource Committed { get { return _committed; } }
 
-        // Returns true when this reading should be shown and recorded; false while a new source is still unconfirmed.
-        internal bool Accept(CpuTempSource source)
+        // Returns true when this reading belongs to the statistics.
+        internal bool Accept(CpuTempSource source, long nowTicks, long ticksPerSecond)
         {
             if (_committed == CpuTempSource.None || source == _committed)
             {
                 _committed = source;
-                _pending = CpuTempSource.None;
-                _pendingCount = 0;
+                _pending = false;
                 return true;
             }
-            if (source == _pending) _pendingCount++;
-            else { _pending = source; _pendingCount = 1; }
-            if (_pendingCount < ConfirmReads) return false;
+            // Any reading from another source, whichever it is, continues the same takeover window.
+            if (!_pending)
+            {
+                _pending = true;
+                _pendingSinceTicks = nowTicks;
+            }
+            if (nowTicks - _pendingSinceTicks < (long)(ConfirmSeconds * ticksPerSecond)) return false;
             _committed = source;
-            _pending = CpuTempSource.None;
-            _pendingCount = 0;
+            _pending = false;
             return true;
         }
 
-        // No source could be read. The committed source stays, so its statistics survive a short gap.
-        internal void Miss()
+        internal static void Apply(SystemSnapshot s, CpuTempSourceGate gate, bool ok, float tempC, CpuTempSource source,
+            string subtitle, long nowTicks, long ticksPerSecond)
         {
-            _pending = CpuTempSource.None;
-            _pendingCount = 0;
+            if (!ok)
+            {
+                // The committed source stays, so its statistics survive a gap with no reading at all.
+                s.Cpu.SetUnavailable("Termal sensör okunamadı");
+                s.CpuTempSource = CpuTempSource.None;
+                return;
+            }
+            s.CpuTempSource = source;
+            if (gate.Accept(source, nowTicks, ticksPerSecond))
+                s.Cpu.UpdateTemp(tempC, subtitle, (int)source);
+            else
+                s.Cpu.ShowTemp(tempC, subtitle);
         }
     }
 
@@ -495,21 +522,48 @@ namespace TempPulse
             bool sourceChanged;
             lock (_sync)
             {
-                sourceChanged = _tempCount > 0 && sourceKey != _sourceKey;
+                sourceChanged = _hasSourceKey && sourceKey != _sourceKey;
                 _sourceKey = sourceKey;
+                _hasSourceKey = true;
                 if (sourceChanged)
                 {
                     _minC = float.MaxValue;
                     _maxC = float.MinValue;
                     _tempSum = 0.0;
                     _tempCount = 0;
+                    History.Clear();
                 }
+                _available = true;
+                _unavailableReason = null;
+                _currentC = tempC;
+                if (tempC < _minC) _minC = tempC;
+                if (tempC > _maxC) _maxC = tempC;
+                _tempSum += tempC;
+                _tempCount++;
+                _subtitle = subtitle;
             }
-            if (sourceChanged) History.Clear();
-            UpdateTemp(tempC, subtitle);
+            History.Push(tempC);
+        }
+
+        // Shows a reading without adding it to min/avg/max or history (a source that does not own the statistics).
+        public void ShowTemp(float tempC, string subtitle)
+        {
+            if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+            {
+                SetUnavailable("Termal sensör okunamadı");
+                return;
+            }
+            lock (_sync)
+            {
+                _available = true;
+                _unavailableReason = null;
+                _currentC = tempC;
+                _subtitle = subtitle;
+            }
         }
 
         private int _sourceKey;
+        private bool _hasSourceKey;
 
         public void UpdateTemp(float tempC, string subtitle)
         {
@@ -1058,26 +1112,11 @@ namespace TempPulse
                 // 4. CPU Temperature
                 float cpuTemp;
                 CpuTempSource cpuTempSource;
-                if (ReadCpuTemperature(out cpuTemp, out cpuTempSource))
-                {
-                    // A new source must hold for a few reads before it replaces the old one and restarts the
-                    // statistics; until then the last value of the old source stays on screen.
-                    if (_cpuTempSourceGate.Accept(cpuTempSource))
-                    {
-                        string sub = string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
-                            Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent);
-                        if (CpuTempSources.IsApproximate(cpuTempSource))
-                            sub += "  •  " + UiText.Get("ACPI (yaklaşık)");
-                        Snapshot.Cpu.UpdateTemp(cpuTemp, sub, (int)cpuTempSource);
-                        Snapshot.CpuTempSource = cpuTempSource;
-                    }
-                }
-                else
-                {
-                    _cpuTempSourceGate.Miss();
-                    Snapshot.Cpu.SetUnavailable("Termal sensör okunamadı");
-                    Snapshot.CpuTempSource = CpuTempSource.None;
-                }
+                bool cpuTempOk = ReadCpuTemperature(out cpuTemp, out cpuTempSource);
+                string cpuSub = cpuTempOk ? string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
+                    Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent) : null;
+                CpuTempSourceGate.Apply(Snapshot, _cpuTempSourceGate, cpuTempOk, cpuTemp, cpuTempSource, cpuSub,
+                    Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 
                 // 5. SSD / NVMe Temperatures (poll at most once every 10 seconds to keep main loop <1ms)
                 long nowTicks = Stopwatch.GetTimestamp();

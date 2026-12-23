@@ -682,7 +682,7 @@ namespace TempPulse
 
             // Line 2: Thermal & memory peaks
             var parts = new System.Collections.Generic.List<string>(5);
-            if (s.HasCpuTemp) parts.Add(string.Format("CPU {0:0}°/{1:0}°", s.CpuAvgC, s.CpuMaxC));
+            if (s.HasCpuTemp) parts.Add(string.Format(s.CpuTempApproximate ? "CPU ~{0:0}°/~{1:0}°" : "CPU {0:0}°/{1:0}°", s.CpuAvgC, s.CpuMaxC));
             if (s.HasGpuTemp) parts.Add(string.Format("GPU {0:0}°/{1:0}°", s.GpuAvgC, s.GpuMaxC) + (s.HasGpuHotSpot ? string.Format(" (HS {0:0}°)", s.GpuHotSpotMaxC) : ""));
             if (s.HasVram) parts.Add(string.Format("VRAM {0:0.0} GB", s.MaxVramGb));
             if (s.HasRam) parts.Add(string.Format("RAM {0:0.0} GB", s.MaxRamGb));

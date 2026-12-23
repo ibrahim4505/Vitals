@@ -97,7 +97,11 @@ namespace TempPulse
             public double CpuTempSum;
             public int CpuTempCount;
             public float CpuTempMax;
-            public CpuTempSource CpuTempSourceSeen;
+            // ACPI thermal zone readings are kept apart from package-sensor readings and used only when no
+            // package reading exists in the session.
+            public double CpuApproxSum;
+            public int CpuApproxCount;
+            public float CpuApproxMax;
 
             public double GpuTempSum;
             public int GpuTempCount;
@@ -124,7 +128,8 @@ namespace TempPulse
                 Array.Clear(FtHist, 0, FtHist.Length);
                 FtTotalSamples = 0;
                 FtSumMs = 0.0;
-                CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f; CpuTempSourceSeen = CpuTempSource.None;
+                CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                CpuApproxSum = 0.0; CpuApproxCount = 0; CpuApproxMax = 0f;
                 GpuTempSum = 0.0; GpuTempCount = 0; GpuTempMax = 0f;
                 HasGpuHotSpot = false; GpuHotSpotMax = 0f;
                 HasVram = false; VramMaxGb = 0f;
@@ -159,15 +164,19 @@ namespace TempPulse
 
                 if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
                 {
-                    // Average and peak describe one sensor: a source change starts them again.
-                    if (CpuTempCount > 0 && snap.CpuTempSource != CpuTempSourceSeen)
+                    float c = snap.Cpu.CurrentC;
+                    if (CpuTempSources.IsApproximate(snap.CpuTempSource))
                     {
-                        CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                        CpuApproxSum += c;
+                        CpuApproxCount++;
+                        if (c > CpuApproxMax) CpuApproxMax = c;
                     }
-                    CpuTempSourceSeen = snap.CpuTempSource;
-                    CpuTempSum += snap.Cpu.CurrentC;
-                    CpuTempCount++;
-                    if (snap.Cpu.CurrentC > CpuTempMax) CpuTempMax = snap.Cpu.CurrentC;
+                    else
+                    {
+                        CpuTempSum += c;
+                        CpuTempCount++;
+                        if (c > CpuTempMax) CpuTempMax = c;
+                    }
                 }
                 if (snap.Gpu != null && snap.Gpu.Available && snap.Gpu.CurrentC > 1f)
                 {
@@ -234,10 +243,11 @@ namespace TempPulse
                     AvgFps = avgFps,
                     OnePercentLowFps = low1,
                     PointOnePercentLowFps = low01,
-                    HasCpuTemp = CpuTempCount > 0,
-                    CpuTempApproximate = CpuTempCount > 0 && CpuTempSources.IsApproximate(CpuTempSourceSeen),
-                    CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount) : 0f,
-                    CpuMaxC = CpuTempMax,
+                    HasCpuTemp = CpuTempCount > 0 || CpuApproxCount > 0,
+                    CpuTempApproximate = CpuTempCount == 0 && CpuApproxCount > 0,
+                    CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount)
+                        : CpuApproxCount > 0 ? (float)(CpuApproxSum / CpuApproxCount) : 0f,
+                    CpuMaxC = CpuTempCount > 0 ? CpuTempMax : CpuApproxMax,
                     HasGpuTemp = GpuTempCount > 0,
                     GpuAvgC = GpuTempCount > 0 ? (float)(GpuTempSum / GpuTempCount) : 0f,
                     GpuMaxC = GpuTempMax,
