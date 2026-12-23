@@ -235,6 +235,9 @@ namespace TempPulse
                 float p999Ms = PercentileMs(0.999);
                 int low1 = p99Ms > 0.1f ? Math.Min(avgFps, Math.Max(1, (int)Math.Round(1000.0 / p99Ms))) : 0;
                 int low01 = p999Ms > 0.1f ? Math.Min(low1 > 0 ? low1 : avgFps, Math.Max(1, (int)Math.Round(1000.0 / p999Ms))) : 0;
+                // Package readings describe the session only when they cover at least half of it; a few seconds
+                // of HWiNFO at the end of an ACPI session must not stand in for the whole session.
+                bool usePackage = CpuTempCount > 0 && CpuTempCount >= CpuApproxCount;
 
                 return new GameSessionSummary
                 {
@@ -244,10 +247,10 @@ namespace TempPulse
                     OnePercentLowFps = low1,
                     PointOnePercentLowFps = low01,
                     HasCpuTemp = CpuTempCount > 0 || CpuApproxCount > 0,
-                    CpuTempApproximate = CpuTempCount == 0 && CpuApproxCount > 0,
-                    CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount)
+                    CpuTempApproximate = !usePackage && CpuApproxCount > 0,
+                    CpuAvgC = usePackage ? (float)(CpuTempSum / CpuTempCount)
                         : CpuApproxCount > 0 ? (float)(CpuApproxSum / CpuApproxCount) : 0f,
-                    CpuMaxC = CpuTempCount > 0 ? CpuTempMax : CpuApproxMax,
+                    CpuMaxC = usePackage ? CpuTempMax : CpuApproxMax,
                     HasGpuTemp = GpuTempCount > 0,
                     GpuAvgC = GpuTempCount > 0 ? (float)(GpuTempSum / GpuTempCount) : 0f,
                     GpuMaxC = GpuTempMax,

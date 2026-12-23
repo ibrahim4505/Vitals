@@ -367,10 +367,10 @@ namespace TempPulse
             return (IsApproximate(s.CpuTempSource) ? "~" : "") + string.Format(format, s.Cpu.CurrentC);
         }
 
-        // Suffix for a CPU title where the value itself is drawn elsewhere: " · ~ACPI" for an approximate value.
-        internal static string TitleTag(SystemSnapshot s)
+        // For draw helpers that format the temperature themselves: true when the value needs the "~" marker.
+        internal static bool IsMarked(SystemSnapshot s)
         {
-            return s.Cpu != null && s.Cpu.Available && IsApproximate(s.CpuTempSource) ? " · ~ACPI" : "";
+            return s.Cpu != null && s.Cpu.Available && IsApproximate(s.CpuTempSource);
         }
 
         // Fixed English labels for the hardware report.
@@ -396,7 +396,18 @@ namespace TempPulse
     internal sealed class CpuTempSourceGate
     {
         internal const double ConfirmSeconds = 5.0;
+        // The failed HWiNFO/Afterburner probe is retried after 3 s, and the retry lands on a poll tick.
+        internal const double FallbackRetrySeconds = 3.0;
+        private double _confirmSeconds = ConfirmSeconds;
         private CpuTempSource _committed;
+
+        internal double ConfirmWindowSeconds { get { return _confirmSeconds; } }
+
+        // Keeps the takeover window clear of the fallback retry at slow poll intervals.
+        internal void SetPollInterval(int pollMs)
+        {
+            _confirmSeconds = Math.Max(ConfirmSeconds, FallbackRetrySeconds + 2.0 * Math.Max(0, pollMs) / 1000.0);
+        }
         private bool _pending;
         private long _pendingSinceTicks;
 
@@ -417,15 +428,27 @@ namespace TempPulse
                 _pending = true;
                 _pendingSinceTicks = nowTicks;
             }
-            if (nowTicks - _pendingSinceTicks < (long)(ConfirmSeconds * ticksPerSecond)) return false;
+            if (nowTicks - _pendingSinceTicks < (long)(_confirmSeconds * ticksPerSecond)) return false;
             _committed = source;
             _pending = false;
             return true;
         }
 
+        private long _lastPollTicks;
+
+        // The engine does not know the user's poll interval; the gap between polls (capped at the 2 s maximum
+        // setting, so a sleep/resume stall does not stretch the window) stands in for it.
+        internal void NotePoll(long nowTicks, long ticksPerSecond)
+        {
+            if (_lastPollTicks != 0 && ticksPerSecond > 0 && nowTicks > _lastPollTicks)
+                SetPollInterval((int)Math.Min(2000L, (nowTicks - _lastPollTicks) * 1000L / ticksPerSecond));
+            _lastPollTicks = nowTicks;
+        }
+
         internal static void Apply(SystemSnapshot s, CpuTempSourceGate gate, bool ok, float tempC, CpuTempSource source,
             string subtitle, long nowTicks, long ticksPerSecond)
         {
+            gate.NotePoll(nowTicks, ticksPerSecond);
             if (!ok)
             {
                 // The committed source stays, so its statistics survive a gap with no reading at all.
@@ -433,11 +456,15 @@ namespace TempPulse
                 s.CpuTempSource = CpuTempSource.None;
                 return;
             }
-            s.CpuTempSource = source;
+            // The UI reads value and source without a shared lock; order the writes so that a frame caught in
+            // between errs toward the "~" marker, never shows an approximate value unmarked.
+            bool approx = CpuTempSources.IsApproximate(source);
+            if (approx) s.CpuTempSource = source;
             if (gate.Accept(source, nowTicks, ticksPerSecond))
                 s.Cpu.UpdateTemp(tempC, subtitle, (int)source);
             else
                 s.Cpu.ShowTemp(tempC, subtitle);
+            if (!approx) s.CpuTempSource = source;
         }
     }
 

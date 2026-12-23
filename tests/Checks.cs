@@ -1738,12 +1738,25 @@ class Checks
         Check(gd.Committed == CpuTempSource.AmdPackage && sd.Cpu.MinC == 60f && sd.Cpu.MaxC == 62f, "a long gap with no reading keeps the statistics");
 
         // Screens: approximate values carry "~".
+        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "PanelDashboardLayouts.cs"));
         var sv = newSnap();
         CpuTempSourceGate.Apply(sv, new CpuTempSourceGate(), true, 45.4f, CpuTempSource.ThermalZone, "", 0, Tps);
-        Check(CpuTempSources.Format(sv, "{0:0}°C") == "~45°C" && CpuTempSources.TitleTag(sv).Contains("~ACPI"), "approximate CPU temperature is marked on screen");
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "~45°C" && CpuTempSources.IsMarked(sv), "approximate CPU temperature is marked on screen");
         sv.CpuTempSource = CpuTempSource.IntelPackage;
-        Check(CpuTempSources.Format(sv, "{0:0}°C") == "45°C" && CpuTempSources.TitleTag(sv) == "", "package CPU temperature has no marker");
-        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "PanelDashboardLayouts.cs"));
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "45°C" && !CpuTempSources.IsMarked(sv), "package CPU temperature has no marker");
+        int markedCalls = System.Text.RegularExpressions.Regex.Matches(panelSrc, @"CpuTempSources\.IsMarked\(snap\)").Count;
+        Check(markedCalls >= 6, "panel CPU cells that format the value themselves get the approximate flag (" + markedCalls + ")");
+        Check(System.Text.RegularExpressions.Regex.Matches(panelSrc, System.Text.RegularExpressions.Regex.Escape("(approx ? \"~\" : \"\")")).Count >= 6,
+            "panel draw helpers put the marker on the value, not only in the title");
+        string programSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "Program.cs"));
+        Check(programSrc.Contains("\"CPU (~ACPI)\""), "overheat alert names an approximate CPU temperature");
+
+        var gw = new CpuTempSourceGate();
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 5.0) < 0.001, "takeover window is 5 s at fast polling");
+        gw.NotePoll(1000, 1000); gw.NotePoll(3000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "takeover window stretches past the fallback retry at 2 s polling");
+        gw.NotePoll(60000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "a stall does not stretch the takeover window past the 2 s poll maximum");
         Check(!panelSrc.Contains("string.Format(\"{0:0}°C\", snap.Cpu.CurrentC)") && !panelSrc.Contains("string.Format(\"{0:0}°\", snap.Cpu.CurrentC)"),
             "panel layouts format the CPU temperature through the marker helper");
         string overlaySrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "OverlayForm.cs"));
@@ -1775,7 +1788,10 @@ class Checks
             gst.ObserveSample(t + 35.0, 0, null, gs);
             return gst.LastCompleted;
         };
-        var sum = runSession(90);
+        var sum = runSession(10);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && sum.CpuTempApproximate,
+            "a short package stretch does not stand in for a mostly ACPI session");
+        sum = runSession(90);
         Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 90f && Math.Abs(sum.CpuAvgC - 90f) < 0.01f && !sum.CpuTempApproximate,
             "game session keeps package readings and does not mix in a late ACPI fallback");
         sum = runSession(0);

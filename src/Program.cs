@@ -1178,7 +1178,7 @@ namespace TempPulse
 
             if (_engine.Snapshot.Cpu.Available && _engine.Snapshot.Cpu.CurrentC >= _settings.WarnThresholdC)
             {
-                hotName = "CPU";
+                hotName = CpuTempSources.IsApproximate(_engine.Snapshot.CpuTempSource) ? "CPU (~ACPI)" : "CPU";
                 hotTemp = _engine.Snapshot.Cpu.CurrentC;
             }
             if (_engine.Snapshot.Gpu.Available && _engine.Snapshot.Gpu.CurrentC >= _settings.WarnThresholdC &&
