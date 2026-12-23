@@ -956,7 +956,7 @@ namespace TempPulse
 
                             if (_settings.ShowCpuTemp)
                             {
-                                string ct = snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--";
+                                string ct = snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°") : "--";
                                 Color cc = snap.Cpu.Available ? GetVividTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
                                 x = InlineFixedLeftToken(g, ct, _fVal, cc, x, ty, S(34), S(5), draw);
                             }
@@ -1413,7 +1413,7 @@ namespace TempPulse
                             }
                             if (_settings.ShowCpuTemp)
                             {
-                                string ct = snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--";
+                                string ct = snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--";
                                 Color cc = snap.Cpu.Available ? GetVividTempColor(snap.Cpu.CurrentC, warn) : LabelColor;
                                 DrawRightShadowText(g, ct, _fVal, cc, rx - S(42), y, S(42), S(24));
                             }

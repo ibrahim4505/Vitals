@@ -13,6 +13,8 @@ namespace TempPulse
         public int OnePercentLowFps { get; set; }
         public int PointOnePercentLowFps { get; set; }
         public bool HasCpuTemp { get; set; }
+        // The CPU values came from an ACPI thermal zone, not the CPU package sensor.
+        public bool CpuTempApproximate { get; set; }
         public float CpuAvgC { get; set; }
         public float CpuMaxC { get; set; }
         public bool HasGpuTemp { get; set; }
@@ -41,7 +43,8 @@ namespace TempPulse
             sb.AppendFormat(english ? "Avg FPS: {0}  |  1% Low: {1}  |  0.1% Low: {2}" : "Ortalama FPS: {0}  |  %1 Low: {1}  |  %0.1 Low: {2}",
                 AvgFps, OnePercentLowFps > 0 ? OnePercentLowFps.ToString() : "--", PointOnePercentLowFps > 0 ? PointOnePercentLowFps.ToString() : "--").AppendLine();
             if (HasCpuTemp)
-                sb.AppendFormat(english ? "CPU Avg / Max: {0:0}°C / {1:0}°C" : "CPU Ort / Maks: {0:0}°C / {1:0}°C", CpuAvgC, CpuMaxC).AppendLine();
+                sb.AppendFormat(english ? "CPU Avg / Max: {0:0}°C / {1:0}°C" : "CPU Ort / Maks: {0:0}°C / {1:0}°C", CpuAvgC, CpuMaxC)
+                    .Append(CpuTempApproximate ? (english ? " (ACPI, approximate)" : " (ACPI, yaklaşık)") : "").AppendLine();
             if (HasGpuTemp)
             {
                 sb.AppendFormat(english ? "GPU Avg / Max: {0:0}°C / {1:0}°C" : "GPU Ort / Maks: {0:0}°C / {1:0}°C", GpuAvgC, GpuMaxC);
@@ -94,6 +97,11 @@ namespace TempPulse
             public double CpuTempSum;
             public int CpuTempCount;
             public float CpuTempMax;
+            // ACPI thermal zone readings are kept apart from package-sensor readings and used only when no
+            // package reading exists in the session.
+            public double CpuApproxSum;
+            public int CpuApproxCount;
+            public float CpuApproxMax;
 
             public double GpuTempSum;
             public int GpuTempCount;
@@ -121,6 +129,7 @@ namespace TempPulse
                 FtTotalSamples = 0;
                 FtSumMs = 0.0;
                 CpuTempSum = 0.0; CpuTempCount = 0; CpuTempMax = 0f;
+                CpuApproxSum = 0.0; CpuApproxCount = 0; CpuApproxMax = 0f;
                 GpuTempSum = 0.0; GpuTempCount = 0; GpuTempMax = 0f;
                 HasGpuHotSpot = false; GpuHotSpotMax = 0f;
                 HasVram = false; VramMaxGb = 0f;
@@ -155,9 +164,19 @@ namespace TempPulse
 
                 if (snap.Cpu != null && snap.Cpu.Available && snap.Cpu.CurrentC > 1f)
                 {
-                    CpuTempSum += snap.Cpu.CurrentC;
-                    CpuTempCount++;
-                    if (snap.Cpu.CurrentC > CpuTempMax) CpuTempMax = snap.Cpu.CurrentC;
+                    float c = snap.Cpu.CurrentC;
+                    if (CpuTempSources.IsApproximate(snap.CpuTempSource))
+                    {
+                        CpuApproxSum += c;
+                        CpuApproxCount++;
+                        if (c > CpuApproxMax) CpuApproxMax = c;
+                    }
+                    else
+                    {
+                        CpuTempSum += c;
+                        CpuTempCount++;
+                        if (c > CpuTempMax) CpuTempMax = c;
+                    }
                 }
                 if (snap.Gpu != null && snap.Gpu.Available && snap.Gpu.CurrentC > 1f)
                 {
@@ -216,6 +235,9 @@ namespace TempPulse
                 float p999Ms = PercentileMs(0.999);
                 int low1 = p99Ms > 0.1f ? Math.Min(avgFps, Math.Max(1, (int)Math.Round(1000.0 / p99Ms))) : 0;
                 int low01 = p999Ms > 0.1f ? Math.Min(low1 > 0 ? low1 : avgFps, Math.Max(1, (int)Math.Round(1000.0 / p999Ms))) : 0;
+                // Package readings describe the session only when they cover at least half of it; a few seconds
+                // of HWiNFO at the end of an ACPI session must not stand in for the whole session.
+                bool usePackage = CpuTempCount > 0 && CpuTempCount >= CpuApproxCount;
 
                 return new GameSessionSummary
                 {
@@ -224,9 +246,11 @@ namespace TempPulse
                     AvgFps = avgFps,
                     OnePercentLowFps = low1,
                     PointOnePercentLowFps = low01,
-                    HasCpuTemp = CpuTempCount > 0,
-                    CpuAvgC = CpuTempCount > 0 ? (float)(CpuTempSum / CpuTempCount) : 0f,
-                    CpuMaxC = CpuTempMax,
+                    HasCpuTemp = CpuTempCount > 0 || CpuApproxCount > 0,
+                    CpuTempApproximate = !usePackage && CpuApproxCount > 0,
+                    CpuAvgC = usePackage ? (float)(CpuTempSum / CpuTempCount)
+                        : CpuApproxCount > 0 ? (float)(CpuApproxSum / CpuApproxCount) : 0f,
+                    CpuMaxC = usePackage ? CpuTempMax : CpuApproxMax,
                     HasGpuTemp = GpuTempCount > 0,
                     GpuAvgC = GpuTempCount > 0 ? (float)(GpuTempSum / GpuTempCount) : 0f,
                     GpuMaxC = GpuTempMax,

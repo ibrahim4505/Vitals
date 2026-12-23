@@ -1122,7 +1122,7 @@ namespace TempPulse
                 string highTxt = highT >= 0f ? Math.Min(199, (int)Math.Round(highT)).ToString() : "--";
                 bool highCrit = highT >= warn;
                 float highFill = highT >= 0f ? Math.Max(0.05f, Math.Min(1f, (highT - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-                string cpuPart = snap.Cpu.Available ? string.Format("CPU {0:0}°", snap.Cpu.CurrentC) : "CPU --";
+                string cpuPart = snap.Cpu.Available ? "CPU " + CpuTempSources.Format(snap, "{0:0}°") : "CPU --";
                 string gpuPart = snap.Gpu.Available ? string.Format("GPU {0:0}°", snap.Gpu.CurrentC) : "GPU --";
                 string fpsPart = snap.Fps >= 0 ? string.Format(" | {0} FPS", snap.Fps) : "";
                 string highTip = string.Format("Vitals | {0} | {1}{2}", cpuPart, gpuPart, fpsPart);
@@ -1136,7 +1136,7 @@ namespace TempPulse
                 bool cpuCrit = snap.Cpu.Available && snap.Cpu.CurrentC >= warn;
                 float cpuFill = snap.Cpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
                 string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
-                    snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
+                    snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--",
                     snap.CpuLoadPercent,
                     snap.CpuPowerAvailable ? " | " + snap.FormatCpuPower("{0:0}W") : "");
                 UpdateTraySlot(_trayCpu, cpuTxt, "CPU", baseTxt, TrayAccentCpu, cpuFill, cpuCrit, cpuTip);
@@ -1202,7 +1202,7 @@ namespace TempPulse
 
             if (_engine.Snapshot.Cpu.Available && _engine.Snapshot.Cpu.CurrentC >= _settings.WarnThresholdC)
             {
-                hotName = "CPU";
+                hotName = CpuTempSources.IsApproximate(_engine.Snapshot.CpuTempSource) ? "CPU (~ACPI)" : "CPU";
                 hotTemp = _engine.Snapshot.Cpu.CurrentC;
             }
             if (_engine.Snapshot.Gpu.Available && _engine.Snapshot.Gpu.CurrentC >= _settings.WarnThresholdC &&

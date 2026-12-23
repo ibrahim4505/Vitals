@@ -1851,9 +1851,181 @@ class Checks
             "elevated restart waits at least 10 s for the old instance to release the mutex");
     }
 
+    // C-1/S-2: the CPU temperature must say where it came from, and statistics must not mix sources.
+    static void CpuTempSourceChecks()
+    {
+        Check(CpuTempSources.IsApproximate(CpuTempSource.ThermalZone) && CpuTempSources.IsApproximate(CpuTempSource.AcpiWmi),
+            "ACPI thermal zone CPU temperature is marked approximate");
+        Check(!CpuTempSources.IsApproximate(CpuTempSource.IntelPackage) && !CpuTempSources.IsApproximate(CpuTempSource.AmdPackage) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.HwInfo) && !CpuTempSources.IsApproximate(CpuTempSource.Afterburner) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.None), "package sensors are not marked approximate");
+        foreach (CpuTempSource src in Enum.GetValues(typeof(CpuTempSource)))
+        {
+            string label = CpuTempSources.ReportLabel(src);
+            Check(!string.IsNullOrEmpty(label) && label.IndexOf('\\') < 0 && label.IndexOf(':') < 0, "report label for CPU temperature source " + src);
+        }
+
+        var m = new SensorMetric("cpu", "CPU", "CPU");
+        for (int i = 0; i < 5; i++) m.UpdateTemp(45f + i, "", (int)CpuTempSource.IntelPackage);
+        Check(m.MinC == 45f && m.MaxC == 49f && m.History.Count == 5, "CPU statistics build up from one source");
+        m.UpdateTemp(78f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 78f && Math.Abs(m.AvgC - 78f) < 0.01f && m.History.Count == 1,
+            "a CPU temperature source change starts min/avg/max and history again");
+        m.SetUnavailable("Termal sensör okunamadı");
+        m.UpdateTemp(80f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 80f && m.History.Count == 2, "a gap in the same source keeps its statistics");
+        m.UpdateTemp(60f, "", 0);
+        Check(m.MinC == 60f && m.MaxC == 60f, "an unspecified source counts as a different source");
+
+        var snap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+        snap.Cpu.UpdateTemp(71.5f, "", (int)CpuTempSource.AcpiWmi);
+        snap.CpuTempSource = CpuTempSource.AcpiWmi;
+        string rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.AcpiWmi)) && rep.Contains("approximate"),
+            "report names an approximate CPU temperature source");
+        snap.CpuTempSource = CpuTempSource.IntelPackage;
+        rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.IntelPackage)) && !rep.Contains("approximate"),
+            "report names a package CPU temperature source");
+
+        // 2-arg UpdateTemp (GPU, drives) never resets on its own.
+        var g2 = new SensorMetric("gpu", "GPU", "GPU");
+        g2.UpdateTemp(50f, ""); g2.UpdateTemp(70f, "");
+        Check(g2.MinC == 50f && g2.MaxC == 70f && g2.History.Count == 2, "GPU and drive statistics are not affected by source tracking");
+
+        // A source change after Reset while unavailable still clears the old source's history.
+        var mr = new SensorMetric("cpu", "CPU", "CPU");
+        mr.UpdateTemp(40f, "", (int)CpuTempSource.IntelPackage);
+        mr.UpdateTemp(41f, "", (int)CpuTempSource.IntelPackage);
+        mr.SetUnavailable("Termal sensör okunamadı");
+        mr.ResetMinMax();
+        mr.UpdateTemp(60f, "", (int)CpuTempSource.AcpiWmi);
+        Check(mr.History.Count == 1 && mr.MinC == 60f, "source change after reset while unavailable clears history");
+
+        // ShowTemp shows a value without touching statistics.
+        var ms = new SensorMetric("cpu", "CPU", "CPU");
+        ms.UpdateTemp(50f, "", (int)CpuTempSource.IntelPackage);
+        ms.ShowTemp(90f, "");
+        Check(ms.Available && ms.CurrentC == 90f && ms.MaxC == 50f && ms.History.Count == 1, "a shown-only reading does not enter statistics");
+
+        // Engine sequences through CpuTempSourceGate.Apply at the default 100 ms poll (ticks = ms).
+        const long Tps = 1000;
+        Func<SystemSnapshot> newSnap = () => new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+
+        // a) HWiNFO glitch: its retry waits 3 s, the thermal zone answers meanwhile, then HWiNFO is back.
+        var sa = newSnap(); var ga = new CpuTempSourceGate(); long now = 0;
+        for (int i = 0; i < 50; i++, now += 100) CpuTempSourceGate.Apply(sa, ga, true, 70f + (i % 5), CpuTempSource.HwInfo, "", now, Tps);
+        for (int i = 0; i < 30; i++, now += 100)
+        {
+            CpuTempSourceGate.Apply(sa, ga, true, 48f, CpuTempSource.ThermalZone, "", now, Tps);
+            Check(sa.Cpu.Available && sa.Cpu.CurrentC == 48f && sa.CpuTempSource == CpuTempSource.ThermalZone,
+                "a reading from another source is shown at once with its own source");
+        }
+        Check(sa.Cpu.MinC == 70f && sa.Cpu.MaxC == 74f && sa.Cpu.History.Count == 50, "a 3 s HWiNFO glitch does not touch the statistics");
+        CpuTempSourceGate.Apply(sa, ga, true, 72f, CpuTempSource.HwInfo, "", now, Tps);
+        Check(ga.Committed == CpuTempSource.HwInfo && sa.Cpu.History.Count == 51, "statistics continue when the committed source returns");
+
+        // b) The committed source dies and two lower sources alternate: one of them takes over after the window.
+        var sb = newSnap(); var gb = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sb, gb, true, 80f, CpuTempSource.IntelPackage, "", now, Tps);
+        bool switched = false;
+        for (int i = 1; i <= 80; i++)
+        {
+            now += 100;
+            CpuTempSource alt = (i % 2 == 0) ? CpuTempSource.ThermalZone : CpuTempSource.AcpiWmi;
+            CpuTempSourceGate.Apply(sb, gb, true, 50f, alt, "", now, Tps);
+            Check(sb.Cpu.CurrentC == 50f && sb.CpuTempSource == alt, "alternating fallback sources are shown live");
+            if (gb.Committed != CpuTempSource.IntelPackage) { switched = true; Check(now >= 5000, "takeover waits for the confirmation window"); break; }
+        }
+        Check(switched && sb.Cpu.MaxC == 50f, "alternating fallback sources still take over the statistics");
+
+        // c) A lower source with misses in between still takes over, and is shown while it answers.
+        var sc = newSnap(); var gc = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sc, gc, true, 80f, CpuTempSource.IntelPackage, "", now, Tps);
+        for (int i = 1; i <= 80; i++)
+        {
+            now += 100;
+            bool ok = i % 2 == 0;
+            CpuTempSourceGate.Apply(sc, gc, ok, 55f, CpuTempSource.AcpiWmi, "", now, Tps);
+            Check(sc.Cpu.Available == ok && (ok ? sc.CpuTempSource == CpuTempSource.AcpiWmi : sc.CpuTempSource == CpuTempSource.None),
+                "misses show unavailable, readings show their value");
+        }
+        Check(gc.Committed == CpuTempSource.AcpiWmi && sc.Cpu.MaxC == 55f, "misses between readings do not block a takeover");
+
+        // d) No reading at all keeps the committed source and its statistics.
+        var sd = newSnap(); var gd = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sd, gd, true, 60f, CpuTempSource.AmdPackage, "", now, Tps);
+        for (int i = 0; i < 100; i++) { now += 100; CpuTempSourceGate.Apply(sd, gd, false, 0f, CpuTempSource.None, "", now, Tps); }
+        CpuTempSourceGate.Apply(sd, gd, true, 62f, CpuTempSource.AmdPackage, "", now, Tps);
+        Check(gd.Committed == CpuTempSource.AmdPackage && sd.Cpu.MinC == 60f && sd.Cpu.MaxC == 62f, "a long gap with no reading keeps the statistics");
+
+        // Screens: approximate values carry "~".
+        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "PanelDashboardLayouts.cs"));
+        var sv = newSnap();
+        CpuTempSourceGate.Apply(sv, new CpuTempSourceGate(), true, 45.4f, CpuTempSource.ThermalZone, "", 0, Tps);
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "~45°C" && CpuTempSources.IsMarked(sv), "approximate CPU temperature is marked on screen");
+        sv.CpuTempSource = CpuTempSource.IntelPackage;
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "45°C" && !CpuTempSources.IsMarked(sv), "package CPU temperature has no marker");
+        int markedCalls = System.Text.RegularExpressions.Regex.Matches(panelSrc, @"CpuTempSources\.IsMarked\(snap\)").Count;
+        Check(markedCalls >= 6, "panel CPU cells that format the value themselves get the approximate flag (" + markedCalls + ")");
+        Check(System.Text.RegularExpressions.Regex.Matches(panelSrc, System.Text.RegularExpressions.Regex.Escape("(approx ? \"~\" : \"\")")).Count >= 6,
+            "panel draw helpers put the marker on the value, not only in the title");
+        string programSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "Program.cs"));
+        Check(programSrc.Contains("\"CPU (~ACPI)\""), "overheat alert names an approximate CPU temperature");
+
+        var gw = new CpuTempSourceGate();
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 5.0) < 0.001, "takeover window is 5 s at fast polling");
+        gw.NotePoll(1000, 1000); gw.NotePoll(3000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "takeover window stretches past the fallback retry at 2 s polling");
+        gw.NotePoll(60000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "a stall does not stretch the takeover window past the 2 s poll maximum");
+        Check(!panelSrc.Contains("string.Format(\"{0:0}°C\", snap.Cpu.CurrentC)") && !panelSrc.Contains("string.Format(\"{0:0}°\", snap.Cpu.CurrentC)"),
+            "panel layouts format the CPU temperature through the marker helper");
+        string overlaySrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "OverlayForm.cs"));
+        Check(overlaySrc.Contains("CpuTempSources.Format(snap") && !overlaySrc.Contains("string.Format(\"{0:0}°\", snap.Cpu.CurrentC)"),
+            "the HUD formats the CPU temperature through the marker helper");
+
+        // Report: no source row before any source is known.
+        var sn = newSnap(); sn.Cpu.UpdateTemp(50f, "");
+        Check(!HardwareReport.Format(sn, new ReportState(), "--").Contains("CPU temp source") &&
+            !HardwareReport.Format(sn, new ReportState(), "--").Contains("CPU sıcaklık kaynağı"), "report omits an unknown CPU temperature source");
+
+        // Game session: package readings win over ACPI readings; ACPI only sessions are marked approximate.
+        Func<int, GameSessionSummary> runSession = acpiFrom =>
+        {
+            var gst = new GameSessionTracker();
+            var gs = newSnap();
+            double t = 0.0;
+            for (int k = 0; k < 100; k++)
+            {
+                bool acpi = k >= acpiFrom;
+                gs.Fps = 200; gs.FrameTimeMs = 5f;
+                gs.CpuTempSource = acpi ? CpuTempSource.AcpiWmi : CpuTempSource.IntelPackage;
+                gs.Cpu.UpdateTemp(acpi ? 55f : 90f, "", (int)gs.CpuTempSource);
+                gst.ObserveSample(t, 5150, "cs2", gs);
+                for (int f = 0; f < 10; f++) gst.RecordRawFrame(5150, 5f);
+                t += 0.5;
+            }
+            gs.Fps = -1; gs.FrameTimeMs = 0f;
+            gst.ObserveSample(t + 35.0, 0, null, gs);
+            return gst.LastCompleted;
+        };
+        var sum = runSession(10);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && sum.CpuTempApproximate,
+            "a short package stretch does not stand in for a mostly ACPI session");
+        sum = runSession(90);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 90f && Math.Abs(sum.CpuAvgC - 90f) < 0.01f && !sum.CpuTempApproximate,
+            "game session keeps package readings and does not mix in a late ACPI fallback");
+        sum = runSession(0);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && sum.CpuTempApproximate &&
+            sum.FormatText(true).Contains("approx") && sum.FormatText(false).Contains("yaklaşık"),
+            "game session with only ACPI readings is marked approximate");
+    }
+
     static void Main()
     {
         AdminRestartChecks();
+        CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();

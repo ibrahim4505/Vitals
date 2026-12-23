@@ -212,7 +212,12 @@ namespace TempPulse
                 else if (value.StartsWith("OK", StringComparison.Ordinal)) ok++;
                 else missing++;
             };
-            sensor(en ? "CPU temperature" : "CPU sıcaklığı", Temp(s.Cpu));
+            CpuTempSource cpuSrc = s.CpuTempSource;
+            bool cpuOk = s.Cpu != null && s.Cpu.Available;
+            sensor(en ? "CPU temperature" : "CPU sıcaklığı", cpuOk && CpuTempSources.IsApproximate(cpuSrc)
+                ? State(true, s.Cpu.CurrentC.ToString("0.#", CultureInfo.InvariantCulture) + " °C, approximate") : Temp(s.Cpu));
+            if (cpuOk && cpuSrc != CpuTempSource.None)
+                row(en ? "CPU temp source" : "CPU sıcaklık kaynağı", CpuTempSources.ReportLabel(cpuSrc));
             sensor(en ? "CPU power" : "CPU gücü", !s.CpuPowerAvailable ? State(false) :
                 s.CpuPowerEstimated ? "ESTIMATED" : State(true, s.CpuPowerFromPawnIo ? "PawnIO" : info.CpuSource));
             bool blocked = s.GpuProblemCode != 0;
