@@ -1679,6 +1679,8 @@ class Checks
         Check(!PanelClickGate.IsRecentActivation(mark + PanelClickGate.ActivationWindowMs + 1, mark) && !PanelClickGate.IsRecentActivation(mark, 0),
             "an old activation does not swallow a later click");
         Check(PanelClickGate.IsRecentActivation(int.MinValue + 50, int.MaxValue - 50), "the activation window survives TickCount wrap");
+        foreach (int tick in new[] { 0, 1, -1, int.MaxValue, int.MinValue })
+            Check(PanelClickGate.IsRecentActivation(tick, PanelClickGate.MarkTick(tick)), "activation and press in the same tick count as the activation click (tick " + tick + ")");
 
         // The panel must use the gate: fire on release only, never from OnMouseDown.
         string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(
