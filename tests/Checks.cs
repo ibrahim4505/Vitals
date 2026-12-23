@@ -1010,6 +1010,27 @@ class Checks
         }
         Check(same && noisy.LateFramesDropped == 80 && clean.LateFramesDropped == 0, "late events change only the counter, not the frame times");
 
+        // What "late" counts, one kind of extra event at a time (Orion T-10): 300 frames, an extra event after each of
+        // the last 100. The tier is compared, not the surface, and an equal timestamp is enough.
+        long step = f / 60;
+        Func<long, int, ulong, uint, long> extra = (delta, tier, surface, pid) =>
+        {
+            var x = NewFpsTracker(); long at = f; int intervals = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                at += step;
+                if (x.RecordPresentEvent(4242u, at, f, 1, 1UL) > 0f) intervals++;
+                if (i >= 200 && pid != 0) x.RecordPresentEvent(pid, at + delta, f, tier, surface);
+            }
+            Check(intervals == 299, "extra events do not cost a frame (" + delta + ", tier " + tier + ", surface " + surface + ")");
+            return x.LateFramesDropped;
+        };
+        Check(extra(0, 1, 1UL, 0u) == 0, "late: nothing without extra events");
+        Check(extra(-step / 2, 1, 1UL, 4242u) == 100 && extra(0, 1, 1UL, 4242u) == 100, "late: older and equal timestamps of the main surface");
+        Check(extra(-step / 2, 1, 2UL, 4242u) == 100 && extra(0, 1, 2UL, 4242u) == 100, "late: older and equal timestamps of a helper surface in the same stream");
+        Check(extra(step / 2, 1, 2UL, 4242u) == 0, "late: newer events of a helper surface are not counted");
+        Check(extra(-step / 2, 3, 1UL, 4242u) == 0 && extra(-step / 2, 1, 1UL, 9999u) == 0, "late: another tier or process is not counted");
+
         Check(FpsTracker.FormatLossCounters(3, 2u, 1u, true) == "late=3 events=2 rtbuffers=1", "loss counter text");
         Check(FpsTracker.FormatLossCounters(0, 0u, 0u, false) == "late=0 events=-- rtbuffers=--", "loss counter text before an ETW query");
 
@@ -1017,6 +1038,15 @@ class Checks
             FpsTrackingActive = true, EtwLossStatus = "late=3 events=2 rtbuffers=1" };
         string rep = HardwareReport.Format(s, new ReportState(), "--");
         Check(rep.Contains("late=3 events=2 rtbuffers=1"), "report shows the ETW loss counters");
+        bool language = UiText.English;
+        try
+        {
+            UiText.English = true;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("not lost game frames"), "report says what late is not (EN)");
+            UiText.English = false;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("oyun karesi kaybı değildir"), "report says what late is not (TR)");
+        }
+        finally { UiText.English = language; }
         s.FpsTrackingActive = false;
         Check(!HardwareReport.Format(s, new ReportState(), "--").Contains("rtbuffers"), "no loss counters while ETW is inactive");
     }
