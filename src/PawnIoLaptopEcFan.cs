@@ -571,20 +571,27 @@ namespace TempPulse
             string combined = name + " " + vendor;
             bool notebookVendor = string.Equals(vendor, "Notebook", StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("Notebook ", StringComparison.OrdinalIgnoreCase);
-            // A Clevo vendor wins before the HP scan: model variant lists ("..._HP,...") must not exclude it.
+            if (HasHpToken(vendor)) return false; // the board vendor says HP: no name makes it a Clevo
+            // A Clevo vendor wins before the HP scan of the name: model variant lists ("..._HP,...") must not exclude it.
             if (notebookVendor || combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            foreach (string token in combined.Split(new[] { ' ', '-', '_', ',', '.', '(', ')', '/' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (string.Equals(token, "HP", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(token, "Hewlett", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
+            if (HasHpToken(name)) return false;
             return combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Monster", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool HasHpToken(string text)
+        {
+            foreach (string token in text.Split(new[] { ' ', '-', '_', ',', '.', '(', ')', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (string.Equals(token, "HP", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(token, "Hewlett", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
 
         internal static int DecodeClevoRpm(int raw, bool strict)
