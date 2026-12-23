@@ -57,10 +57,11 @@ namespace TempPulse
             return (v & 0xFFFF) == HTCLIENT && ((v >> 16) & 0xFFFF) == WM_LBUTTONDOWN;
         }
 
-        // Never returns 0, which means "no activation pending".
+        // Never returns 0, which means "no activation pending". Tick 0 becomes the tick before it, so that a press
+        // in the same tick is not earlier than its activation.
         internal static int MarkTick(int nowTick)
         {
-            return nowTick == 0 ? 1 : nowTick;
+            return nowTick == 0 ? -1 : nowTick;
         }
 
         internal static bool IsRecentActivation(int nowTick, int markTick)
