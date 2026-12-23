@@ -1039,26 +1039,8 @@ namespace TempPulse
             // Configuration Manager only: never wakes a sleeping dGPU (WMI Win32_VideoController and
             // nvmlInit_v2 both did on an FX506HM in D3).
             List<DisplayAdapter> adapters = EnumerateDisplayAdapters();
-            _nvidiaDeferred = ShouldDeferNvidiaInit(_isDesktop, adapters);
-            if (_nvidiaDeferred)
-            {
-                // Identify the sleeping Optimus dGPU without the driver. PollNvml starts NVML and NVAPI in D0.
-                _gpuName = CleanNvidiaName(adapters[FindSingleNvidia(adapters)].Name);
-                FindNvidiaNode(adapters);
-            }
-            else
-            {
-                InitNvml();
-                if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
-                {
-                    InitNonNvmlGpuBackends(adapters);
-                }
-                else
-                {
-                    if (!_isDesktop) FindNvidiaNode(adapters);
-                    if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
-                }
-            }
+            // The removal watch starts inside: a removal has to wait for these driver calls too.
+            lock (_pollDisposeLock) StartGpuBackends(adapters);
             _universalFan = new UniversalFanReader(_deviceName, _asusFanReader.IsAvailable, _isDesktop);
             _laptopEcFan = new PawnIoLaptopEcFan(_isDesktop || _asusFanReader.IsAvailable, _deviceName, _boardVendor);
             Snapshot.Gpu = new SensorMetric("gpu", "GPU", _gpuName);
@@ -1081,6 +1063,26 @@ namespace TempPulse
 
             // Prime CPU load baseline
             ReadCpuLoadPercent();
+        }
+
+        private void StartGpuBackends(List<DisplayAdapter> adapters)
+        {
+            _nvidiaDeferred = ShouldDeferNvidiaInit(_isDesktop, adapters);
+            if (_nvidiaDeferred)
+            {
+                // Identify the sleeping Optimus dGPU without the driver. PollNvml starts NVML and NVAPI in D0.
+                _gpuName = CleanNvidiaName(adapters[FindSingleNvidia(adapters)].Name);
+                FindNvidiaNode(adapters);
+                return;
+            }
+            InitNvml();
+            if (!_nvmlInitialized || _nvmlDevice == IntPtr.Zero)
+            {
+                InitNonNvmlGpuBackends(adapters);
+                return;
+            }
+            if (!_isDesktop) FindNvidiaNode(adapters);
+            if (Snapshot.GpuProblemCode == 0) _nvApiFan = new NvApiFanReader(_nvmlPciBusId);
         }
 
         public void Poll()
@@ -3039,8 +3041,19 @@ namespace TempPulse
             return now - removedAt >= gap && (lastCheck == 0 || now - lastCheck >= gap);
         }
 
+        private long _watchRetryTicks; // Poll thread only.
+
+        // NVML connected but no adapter handle open: opening or registering it failed earlier.
         internal static bool ShouldRetryRemovalWatch(bool connected, bool watching, long now, long lastTry, long frequency)
         {
+            return connected && !watching && (lastTry == 0 || now - lastTry >= frequency * RemovalRecheckSeconds);
+        }
+
+        private bool HasOpenNvidiaWatch()
+        {
+            lock (_nvidiaWatchLock)
+                foreach (NvidiaHandleWatch w in _nvidiaWatches.Values)
+                    if (w.File != IntPtr.Zero) return true;
             return false;
         }
 
@@ -3085,11 +3098,7 @@ namespace TempPulse
                         }
                     }
                 }
-                bool watching = false;
-                lock (_nvidiaWatchLock)
-                    foreach (NvidiaHandleWatch w in _nvidiaWatches.Values)
-                        if (w.File != IntPtr.Zero) { watching = true; break; }
-                if (!watching) RefreshNvidiaHandleWatches();
+                if (!HasOpenNvidiaWatch()) RefreshNvidiaHandleWatches();
             }
             catch (Exception ex)
             {
@@ -3215,6 +3224,10 @@ namespace TempPulse
                 }
                 else if (step == RemovalStep.Reopen)
                 {
+                    // Our own refusal: nothing was released, and this watch still works.
+                    bool intact;
+                    lock (_nvidiaWatchLock) intact = watch.File != IntPtr.Zero && !_nvidiaRemoved;
+                    if (intact) return 0;
                     CloseWatchFile(watch);
                     _nvidiaArrived = true;
                 }
@@ -3237,7 +3250,13 @@ namespace TempPulse
                     // The poll that held the lock may have dropped this watch and reconnected NVML already.
                     bool known;
                     lock (_nvidiaWatchLock) known = _nvidiaWatches.ContainsKey(watchId);
-                    if (!known) return _disposed || (!_nvmlInitialized && _nvApiFan == null);
+                    if (!known)
+                    {
+                        bool live = _nvmlInitialized || _nvApiFan != null;
+                        // A late event for a dropped watch changes nothing. A query without a session goes on below:
+                        // it is allowed, and the poll must not connect during the removal.
+                        if (live || !queryRemove) return !live;
+                    }
                 }
                 else if (queryRemove)
                 {
@@ -3282,8 +3301,16 @@ namespace TempPulse
                         + (_nvmlShutdownResult != null ? " (abandoned NVML shutdown: " + _nvmlShutdownResult + ")" : ""));
                 }
             }
-            if (!_nvidiaRemoved) return false;
             long now = Stopwatch.GetTimestamp();
+            if (!_nvidiaRemoved)
+            {
+                if (ShouldRetryRemovalWatch(_nvmlInitialized, HasOpenNvidiaWatch(), now, _watchRetryTicks, Stopwatch.Frequency))
+                {
+                    _watchRetryTicks = now;
+                    EnsureNvidiaRemovalWatch();
+                }
+                return false;
+            }
             if (_nvidiaRemovedTicks == 0) _nvidiaRemovedTicks = now;
             if (ShouldRecheckAfterRemoval(now, _nvidiaRemovedTicks, _nvidiaRecheckTicks, Stopwatch.Frequency))
             {
@@ -6300,13 +6327,22 @@ namespace TempPulse
         public void Dispose()
         {
             if (_disposed) return;
-            // Outside the poll lock: unregistering waits for a running CM callback, which may wait for that lock.
-            StopNvidiaRemovalWatch(true);
+            // The driver goes first, while the watch can still hold a removal back. No poll runs after this block.
             lock (_pollDisposeLock)
             {
                 if (_disposed) return;
                 _disposed = true;
-
+                if (_nvApiFan != null)
+                {
+                    try { _nvApiFan.Dispose(); } catch { }
+                    _nvApiFan = null;
+                }
+                ReleaseNvml();
+            }
+            // Outside the poll lock: unregistering waits for a running CM callback, which may wait for that lock.
+            StopNvidiaRemovalWatch(true);
+            lock (_pollDisposeLock)
+            {
                 if (_pawnIo != null)
                 {
                     try { _pawnIo.Dispose(); } catch { }
@@ -6337,11 +6373,6 @@ namespace TempPulse
                     try { _laptopEcFan.Dispose(); } catch { }
                 }
 
-                if (_nvApiFan != null)
-                {
-                    try { _nvApiFan.Dispose(); } catch { }
-                }
-
                 if (_universalFan != null)
                 {
                     try { _universalFan.Dispose(); } catch { }
@@ -6366,13 +6397,6 @@ namespace TempPulse
                     try { _gpu3dLoadCounters[i].Dispose(); } catch { }
                 }
                 _gpu3dLoadCounters.Clear();
-
-                if (_nvmlInitialized)
-                {
-                    try { nvmlShutdown(); } catch { }
-                    _nvmlInitialized = false;
-                    _nvmlDevice = IntPtr.Zero;
-                }
 
                 if (_amdAdl != null)
                 {
