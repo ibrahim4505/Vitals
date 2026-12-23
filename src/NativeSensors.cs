@@ -2750,6 +2750,8 @@ namespace TempPulse
 
         private void InitNvml()
         {
+            // Before the first driver call, or a removal during nvmlInit would not wait for it.
+            if (EnumerateNvidiaAdapterInterfaces().Count > 0) EnsureNvidiaRemovalWatch();
             try
             {
                 int res;
@@ -3084,8 +3086,8 @@ namespace TempPulse
                     {
                         // Full fence: either Dispose's Exchange sees n, or this thread sees _watchStopping.
                         System.Threading.Interlocked.Exchange(ref _adapterArrivalNotify, n);
-                        // Dispose runs StopNvidiaRemovalWatch outside the poll lock: if it took the (still empty)
-                        // registration while this call was in flight, nobody else would unregister this one. The class
+                        // Backstop: Dispose lets a running poll finish before it stops the watch. If it ever took the (still
+                        // empty) registration while this call was in flight, nobody else would unregister this one. The class
                         // callback never takes the poll lock, so unregistering here cannot wait on this thread.
                         if (_watchStopping)
                         {
