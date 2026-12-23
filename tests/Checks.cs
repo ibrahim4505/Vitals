@@ -1629,8 +1629,69 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // C-1/S-2: the CPU temperature must say where it came from, and statistics must not mix sources.
+    static void CpuTempSourceChecks()
+    {
+        Check(CpuTempSources.IsApproximate(CpuTempSource.ThermalZone) && CpuTempSources.IsApproximate(CpuTempSource.AcpiWmi),
+            "ACPI thermal zone CPU temperature is marked approximate");
+        Check(!CpuTempSources.IsApproximate(CpuTempSource.IntelPackage) && !CpuTempSources.IsApproximate(CpuTempSource.AmdPackage) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.HwInfo) && !CpuTempSources.IsApproximate(CpuTempSource.Afterburner) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.None), "package sensors are not marked approximate");
+        foreach (CpuTempSource src in Enum.GetValues(typeof(CpuTempSource)))
+        {
+            string label = CpuTempSources.ReportLabel(src);
+            Check(!string.IsNullOrEmpty(label) && label.IndexOf('\\') < 0 && label.IndexOf(':') < 0, "report label for CPU temperature source " + src);
+        }
+
+        var m = new SensorMetric("cpu", "CPU", "CPU");
+        for (int i = 0; i < 5; i++) m.UpdateTemp(45f + i, "", (int)CpuTempSource.IntelPackage);
+        Check(m.MinC == 45f && m.MaxC == 49f && m.History.Count == 5, "CPU statistics build up from one source");
+        m.UpdateTemp(78f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 78f && Math.Abs(m.AvgC - 78f) < 0.01f && m.History.Count == 1,
+            "a CPU temperature source change starts min/avg/max and history again");
+        m.SetUnavailable("Termal sensör okunamadı");
+        m.UpdateTemp(80f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 80f && m.History.Count == 2, "a gap in the same source keeps its statistics");
+        m.UpdateTemp(60f, "", 0);
+        Check(m.MinC == 60f && m.MaxC == 60f, "an unspecified source counts as a different source");
+
+        var snap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+        snap.Cpu.UpdateTemp(71.5f, "", (int)CpuTempSource.AcpiWmi);
+        snap.CpuTempSource = CpuTempSource.AcpiWmi;
+        string rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.AcpiWmi)) && rep.Contains("approximate"),
+            "report names an approximate CPU temperature source");
+        snap.CpuTempSource = CpuTempSource.IntelPackage;
+        rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.IntelPackage)) && !rep.Contains("approximate"),
+            "report names a package CPU temperature source");
+
+        // Game session: a source change mid-session must not average two sensors together.
+        var gst = new GameSessionTracker();
+        var gs = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+        double t = 0.0;
+        for (int k = 0; k < 100; k++)
+        {
+            bool acpi = k >= 60;
+            gs.Fps = 200; gs.FrameTimeMs = 5f;
+            gs.CpuTempSource = acpi ? CpuTempSource.AcpiWmi : CpuTempSource.IntelPackage;
+            gs.Cpu.UpdateTemp(acpi ? 55f : 90f, "", (int)gs.CpuTempSource);
+            gst.ObserveSample(t, 5150, "cs2", gs);
+            for (int f = 0; f < 10; f++) gst.RecordRawFrame(5150, 5f);
+            t += 0.5;
+        }
+        gs.Fps = -1; gs.FrameTimeMs = 0f;
+        gst.ObserveSample(t + 35.0, 0, null, gs);
+        var sum = gst.LastCompleted;
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && Math.Abs(sum.CpuAvgC - 55f) < 0.01f,
+            "game session CPU temperature keeps only the current source after a change");
+        Check(sum != null && sum.CpuTempApproximate && sum.FormatText(true).Contains("approx") && sum.FormatText(false).Contains("yaklaşık"),
+            "game session marks an approximate CPU temperature");
+    }
+
     static void Main()
     {
+        CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();

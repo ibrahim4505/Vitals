@@ -13,6 +13,8 @@ namespace TempPulse
         public int OnePercentLowFps { get; set; }
         public int PointOnePercentLowFps { get; set; }
         public bool HasCpuTemp { get; set; }
+        // The CPU values came from an ACPI thermal zone, not the CPU package sensor.
+        public bool CpuTempApproximate { get; set; }
         public float CpuAvgC { get; set; }
         public float CpuMaxC { get; set; }
         public bool HasGpuTemp { get; set; }

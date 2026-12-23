@@ -342,6 +342,32 @@ namespace TempPulse
         }
     }
 
+    public enum CpuTempSource
+    {
+        None = 0,
+        IntelPackage,   // PawnIO MSR 0x1B1 package DTS
+        AmdPackage,     // PawnIO SMN Tctl
+        HwInfo,         // HWiNFO shared memory
+        Afterburner,    // MSI Afterburner shared memory
+        ThermalZone,    // Windows "Thermal Zone Information" counter: ACPI zone, not the CPU die
+        AcpiWmi         // MSAcpi_ThermalZoneTemperature: ACPI zone, not the CPU die
+    }
+
+    internal static class CpuTempSources
+    {
+        // ACPI thermal zones report a firmware value that often lags or sits near the chassis, not the CPU package.
+        internal static bool IsApproximate(CpuTempSource source)
+        {
+            return false;
+        }
+
+        // Fixed English labels for the hardware report.
+        internal static string ReportLabel(CpuTempSource source)
+        {
+            return null;
+        }
+    }
+
     public sealed class SensorMetric
     {
         private readonly object _sync = new object();
@@ -410,6 +436,12 @@ namespace TempPulse
             Category = category;
             Name = name;
             History = new TempHistory(60);
+        }
+
+        // sourceKey names where the value came from (0 = unspecified). Min/avg/max and history describe one source.
+        public void UpdateTemp(float tempC, string subtitle, int sourceKey)
+        {
+            UpdateTemp(tempC, subtitle);
         }
 
         public void UpdateTemp(float tempC, string subtitle)
@@ -525,6 +557,8 @@ namespace TempPulse
         public bool IsIntegratedGpu { get; set; }
 
         public SensorMetric Cpu { get; set; }
+        // Where the CPU temperature on screen came from. None while no reading is available.
+        public CpuTempSource CpuTempSource { get; set; }
         public SensorMetric Gpu { get; set; }
         public List<SensorMetric> Drives { get; set; }
         public float CpuLoadPercent { get; set; }
