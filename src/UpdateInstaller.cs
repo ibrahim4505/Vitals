@@ -375,6 +375,12 @@ namespace TempPulse
             if (failure != null)
             {
                 // Keep the journal and the backup: a later start or running the backup by hand can still restore.
+                // The restore is owed now, so the next normal start asks for it instead of testing this version again.
+                if (UpdateChecker.IsHex64(journal.OldSha) && UpdateChecker.IsHex64(journal.NewSha))
+                {
+                    journal.Starts = MaxUnconfirmedStarts;
+                    try { WriteJournal(p, journal); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
                 held.Dispose();
                 TryLaunch(host, p.Target, FailedArg + "=rollback");
                 return ExitRollbackFailed;
@@ -445,15 +451,22 @@ namespace TempPulse
                     }
                     return UpdateStartup.Normal;
                 }
-                _pending = p;
-                if (journal == null || !SameSha(p.Target, journal.NewSha)) return UpdateStartup.Normal; // unknown version: ends when healthy
-
-                if (allowRollback && journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha) && CanLock(p))
+                // Opened with a failure message while the update is still pending: the restore was blocked. This version has
+                // failed, so neither closing it nor a working UI may confirm it (KI-10).
+                if (!allowRollback) return UpdateStartup.Normal;
+                if (journal == null || !SameSha(p.Target, journal.NewSha))
                 {
+                    _pending = p; // unknown version: ends when healthy
+                    return UpdateStartup.Normal;
+                }
+                if (journal.Starts >= MaxUnconfirmedStarts && SameSha(p.Backup, journal.OldSha))
+                {
+                    // Without the lock the restore has to wait for a later start. It stays owed: no confirmation here either.
+                    if (!CanLock(p)) return UpdateStartup.Normal;
                     launchHelper(p, RecoverArg);
-                    _pending = null;
                     return UpdateStartup.RollbackStarted;
                 }
+                _pending = p;
                 journal.Starts++;
                 WriteJournal(p, journal);
             }
