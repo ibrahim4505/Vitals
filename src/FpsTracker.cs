@@ -1047,8 +1047,9 @@ namespace TempPulse
         private long _lossQueryTicks;
         private string _lossStatus;
 
-        // Frames of the active stream dropped because they arrived at or before the last counted frame
-        // (late or repeated). Copies on other tiers are not counted. Per ETW session: reset on restart.
+        // Events of the active tier whose timestamp is older than or equal to the last counted frame. This includes
+        // helper surfaces of the same tier, so it is not a number of lost game frames. Copies on other tiers are not
+        // counted. Per ETW session: reset on restart.
         public long LateFramesDropped { get { return Interlocked.Read(ref _lateFramesDropped); } }
 
         internal static string FormatLossCounters(long lateFrames, uint eventsLost, uint realTimeBuffersLost, bool queried)
