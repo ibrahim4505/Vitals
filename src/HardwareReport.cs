@@ -368,6 +368,8 @@ namespace TempPulse
             row("ETW FPS", s.FpsTrackingActive ? "ACTIVE" : s.FpsRequiresAdmin ? "ADMIN REQUIRED" : "INACTIVE");
             if (s.FpsTrackingActive && !string.IsNullOrEmpty(s.EtwFilterStatus))
                 row(en ? "ETW Filters" : "ETW Filtreleri", s.EtwFilterStatus);
+            if (s.FpsTrackingActive && !string.IsNullOrEmpty(s.EtwLossStatus))
+                row(en ? "ETW loss" : "ETW kaybı", s.EtwLossStatus);
             if (!string.IsNullOrEmpty(s.LastFpsGap))
                 row(en ? "Last FPS gap" : "Son FPS kesintisi", s.LastFpsGap);
             b.Append(en ? "\r\n[System diagnostics]\r\n" : "\r\n[Sistem tanılaması]\r\n");

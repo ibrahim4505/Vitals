@@ -970,6 +970,7 @@ namespace TempPulse
             snap.FpsTrackingActive = _fpsTracker.IsRunning;
             snap.FpsRequiresAdmin = _fpsTracker.RequiresAdmin;
             snap.EtwFilterStatus = _fpsTracker.IsRunning ? _fpsTracker.EtwFilterStatus : null;
+            snap.EtwLossStatus = _fpsTracker.IsRunning ? _fpsTracker.LossStatus : null;
             int ftCount;
             float ftMs;
             int lowFps;
