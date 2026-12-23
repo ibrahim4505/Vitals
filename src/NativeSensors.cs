@@ -783,6 +783,7 @@ namespace TempPulse
         private string _wmiVendor = "";
         private string _wmiModel = "";
         private bool _isDesktop;
+        private bool _isMobile;
         private bool _isIntegratedGpu;
         private long _lastHwInfoCpuTempProbeTicks;
         private long _lastHwInfoGpuProbeTicks;
@@ -1267,6 +1268,7 @@ namespace TempPulse
             catch { }
 
             _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
+            _isMobile = pcType == 2;
             _boardVendor = bbVendor ?? "";
             _wmiVendor = !string.IsNullOrEmpty(rawCsVendor) ? rawCsVendor : rawBbVendor;
             _wmiModel = !IsPlaceholderHardwareString(csModel) ? CleanDuplicatedModelSuffix(csModel) : "";
@@ -1470,7 +1472,14 @@ namespace TempPulse
 
         private void DetectCpuTdpProfile()
         {
-            string up = (_cpuName ?? "").ToUpperInvariant();
+            CpuTdpProfile(_cpuName, _isMobile, out _cpuTdpWatts, out _cpuIdleWatts);
+        }
+
+        // Watts for the load model when no measured CPU power exists. isMobile: PCSystemType reports a laptop.
+        internal static void CpuTdpProfile(string cpuName, bool isMobile, out float tdpWatts, out float idleWatts)
+        {
+            float _cpuTdpWatts, _cpuIdleWatts;
+            string up = (cpuName ?? "").ToUpperInvariant();
             // Extract actual CPU model token (e.g. "I5-11400H", "I9-13900K", "7700X", "7840HS", "258V")
             // so words like "11TH", "12TH", "13TH", "14TH", "WITH", or "8-CORE PROCESSOR" never trigger false matches.
             string[] tokens = up.Split(new[] { ' ', '\t', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
@@ -1531,6 +1540,7 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 65f; _cpuIdleWatts = 9f;
             }
+            tdpWatts = _cpuTdpWatts; idleWatts = _cpuIdleWatts;
         }
 
         private void InitCpuPerfCounter()

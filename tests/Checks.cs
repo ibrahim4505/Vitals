@@ -536,6 +536,39 @@ class Checks
         finally { UiText.English = original; }
     }
 
+    // S-1: the estimated CPU power model must start from the right power class.
+    static void CpuPowerProfileChecks()
+    {
+        Func<string, bool, float> tdp = (name, mobile) => { float w, idle; NativeSensorEngine.CpuTdpProfile(name, mobile, out w, out idle); return w; };
+        // Kept as they are today.
+        Check(tdp("11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz", true) == 45f, "i5-11400H is H class");
+        Check(tdp("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", true) == 45f, "7840HS is H class");
+        Check(tdp("AMD Ryzen 9 7945HX with Radeon Graphics", true) == 55f, "7945HX is HX class");
+        Check(tdp("Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz", true) == 15f, "8250U is U class");
+        Check(tdp("Intel(R) Core(TM) Ultra 7 258V", true) == 17f, "Lunar Lake V class");
+        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", false) == 150f, "desktop i9 K");
+        Check(tdp("AMD Ryzen 7 7800X3D 8-Core Processor", false) == 115f, "desktop X3D");
+        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", false) == 65f, "desktop non-K default");
+        // Fixed.
+        Check(tdp("Intel(R) Core(TM) i7-7700HQ CPU @ 2.80GHz", true) == 45f, "HQ is H class");
+        Check(tdp("Intel(R) Core(TM) i7-4710MQ CPU @ 2.50GHz", true) == 45f, "MQ is H class");
+        Check(tdp("Intel(R) N100", true) <= 15f, "N100 is low power");
+        Check(tdp("Intel(R) Core(TM) i3-N305", true) <= 15f, "i3-N305 is low power");
+        Check(tdp("Intel(R) Celeron(R) N4020 CPU @ 1.10GHz", true) <= 15f, "Celeron N is low power");
+        Check(tdp("Intel(R) Pentium(R) Silver N5030 CPU @ 1.10GHz", true) <= 15f, "Pentium Silver is low power");
+        Check(tdp("Intel(R) Celeron(R) J4125 CPU @ 2.00GHz", false) <= 15f, "Celeron J is low power");
+        Check(tdp("Intel(R) Atom(TM) x5-Z8350  CPU @ 1.44GHz", true) <= 15f, "Atom is low power");
+        Check(tdp("Intel(R) Core(TM) i5-8200Y CPU @ 1.30GHz", true) <= 9f, "Y class");
+        Check(tdp("Intel(R) Core(TM) m3-7Y30 CPU @ 1.00GHz", true) <= 9f, "Core m is Y class");
+        Check(tdp("Intel(R) Celeron(R) 7305", true) <= 15f, "mobile Celeron is low power");
+        Check(tdp("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", true) == 55f, "standalone HX token is HX class");
+        Check(tdp("AMD Ryzen AI 7 350 w/ Radeon 860M", true) == 28f, "Ryzen AI 7 without HX/HS is a 28 W part");
+        Check(tdp("AMD Ryzen AI 9 365 w/ Radeon 880M", true) == 28f, "Ryzen AI 9 without HX is not a desktop part");
+        Check(tdp("AMD Ryzen 9 8945HS w/ Radeon 780M Graphics", true) == 45f, "Ryzen 9 HS stays H class");
+        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", true) <= 55f, "a laptop never gets a desktop power class");
+        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", true) <= 55f, "a laptop with a desktop name is capped");
+    }
+
     static void LaptopFanChecks()
     {
         Check(Ec.FirmwareLabel("15K1IMS1.101") == "15K1IMS1.101", "MSI version");
@@ -1635,6 +1668,7 @@ class Checks
         StudioChecks();
         DiskHealthChecks();
         SensorGuardChecks();
+        CpuPowerProfileChecks();
         LaptopFanChecks();
         ReportChecks();
         DiagnosticChecks();
