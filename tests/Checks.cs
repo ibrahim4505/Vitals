@@ -1051,6 +1051,79 @@ class Checks
         }
     }
 
+    // F-1/F-5: frames and events that FPS never sees must be counted, without changing what FPS counts.
+    static void FpsLossCounterChecks()
+    {
+        long f = 10000000L, period = f / 60;
+        var ft = NewFpsTracker();
+        long t = f;
+        for (int i = 0; i < 30; i++) { t += period; ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL); }
+        Check(ft.LateFramesDropped == 0, "no late frame counted on an in-order stream");
+        float late = ft.RecordPresentEvent(4242u, t - period / 2, f, 1, 0xD1UL);
+        float dup = ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL);
+        Check(late == 0f && dup == 0f, "late and duplicate frames are still dropped from FPS");
+        Check(ft.LateFramesDropped == 2, "late and duplicate frames are counted (" + ft.LateFramesDropped + ")");
+        float next = ft.RecordPresentEvent(4242u, t + period, f, 1, 0xD1UL);
+        Check(next > 16f && next < 17.5f, "the stream continues unchanged after a late frame");
+        ft.RecordPresentEvent(9999u, 1, f, 1, 0xD1UL);
+        Check(ft.LateFramesDropped == 2, "frames of another process are not counted as late");
+        ft.RecordPresentEvent(4242u, t + period - f / 1000, f, 3, 0xD3UL);
+        Check(ft.LateFramesDropped == 2, "a copy of a frame on another tier is not counted as late");
+
+        // Same stream with and without late/duplicate events: every counted frame time is identical.
+        var clean = NewFpsTracker(); var noisy = NewFpsTracker();
+        long q = f; bool same = true;
+        for (int i = 0; i < 200; i++)
+        {
+            q += period + (i % 7) * (f / 2000);
+            float a = clean.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            float b = noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            if (i % 5 == 0) { noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL); noisy.RecordPresentEvent(4242u, q - period / 3, f, 1, 0xD1UL); }
+            if (a != b) same = false;
+        }
+        Check(same && noisy.LateFramesDropped == 80 && clean.LateFramesDropped == 0, "late events change only the counter, not the frame times");
+
+        // What "late" counts, one kind of extra event at a time (Orion T-10): 300 frames, an extra event after each of
+        // the last 100. The tier is compared, not the surface, and an equal timestamp is enough.
+        long step = f / 60;
+        Func<long, int, ulong, uint, long> extra = (delta, tier, surface, pid) =>
+        {
+            var x = NewFpsTracker(); long at = f; int intervals = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                at += step;
+                if (x.RecordPresentEvent(4242u, at, f, 1, 1UL) > 0f) intervals++;
+                if (i >= 200 && pid != 0) x.RecordPresentEvent(pid, at + delta, f, tier, surface);
+            }
+            Check(intervals == 299, "extra events do not cost a frame (" + delta + ", tier " + tier + ", surface " + surface + ")");
+            return x.LateFramesDropped;
+        };
+        Check(extra(0, 1, 1UL, 0u) == 0, "late: nothing without extra events");
+        Check(extra(-step / 2, 1, 1UL, 4242u) == 100 && extra(0, 1, 1UL, 4242u) == 100, "late: older and equal timestamps of the main surface");
+        Check(extra(-step / 2, 1, 2UL, 4242u) == 100 && extra(0, 1, 2UL, 4242u) == 100, "late: older and equal timestamps of a helper surface in the same stream");
+        Check(extra(step / 2, 1, 2UL, 4242u) == 0, "late: newer events of a helper surface are not counted");
+        Check(extra(-step / 2, 3, 1UL, 4242u) == 0 && extra(-step / 2, 1, 1UL, 9999u) == 0, "late: another tier or process is not counted");
+
+        Check(FpsTracker.FormatLossCounters(3, 2u, 1u, true) == "late=3 events=2 rtbuffers=1", "loss counter text");
+        Check(FpsTracker.FormatLossCounters(0, 0u, 0u, false) == "late=0 events=-- rtbuffers=--", "loss counter text before an ETW query");
+
+        var s = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU"),
+            FpsTrackingActive = true, EtwLossStatus = "late=3 events=2 rtbuffers=1" };
+        string rep = HardwareReport.Format(s, new ReportState(), "--");
+        Check(rep.Contains("late=3 events=2 rtbuffers=1"), "report shows the ETW loss counters");
+        bool language = UiText.English;
+        try
+        {
+            UiText.English = true;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("not lost game frames"), "report says what late is not (EN)");
+            UiText.English = false;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("oyun karesi kaybı değildir"), "report says what late is not (TR)");
+        }
+        finally { UiText.English = language; }
+        s.FpsTrackingActive = false;
+        Check(!HardwareReport.Format(s, new ReportState(), "--").Contains("rtbuffers"), "no loss counters while ETW is inactive");
+    }
+
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
     static void WakeSettleChecks()
     {
@@ -1855,6 +1928,7 @@ class Checks
         NvidiaReturnChecks();
         SnapshotSkipChecks();
         FpsTierReturnChecks();
+        FpsLossCounterChecks();
         FpsWindowChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
