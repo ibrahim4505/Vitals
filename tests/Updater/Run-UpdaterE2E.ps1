@@ -6,7 +6,7 @@ param([string]$LegacyRef = '163631c98f826ae860d86b0eb1dd71b363e0e92e', [string]$
 $ErrorActionPreference = 'Stop'
 $cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
 $undoSteps = 'restore-copied', 'restored', 'rollback-journal'
-$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed')
+$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked')
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
@@ -210,6 +210,17 @@ try {
             for ($i = 0; $i -lt 6; $i++) { $p = Start-App; $p.WaitForExit(); Wait-Idle; if ((File-Count) -eq 1) { break } }
             Test ($ok -and $whole -and (Is-Version A) -and (File-Count) -eq 1) "cut: rollback killed after '$step' is finished later"
         }
+    }
+    if (Want 'blocked') {
+        # KI-10: rollback blocked, the failed version stays open for 15 s and is closed, then the backup is opened.
+        New-Install; $env:E2E_MODE = 'uithrow'; $null = Start-App '--update'
+        $null = Wait-Log 'B start'
+        $scan = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read')
+        $ok = Wait-Log 'update-failed=rollback' 90; $null = Wait-Log 'B ran' 40; Wait-Idle; $scan.Dispose()
+        Test ($ok -and (Is-Version B) -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-journal')) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) 'blocked: journal and backup survive the start with the message'
+        $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
+        $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran' 30; Wait-Idle
+        Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'blocked: opening the backup restores the old version'
     }
     if (Want 'manual') {
         New-Install; $env:E2E_CUT = 'swapped'; $null = Start-App '--update'

@@ -74,7 +74,7 @@ static class FakeVitals
                 return;
             }
 
-            string mode = Version == Env("BAD_VERSION") ? Env("MODE") : "";
+            string mode = Version == Env("BAD_VERSION") && reason == null ? Env("MODE") : "";
             if (mode == "throw") throw new InvalidOperationException("test crash");
             if (mode == "uithrow")
             {

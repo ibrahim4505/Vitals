@@ -126,6 +126,7 @@ static class UpdaterChecks
             Interruptions();
             RollbackInterruptions();
             StartCounter();
+            BlockedRollback();
             OtherFiles();
             Messages();
         }
@@ -421,6 +422,64 @@ static class UpdaterChecks
         Check(UpdateInstaller.RunRecover(p, h) == UpdateInstaller.ExitOk && Is(p.Target, Old) && h.Launches.Single() == "Vitals.exe|", "the backup opens the installed version when nothing is pending");
         File.Delete(p.Target);
         Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "the backup restores a missing EXE");
+    }
+
+    // KI-10: the rollback was blocked and the failed version is open with its message. Whatever the user does there,
+    // the journal and the backup must survive until the old version is back.
+    static void BlockedRollback()
+    {
+        foreach (string use in new[] { "closed at once", "used for more than 10 s, then closed", "opened twice" })
+        {
+            string at = " (" + use + ")";
+            UpdatePaths p = Staged();
+            FileStream scan = null;
+            var h = new Host { OnLaunch = (e, a) => { scan = new FileStream(p.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => CrashCode }; } };
+            Check(Apply(p, h) == UpdateInstaller.ExitRollbackFailed && h.Launches.Last() == "Vitals.exe|--update-failed=rollback", "KI-10 setup: the rollback is blocked" + at);
+
+            for (int i = 0; i < (use == "opened twice" ? 2 : 1); i++)
+            {
+                Start(p, false, null); // the start with the message
+                if (use.StartsWith("used"))
+                {
+                    UpdateInstaller.OnUiRefreshed();
+                    Thread.Sleep(UpdateInstaller.HealthyAfterMs + 100);
+                    UpdateInstaller.OnUiRefreshed();
+                    Thread.Sleep(700); // the confirmation runs in the background
+                }
+                UpdateInstaller.OnCleanExit();
+                UpdateInstaller.CleanLeftovers(p);
+            }
+            Check(File.Exists(p.Journal) && Is(p.Backup, Old), "KI-10: the failed version does not confirm itself" + at);
+
+            // Still blocked: a second attempt by hand must not cost the backup either.
+            Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRollbackFailed && File.Exists(p.Journal) && Is(p.Backup, Old), "KI-10: another blocked attempt keeps the backup" + at);
+            scan.Dispose();
+            var manual = new Host();
+            Check(UpdateInstaller.RunRecover(p, manual) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old) &&
+                manual.Launches.Single() == "Vitals.exe|--update-failed=launch", "KI-10: the backup opened by hand restores the old version" + at);
+            Start(p, false, null);
+            Check(OnlyTarget(p), "KI-10: nothing is left after the restore" + at);
+        }
+
+        // Opened normally instead of running the backup: the restore is still owed and is tried again.
+        UpdatePaths q = Staged();
+        FileStream block = null;
+        Apply(q, new Host { OnLaunch = (e, a) => { block = new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => CrashCode }; } });
+        block.Dispose();
+        Start(q, false, null);
+        UpdateInstaller.OnCleanExit();
+        Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "KI-10: the next normal start finishes the restore");
+
+        // Same loss by another way: the start counter wants a rollback, but the lock is taken.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(q, true, null);
+        using (UpdateInstaller.AcquireLock(q, 1, null))
+        {
+            Check(Start(q, true, null) == UpdateStartup.Normal, "KI-10: the app opens while the restore has to wait");
+            UpdateInstaller.OnCleanExit();
+        }
+        Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-10: closing it while the restore waits keeps the backup");
     }
 
     static void OtherFiles()
