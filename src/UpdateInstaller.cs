@@ -92,7 +92,8 @@ namespace TempPulse
     internal enum UpdateStartup
     {
         Normal,
-        RollbackStarted // the backup was launched to restore the previous version: this process must exit
+        RollbackStarted, // the backup was launched to restore the previous version: this process must exit
+        RestoreBlocked
     }
 
     /// <summary>
@@ -113,6 +114,7 @@ namespace TempPulse
         internal const string FailedArg = "--update-failed";
 
         internal const int MaxUnconfirmedStarts = 3;
+        internal const int RestoreOwed = MaxUnconfirmedStarts + 1;
         internal const int ParentExitTimeoutMs = 120000;
         internal const int HelperReadyTimeoutMs = 30000;
         internal const int WatchTimeoutMs = 10 * 60 * 1000;
@@ -524,6 +526,8 @@ namespace TempPulse
             _pending = null;
             if (p != null) Confirm(p); // the files go at the next start
         }
+
+        internal static bool ConfirmPending() { return _pending != null && Confirm(_pending); }
 
         internal static bool Confirm(UpdatePaths p)
         {

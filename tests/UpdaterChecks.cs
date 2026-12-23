@@ -170,7 +170,7 @@ static class UpdaterChecks
         {
             backupAtLaunch = Is(p.Backup, Old) && File.Exists(p.Journal) && Is(p.Target, New);
             Start(p, true, null);
-            return new Child { Exit = () => { if (++polls == 5) UpdateInstaller.Confirm(p); return null; } };
+            return new Child { Exit = () => { if (++polls == 5) UpdateInstaller.ConfirmPending(); return null; } };
         };
         Check(Apply(p, h) == UpdateInstaller.ExitOk && Is(p.Target, New), "a healthy new version stays");
         Check(backupAtLaunch, "the backup exists while the new version is unproven");
@@ -204,7 +204,7 @@ static class UpdaterChecks
         Check(h.SleptMs >= 9 * 60 * 1000 && Is(p.Backup, Old) && File.Exists(p.Journal), "the backup outlives the watch while nothing is confirmed");
         UpdateInstaller.CleanLeftovers(p);
         Check(Is(p.Backup, Old), "cleanup never takes the backup of an unconfirmed version");
-        Check(Start(p, true, null) == UpdateStartup.Normal && UpdateInstaller.Confirm(p), "a late confirmation still works");
+        Check(Start(p, true, null) == UpdateStartup.Normal && UpdateInstaller.ConfirmPending(), "a late confirmation still works");
 
         p = Staged();
         h = new Host { OnLaunch = (e, a) => new Child { Exit = () => 0 } };
@@ -242,7 +242,7 @@ static class UpdaterChecks
         Check(Start(p, false, null) == UpdateStartup.Normal && OnlyTarget(p), "leftovers go after a lock");
 
         p = Staged();
-        h = new Host { OnLaunch = (e, a) => { UpdateInstaller.Confirm(p); return new Child(); } };
+        h = new Host { OnLaunch = (e, a) => { Start(p, true, null); UpdateInstaller.ConfirmPending(); return new Child(); } };
         var scan = new FileStream(p.Target, FileMode.Open, FileAccess.Read, FileShare.Read);
         int sleeps = 0;
         h.OnSleep = () => { if (++sleeps == 4) scan.Dispose(); };
@@ -286,7 +286,7 @@ static class UpdaterChecks
 
         // The old version was opened again before the helper got the lock, and tidied the update away.
         p = Staged();
-        h = new Host { OnParentWait = () => UpdateInstaller.Confirm(p), OnLaunch = (e, a) => new Child { Exit = () => CrashCode } };
+        h = new Host { OnParentWait = () => File.Delete(p.Journal), OnLaunch = (e, a) => new Child { Exit = () => CrashCode } };
         Check(Apply(p, h) == UpdateInstaller.ExitNotApplied && Is(p.Target, Old), "without its journal the helper never swaps");
 
         p = Staged();
@@ -403,7 +403,7 @@ static class UpdaterChecks
         for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(p, true, null);
         using (UpdateInstaller.AcquireLock(p, 1, null))
         {
-            Check(Start(p, true, null) == UpdateStartup.Normal, "without the update lock the app opens instead of asking for a rollback");
+            Check(Start(p, true, null) == UpdateStartup.RestoreBlocked, "without the update lock the app opens with a message instead of asking for a rollback");
             var busy = new Host();
             Check(UpdateInstaller.RunRecover(p, busy) == UpdateInstaller.ExitNotApplied && busy.Launches.Single() == "Vitals.exe|--update-failed=rollback",
                 "a recovery that cannot work opens the installed version with a message");
@@ -476,10 +476,82 @@ static class UpdaterChecks
         for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(q, true, null);
         using (UpdateInstaller.AcquireLock(q, 1, null))
         {
-            Check(Start(q, true, null) == UpdateStartup.Normal, "KI-10: the app opens while the restore has to wait");
+            Check(Start(q, true, null) == UpdateStartup.RestoreBlocked, "KI-10: the app opens while the restore has to wait");
             UpdateInstaller.OnCleanExit();
         }
         Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-10: closing it while the restore waits keeps the backup");
+
+        // Nothing is visible while the helper retries, so the user opens Vitals again.
+        foreach (bool cut in new[] { false, true })
+        {
+            string at = cut ? " (helper ended during the retries)" : " (helper gives up)";
+            UpdatePaths r = Staged();
+            FileStream scan = null;
+            bool crashed = false, opened = false;
+            var h = new Host();
+            h.OnLaunch = (e, a) => { crashed = true; scan = new FileStream(r.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => CrashCode }; };
+            h.OnSleep = () =>
+            {
+                if (!crashed || opened) return;
+                opened = true;
+                if (cut) throw new Interrupted();
+                Start(r, true, null);
+            };
+            try { Apply(r, h); } catch (Interrupted) { }
+            if (cut) { scan.Dispose(); Check(Start(r, true, new Host()) == UpdateStartup.RollbackStarted && Is(r.Target, Old), "KI-10: the next start restores" + at); continue; }
+            UpdateInstaller.OnCleanExit();
+            UpdateInstaller.CleanLeftovers(r);
+            Check(opened && File.Exists(r.Journal) && Is(r.Backup, Old), "KI-10: a start during the retries does not confirm" + at);
+            scan.Dispose();
+            Check(Start(r, true, new Host()) == UpdateStartup.RollbackStarted && Is(r.Target, Old), "KI-10: the next start restores" + at);
+        }
+
+        // Opened just before the helper notices the crash: pending already, the restore becomes owed afterwards.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        Start(q, true, null);
+        UpdateJournal late = UpdateInstaller.ReadJournal(q);
+        late.Starts = UpdateInstaller.RestoreOwed;
+        UpdateInstaller.WriteJournal(q, late);
+        UpdateInstaller.OnCleanExit();
+        Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-10: an instance that is already open cannot confirm an owed restore");
+
+        // The third start is allowed to prove itself: the limit alone does not mean owed.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(q, true, null);
+        Check(UpdateInstaller.ConfirmPending() && !File.Exists(q.Journal), "the last allowed start can still confirm the new version");
+
+        // An unconfirmed instance must not take the journal of the update after it.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        Start(q, true, null);
+        UpdateInstaller.WriteJournal(q, new UpdateJournal { OldSha = NewSha, NewSha = Sha(FakePe(9)) });
+        UpdateInstaller.OnCleanExit();
+        Check(File.Exists(q.Journal), "an instance only confirms its own update");
+
+        // A scanner holds a file for a moment: unreadable is not the same as damaged or changed.
+        foreach (string held in new[] { "journal", "backup" })
+        {
+            q = Staged();
+            Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+            for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(q, true, null);
+            using (new FileStream(held == "journal" ? q.Journal : q.Backup, FileMode.Open, FileAccess.Read, FileShare.None)) Start(q, true, null);
+            UpdateInstaller.OnCleanExit();
+            Check(File.Exists(q.Journal) && Is(q.Backup, Old), "an unreadable " + held + " confirms nothing");
+            Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "the restore follows once the " + held + " is readable");
+        }
+
+        // The way out by hand: another version copied over the failed one.
+        q = Staged();
+        block = null;
+        Apply(q, new Host { OnLaunch = (e, a) => { block = new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.Read); return new Child { Exit = () => CrashCode }; } });
+        block.Dispose();
+        File.WriteAllBytes(q.Target, FakePe(9));
+        Check(Start(q, true, null) == UpdateStartup.Normal, "a version copied over the failed one starts normally");
+        UpdateInstaller.OnCleanExit();
+        Start(q, true, null);
+        Check(Eventually(() => Directory.GetFiles(Path.GetDirectoryName(q.Target)).Length == 1) && Is(q.Target, FakePe(9)), "and ends the failed update");
     }
 
     static void OtherFiles()
