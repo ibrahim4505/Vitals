@@ -105,15 +105,7 @@ namespace TempPulse
             string combined = (deviceName ?? "") + " " + (boardVendor ?? "");
             _msiHost = !skipProbe && (combined.IndexOf("MSI", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Micro-Star", StringComparison.OrdinalIgnoreCase) >= 0);
-            _allowClevoHint =
-                combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Notebook", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Monster", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
+            _allowClevoHint = ClevoHint(deviceName, boardVendor);
             _allowThinkPadHint =
                 combined.IndexOf("ThinkPad", StringComparison.OrdinalIgnoreCase) >= 0;
 
@@ -561,15 +553,39 @@ namespace TempPulse
             return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
         }
 
+        internal static bool ClevoHint(string deviceName, string boardVendor)
+        {
+            string combined = (deviceName ?? "") + " " + (boardVendor ?? "");
+            return combined.IndexOf("CLEVO", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Notebook", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("KAPOK", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("GameGaraj", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Blaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Tracer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Monster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                combined.IndexOf("Excalibur", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        internal static int DecodeClevoRpm(int raw)
+        {
+            if (raw == 0 || raw == 0xFFFF) return 0;
+            if (raw < 200) return 0;
+            int rpm = 2156220 / raw;
+            return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
+        }
+
+        internal static bool ClevoProbeAccept(int[] cpu, int[] gpu)
+        {
+            int c = cpu.Length > 0 ? cpu[0] : -1, g = gpu.Length > 0 ? gpu[0] : -1;
+            return (c >= 300 && c <= 9000) || (g >= 300 && g <= 9000);
+        }
+
         private int ReadClevoFanRpm(byte hiAddr)
         {
             int raw;
             if (!ReadEcWordAtomic(hiAddr, out raw))
                 return -1;
-            if (raw == 0 || raw == 0xFFFF) return 0;
-            if (raw < 200) return 0;
-            int rpm = 2156220 / raw;
-            return (rpm >= 0 && rpm <= 10000) ? rpm : -1;
+            return DecodeClevoRpm(raw);
         }
 
         private int ReadThinkPadFanRpm()
