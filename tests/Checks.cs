@@ -994,6 +994,21 @@ class Checks
         Check(next > 16f && next < 17.5f, "the stream continues unchanged after a late frame");
         ft.RecordPresentEvent(9999u, 1, f, 1, 0xD1UL);
         Check(ft.LateFramesDropped == 2, "frames of another process are not counted as late");
+        ft.RecordPresentEvent(4242u, t + period - f / 1000, f, 3, 0xD3UL);
+        Check(ft.LateFramesDropped == 2, "a copy of a frame on another tier is not counted as late");
+
+        // Same stream with and without late/duplicate events: every counted frame time is identical.
+        var clean = NewFpsTracker(); var noisy = NewFpsTracker();
+        long q = f; bool same = true;
+        for (int i = 0; i < 200; i++)
+        {
+            q += period + (i % 7) * (f / 2000);
+            float a = clean.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            float b = noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            if (i % 5 == 0) { noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL); noisy.RecordPresentEvent(4242u, q - period / 3, f, 1, 0xD1UL); }
+            if (a != b) same = false;
+        }
+        Check(same && noisy.LateFramesDropped == 80 && clean.LateFramesDropped == 0, "late events change only the counter, not the frame times");
 
         Check(FpsTracker.FormatLossCounters(3, 2u, 1u, true) == "late=3 events=2 rtbuffers=1", "loss counter text");
         Check(FpsTracker.FormatLossCounters(0, 0u, 0u, false) == "late=0 events=-- rtbuffers=--", "loss counter text before an ETW query");

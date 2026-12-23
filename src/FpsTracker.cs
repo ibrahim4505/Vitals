@@ -206,6 +206,9 @@ namespace TempPulse
             catch { }
             _traceThread = null;
             lock (_lock) ResetHistory();
+            // Loss counters describe one ETW session, like EventsLost: a restarted session starts at 0.
+            Interlocked.Exchange(ref _lateFramesDropped, 0);
+            _lossStatus = null;
             _retryAfter = 0;
             _traceExited = false;
             ReleaseOwnerMutex();
@@ -1044,7 +1047,8 @@ namespace TempPulse
         private long _lossQueryTicks;
         private string _lossStatus;
 
-        // Foreground frames dropped because they arrived at or before the last counted frame.
+        // Frames of the active stream dropped because they arrived at or before the last counted frame
+        // (late or repeated). Copies on other tiers are not counted. Per ETW session: reset on restart.
         public long LateFramesDropped { get { return Interlocked.Read(ref _lateFramesDropped); } }
 
         internal static string FormatLossCounters(long lateFrames, uint eventsLost, uint realTimeBuffersLost, bool queried)
@@ -1097,7 +1101,12 @@ namespace TempPulse
                     return 0f;
 
                 // Never let delayed events change the selected source or surface.
-                if (frameQpc <= _lastFrameQpc) { Interlocked.Increment(ref _lateFramesDropped); return 0f; }
+                if (frameQpc <= _lastFrameQpc)
+                {
+                    // Only the stream FPS is counting from: copies of a frame on another tier are not lost.
+                    if (tier == _activeTier) Interlocked.Increment(ref _lateFramesDropped);
+                    return 0f;
+                }
                 if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
 
                 long prevThisTier = _tierLastTicks[tier];
