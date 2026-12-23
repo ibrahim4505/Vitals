@@ -3320,6 +3320,8 @@ namespace TempPulse
                 _nvidiaRecheckTicks = now;
                 if (EnumerateNvidiaAdapterInterfaces().Count > 0) _nvidiaArrived = true;
             }
+            // NVML never ran, so another GPU is shown. That path makes no NVIDIA call and must keep working.
+            if (!_nvmlWasActive && !_nvidiaDeferred) return false;
             AbandonUnreleasedNvidiaSession();
             _nvmlGpuSleeping = true;
             ClearGpuReadings("GPU yeniden bağlanıyor");
