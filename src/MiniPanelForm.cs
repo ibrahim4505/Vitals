@@ -376,13 +376,13 @@ namespace TempPulse
 
         private const int WM_MOUSEACTIVATE = 0x0021;
         private readonly PanelClickGate _clickGate = new PanelClickGate();
-        private bool _activationClick;
+        private int _activationTick;
 
         protected override void WndProc(ref Message m)
         {
-            // Mark the press that only brings the panel to the front; guarded buttons ignore it.
-            if (m.Msg == WM_MOUSEACTIVATE && Form.ActiveForm != this)
-                _activationClick = true;
+            // Mark the left press in the client area that only brings the panel to the front; guarded buttons ignore it.
+            if (m.Msg == WM_MOUSEACTIVATE && Form.ActiveForm != this && PanelClickGate.IsLeftClientActivation(m.LParam))
+                _activationTick = PanelClickGate.MarkTick(Environment.TickCount);
             base.WndProc(ref m);
         }
 
@@ -399,12 +399,8 @@ namespace TempPulse
             return null;
         }
 
-        private void FireButton(string id)
+        private void FireButton(HitButton btn)
         {
-            if (id == null) return;
-            HitButton btn = null;
-            for (int i = _buttons.Count - 1; i >= 0; i--)
-                if (_buttons[i].Id == id) { btn = _buttons[i]; break; }
             if (btn == null) return;
             var action = btn.OnClick;
             if (action != null) action();
@@ -913,8 +909,8 @@ namespace TempPulse
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            bool activationClick = _activationClick;
-            _activationClick = false;
+            bool activationClick = PanelClickGate.IsRecentActivation(Environment.TickCount, _activationTick);
+            _activationTick = 0;
             if (e.Button != MouseButtons.Left) return;
 
             if (IsInResizeCorner(e.Location))
@@ -944,7 +940,8 @@ namespace TempPulse
             var pressed = FindButton(e.Location);
             if (pressed != null)
             {
-                FireButton(_clickGate.Press(pressed.Id, activationClick));
+                // Buttons fire on release (OnMouseUp), never here.
+                _clickGate.Press(pressed.Id, AdminRestartPolicy.IsGuardedAction(pressed.Id, !_settings.CloseToTray), activationClick);
                 return;
             }
             _clickGate.Cancel();
@@ -965,7 +962,8 @@ namespace TempPulse
             if (e.Button == MouseButtons.Left && !_draggingWindow && !_resizingWindow && !_draggingScale && !_draggingOpacity)
             {
                 var released = FindButton(e.Location);
-                FireButton(_clickGate.Release(released != null ? released.Id : null));
+                if (_clickGate.Release(released != null ? released.Id : null) != null)
+                    FireButton(released);
             }
             if (_draggingWindow && e.Button == MouseButtons.Left)
             {
@@ -998,6 +996,8 @@ namespace TempPulse
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
+            // WinForms releases capture after OnMouseUp; losing it earlier means the press was taken away.
+            if (!Capture) _clickGate.Cancel();
             if (!Capture && (_draggingWindow || _resizingWindow || _draggingScale || _draggingOpacity))
             {
                 bool shouldSave = _resizingWindow || _draggingScale || _draggingOpacity;

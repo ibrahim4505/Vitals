@@ -1227,7 +1227,8 @@ namespace TempPulse
         {
             Button btnYes, btnNo;
             CheckBox chkSkip;
-            using (Form dlg = BuildAdminPrompt(VitalsThemes.Get(_settings.UiTheme), out btnYes, out btnNo, out chkSkip))
+            System.Windows.Forms.Timer guard;
+            using (Form dlg = BuildAdminPrompt(VitalsThemes.Get(_settings.UiTheme), out btnYes, out btnNo, out chkSkip, out guard))
             {
                 DialogResult res = _panel.Visible ? dlg.ShowDialog(_panel) : dlg.ShowDialog();
                 if (_exiting) return;
@@ -1244,7 +1245,9 @@ namespace TempPulse
         }
 
         // Builds the startup admin prompt without showing it. The fonts are disposed with the dialog.
-        internal static Form BuildAdminPrompt(UiThemePalette th, out Button btnYes, out Button btnNo, out CheckBox chkSkip)
+        // guard: the timer that enables "Yes" after PromptInputGuardMs; it starts when the dialog is shown.
+        internal static Form BuildAdminPrompt(UiThemePalette th, out Button btnYes, out Button btnNo, out CheckBox chkSkip,
+            out System.Windows.Forms.Timer guard)
         {
             var dlg = new Form();
             var fTitle = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -1315,20 +1318,19 @@ namespace TempPulse
                 btnYes.FlatAppearance.BorderSize = 0;
 
                 dlg.Controls.AddRange(new Control[] { hdr, body, chkSkip, btnNo, btnYes });
-                dlg.AcceptButton = AdminRestartPolicy.PromptEnterMeansYes ? btnYes : btnNo;
+                // Enter and Esc both mean "Not now": elevation needs a deliberate click on "Yes".
+                dlg.AcceptButton = btnNo;
                 dlg.CancelButton = btnNo;
-                dlg.ActiveControl = AdminRestartPolicy.PromptEnterMeansYes ? (Control)btnYes : btnNo;
+                dlg.ActiveControl = btnNo;
 
-                if (AdminRestartPolicy.PromptInputGuardMs > 0)
-                {
-                    // A click aimed at the panel underneath must not land on "Yes" as the prompt appears.
-                    Button yes = btnYes;
-                    yes.Enabled = false;
-                    var guard = new System.Windows.Forms.Timer { Interval = AdminRestartPolicy.PromptInputGuardMs };
-                    guard.Tick += (s, e) => { guard.Stop(); if (!yes.IsDisposed) yes.Enabled = true; };
-                    dlg.Shown += (s, e) => guard.Start();
-                    dlg.Disposed += (s, e) => guard.Dispose();
-                }
+                // A click aimed at the panel underneath must not land on "Yes" as the prompt appears.
+                Button yes = btnYes;
+                yes.Enabled = false;
+                var timer = new System.Windows.Forms.Timer { Interval = AdminRestartPolicy.PromptInputGuardMs };
+                timer.Tick += (s, e) => { timer.Stop(); if (!yes.IsDisposed) yes.Enabled = true; };
+                dlg.Shown += (s, e) => timer.Start();
+                dlg.Disposed += (s, e) => timer.Dispose();
+                guard = timer;
             }
             return dlg;
         }
