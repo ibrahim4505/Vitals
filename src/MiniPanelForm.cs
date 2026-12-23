@@ -374,9 +374,47 @@ namespace TempPulse
             Invalidate();
         }
 
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private readonly PanelClickGate _clickGate = new PanelClickGate();
+        private bool _activationClick;
+
+        protected override void WndProc(ref Message m)
+        {
+            // Mark the press that only brings the panel to the front; guarded buttons ignore it.
+            if (m.Msg == WM_MOUSEACTIVATE && Form.ActiveForm != this)
+                _activationClick = true;
+            base.WndProc(ref m);
+        }
+
+        private HitButton FindButton(Point p)
+        {
+            for (int i = _buttons.Count - 1; i >= 0; i--)
+            {
+                var btn = _buttons[i];
+                if (btn.IsContent && (p.Y < HeaderH || p.X < SidebarW))
+                    continue;
+                if (btn.Bounds.Contains(p))
+                    return btn;
+            }
+            return null;
+        }
+
+        private void FireButton(string id)
+        {
+            if (id == null) return;
+            HitButton btn = null;
+            for (int i = _buttons.Count - 1; i >= 0; i--)
+                if (_buttons[i].Id == id) { btn = _buttons[i]; break; }
+            if (btn == null) return;
+            var action = btn.OnClick;
+            if (action != null) action();
+            Invalidate();
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
+            _clickGate.Cancel();
             if (_capturingHotkey)
             {
                 _capturingHotkey = false;
@@ -875,6 +913,8 @@ namespace TempPulse
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            bool activationClick = _activationClick;
+            _activationClick = false;
             if (e.Button != MouseButtons.Left) return;
 
             if (IsInResizeCorner(e.Location))
@@ -901,19 +941,13 @@ namespace TempPulse
                 return;
             }
 
-            for (int i = _buttons.Count - 1; i >= 0; i--)
+            var pressed = FindButton(e.Location);
+            if (pressed != null)
             {
-                var btn = _buttons[i];
-                if (btn.IsContent && (e.Y < HeaderH || e.X < SidebarW))
-                    continue;
-                if (btn.Bounds.Contains(e.Location))
-                {
-                    var action = btn.OnClick;
-                    if (action != null) action();
-                    Invalidate();
-                    return;
-                }
+                FireButton(_clickGate.Press(pressed.Id, activationClick));
+                return;
             }
+            _clickGate.Cancel();
 
             // Drag window from top header bar
             if (e.Y < HeaderH)
@@ -928,6 +962,11 @@ namespace TempPulse
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && !_draggingWindow && !_resizingWindow && !_draggingScale && !_draggingOpacity)
+            {
+                var released = FindButton(e.Location);
+                FireButton(_clickGate.Release(released != null ? released.Id : null));
+            }
             if (_draggingWindow && e.Button == MouseButtons.Left)
             {
                 _draggingWindow = false;

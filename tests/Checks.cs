@@ -1629,8 +1629,49 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
+    static void AdminRestartChecks()
+    {
+        System.Windows.Forms.Button yes, no;
+        System.Windows.Forms.CheckBox skip;
+        using (var dlg = TempPulseAppContext.BuildAdminPrompt(VitalsThemes.Get(default(UiThemeId)), out yes, out no, out skip))
+        {
+            Check(dlg.AcceptButton != yes, "Enter on the admin prompt does not mean Yes");
+            Check(dlg.AcceptButton == no && dlg.CancelButton == no, "Enter and Esc on the admin prompt both mean Not now");
+            Check(!yes.Enabled, "Yes on the admin prompt starts disabled");
+            Check(!skip.Checked, "Do not ask again starts unchecked");
+        }
+        Check(AdminRestartPolicy.PromptInputGuardMs >= 500, "admin prompt ignores input for at least 500 ms");
+
+        foreach (string id in new[] { "admin_fps", "about_admin", "about_exit", "about_reset", "about_update", "about_pawnio", "about_pawnio_repair" })
+            Check(AdminRestartPolicy.IsGuardedAction(id), "guarded panel action " + id);
+        Check(!AdminRestartPolicy.IsGuardedAction("nav_dashboard") && !AdminRestartPolicy.IsGuardedAction(null), "ordinary panel buttons are not guarded");
+
+        var gate = new PanelClickGate();
+        Check(gate.Press("admin_fps", false) == null, "panel buttons do not fire on press");
+        Check(gate.Release("admin_fps") == "admin_fps", "panel button fires on release over the same button");
+        Check(gate.Press("admin_fps", true) == null && gate.Release("admin_fps") == null,
+            "the click that activates the panel cannot restart as admin");
+        Check(gate.Press("about_exit", true) == null && gate.Release("about_exit") == null,
+            "the click that activates the panel cannot quit Vitals");
+        Check(gate.Press("nav_dashboard", true) == null && gate.Release("nav_dashboard") == "nav_dashboard",
+            "the activation click still works for ordinary buttons");
+        Check(gate.Press("admin_fps", false) == null && gate.Release("about_exit") == null,
+            "press on one button and release on another fires nothing");
+        Check(gate.Press("admin_fps", false) == null && gate.Release(null) == null,
+            "dragging off a button cancels it");
+        gate.Press("admin_fps", false);
+        gate.Cancel();
+        Check(gate.Release("admin_fps") == null, "losing focus cancels a pending press");
+        Check(gate.Release("admin_fps") == null, "a release without a press fires nothing");
+
+        Check(AdminRestartPolicy.RestartMutexWaitMs >= 10000,
+            "elevated restart waits at least 10 s for the old instance to release the mutex");
+    }
+
     static void Main()
     {
+        AdminRestartChecks();
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();

@@ -95,7 +95,7 @@ namespace TempPulse
                 if (!hasHandle && isRestart)
                 {
                     // Wait cleanly for the previous non-admin instance to exit & release the mutex
-                    try { hasHandle = mutex.WaitOne(3000, false); }
+                    try { hasHandle = mutex.WaitOne(AdminRestartPolicy.RestartMutexWaitMs, false); }
                     catch (AbandonedMutexException) { hasHandle = true; }
                 }
 
@@ -706,7 +706,7 @@ namespace TempPulse
             if (!_engine.Snapshot.IsAdmin)
             {
                 var adminItem = new ToolStripMenuItem(UiText.Get("YÖNETİCİ OLARAK AÇ (FPS)")) { Padding = new Padding(0, 3, 0, 3) };
-                adminItem.Click += (s, e) => RestartAsAdmin();
+                adminItem.Click += (s, e) => RestartAsAdmin("tray");
                 menu.Items.Add(adminItem);
             }
 
@@ -1225,11 +1225,32 @@ namespace TempPulse
 
         private void ShowAdminStartupPrompt()
         {
-            UiThemePalette th = VitalsThemes.Get(_settings.UiTheme);
-            using (var dlg = new Form())
-            using (var fTitle = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var fBody = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var fBtn = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            Button btnYes, btnNo;
+            CheckBox chkSkip;
+            using (Form dlg = BuildAdminPrompt(VitalsThemes.Get(_settings.UiTheme), out btnYes, out btnNo, out chkSkip))
+            {
+                DialogResult res = _panel.Visible ? dlg.ShowDialog(_panel) : dlg.ShowDialog();
+                if (_exiting) return;
+                if (chkSkip.Checked)
+                {
+                    _settings.SkipAdminPrompt = true;
+                    _settings.Save();
+                }
+                if (res == DialogResult.Yes)
+                {
+                    RestartAsAdmin("startup_prompt");
+                }
+            }
+        }
+
+        // Builds the startup admin prompt without showing it. The fonts are disposed with the dialog.
+        internal static Form BuildAdminPrompt(UiThemePalette th, out Button btnYes, out Button btnNo, out CheckBox chkSkip)
+        {
+            var dlg = new Form();
+            var fTitle = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            var fBody = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel);
+            var fBtn = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fTitle.Dispose(); fBody.Dispose(); fBtn.Dispose(); };
             {
                 dlg.Text = UiText.Get("Vitals — Yönetici İzni");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -1260,7 +1281,7 @@ namespace TempPulse
                     Font = fBody
                 };
 
-                var chkSkip = new CheckBox
+                chkSkip = new CheckBox
                 {
                     Text = UiText.Get("Bir daha sorma"),
                     Left = 20, Top = 110, Width = 200, Height = 22,
@@ -1269,7 +1290,7 @@ namespace TempPulse
                     Font = fBody
                 };
 
-                var btnNo = new Button
+                btnNo = new Button
                 {
                     Text = UiText.Get("Şimdi Değil"),
                     DialogResult = DialogResult.No,
@@ -1281,7 +1302,7 @@ namespace TempPulse
                 };
                 btnNo.FlatAppearance.BorderColor = th.BorderOuter;
 
-                var btnYes = new Button
+                btnYes = new Button
                 {
                     Text = UiText.Get("Evet, çalıştır"),
                     DialogResult = DialogResult.Yes,
@@ -1294,25 +1315,32 @@ namespace TempPulse
                 btnYes.FlatAppearance.BorderSize = 0;
 
                 dlg.Controls.AddRange(new Control[] { hdr, body, chkSkip, btnNo, btnYes });
-                dlg.AcceptButton = btnYes;
+                dlg.AcceptButton = AdminRestartPolicy.PromptEnterMeansYes ? btnYes : btnNo;
                 dlg.CancelButton = btnNo;
+                dlg.ActiveControl = AdminRestartPolicy.PromptEnterMeansYes ? (Control)btnYes : btnNo;
 
-                DialogResult res = _panel.Visible ? dlg.ShowDialog(_panel) : dlg.ShowDialog();
-                if (_exiting) return;
-                if (chkSkip.Checked)
+                if (AdminRestartPolicy.PromptInputGuardMs > 0)
                 {
-                    _settings.SkipAdminPrompt = true;
-                    _settings.Save();
-                }
-                if (res == DialogResult.Yes)
-                {
-                    RestartAsAdmin();
+                    // A click aimed at the panel underneath must not land on "Yes" as the prompt appears.
+                    Button yes = btnYes;
+                    yes.Enabled = false;
+                    var guard = new System.Windows.Forms.Timer { Interval = AdminRestartPolicy.PromptInputGuardMs };
+                    guard.Tick += (s, e) => { guard.Stop(); if (!yes.IsDisposed) yes.Enabled = true; };
+                    dlg.Shown += (s, e) => guard.Start();
+                    dlg.Disposed += (s, e) => guard.Dispose();
                 }
             }
+            return dlg;
         }
 
         private void RestartAsAdmin()
         {
+            RestartAsAdmin("panel");
+        }
+
+        private void RestartAsAdmin(string source)
+        {
+            AppSettings.LogEvent("Admin.Restart", "source=" + source);
             try
             {
                 var psi = new ProcessStartInfo
@@ -1325,9 +1353,11 @@ namespace TempPulse
                 using (Process p = Process.Start(psi)) { }
                 ExitApp();
             }
-            catch
+            catch (Exception ex)
             {
-                // User cancelled UAC prompt
+                // Usually the user cancelled the UAC prompt (Win32Exception 1223); keep running unelevated.
+                var w = ex as System.ComponentModel.Win32Exception;
+                AppSettings.LogEvent("Admin.Restart", "failed " + ex.GetType().Name + (w != null ? " " + w.NativeErrorCode : ""));
             }
         }
 

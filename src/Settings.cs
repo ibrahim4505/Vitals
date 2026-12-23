@@ -427,6 +427,12 @@ namespace TempPulse
             WriteDiagnostic("GPU", sample, 2);
         }
 
+        // Rare user-driven events (admin restart and its failure). Not throttled.
+        internal static void LogEvent(string area, string details)
+        {
+            WriteDiagnostic(area, details, 0);
+        }
+
         // One line per wake hold window; not throttled with the periodic GPU sample.
         internal static void LogGpuSettle(string details)
         {
