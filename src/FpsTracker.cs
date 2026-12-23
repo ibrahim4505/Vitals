@@ -206,6 +206,9 @@ namespace TempPulse
             catch { }
             _traceThread = null;
             lock (_lock) ResetHistory();
+            // Loss counters describe one ETW session, like EventsLost: a restarted session starts at 0.
+            Interlocked.Exchange(ref _lateFramesDropped, 0);
+            _lossStatus = null;
             _retryAfter = 0;
             _traceExited = false;
             ReleaseOwnerMutex();
@@ -1039,6 +1042,51 @@ namespace TempPulse
             return tier == WindowTier || tier == ForeignWindowTier;
         }
 
+        // Diagnostics only: nothing here feeds back into what FPS counts.
+        private long _lateFramesDropped;
+        private long _lossQueryTicks;
+        private string _lossStatus;
+
+        // Events of the active tier whose timestamp is older than or equal to the last counted frame. This includes
+        // helper surfaces of the same tier, so it is not a number of lost game frames. Copies on other tiers are not
+        // counted. Per ETW session: reset on restart.
+        public long LateFramesDropped { get { return Interlocked.Read(ref _lateFramesDropped); } }
+
+        internal static string FormatLossCounters(long lateFrames, uint eventsLost, uint realTimeBuffersLost, bool queried)
+        {
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "late={0} events={1} rtbuffers={2}", lateFrames,
+                queried ? eventsLost.ToString(System.Globalization.CultureInfo.InvariantCulture) : "--",
+                queried ? realTimeBuffersLost.ToString(System.Globalization.CultureInfo.InvariantCulture) : "--");
+        }
+
+        // The ETW session's own loss counters, queried at most every 5 s (one ControlTrace call).
+        public string LossStatus
+        {
+            get
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (_lossStatus == null || now - _lossQueryTicks >= 5 * Stopwatch.Frequency)
+                {
+                    _lossQueryTicks = now;
+                    uint ev = 0, rt = 0;
+                    bool ok = false;
+                    ulong handle = _sessionHandle;
+                    if (handle != 0)
+                    {
+                        try
+                        {
+                            var props = CreateSessionProperties();
+                            ok = ControlTraceW(handle, null, ref props, EVENT_TRACE_CONTROL_QUERY) == ERROR_SUCCESS;
+                            if (ok) { ev = props.Properties.EventsLost; rt = props.Properties.RealTimeBuffersLost; }
+                        }
+                        catch { ok = false; }
+                    }
+                    _lossStatus = FormatLossCounters(LateFramesDropped, ev, rt, ok);
+                }
+                return _lossStatus;
+            }
+        }
+
         internal float RecordPresentEvent(uint processId, long frameQpc, long freq, int tier, ulong surfaceKey, uint dxgiFlags = 0u, int windowGen = -1)
         {
             if (tier == 1 && IsDxgiPresentTest(dxgiFlags))
@@ -1054,7 +1102,12 @@ namespace TempPulse
                     return 0f;
 
                 // Never let delayed events change the selected source or surface.
-                if (frameQpc <= _lastFrameQpc) return 0f;
+                if (frameQpc <= _lastFrameQpc)
+                {
+                    // Only the stream FPS is counting from: copies of a frame on another tier are not lost.
+                    if (tier == _activeTier) Interlocked.Increment(ref _lateFramesDropped);
+                    return 0f;
+                }
                 if (frameQpc > _lastInputTick) _lastInputTick = frameQpc;
 
                 long prevThisTier = _tierLastTicks[tier];

@@ -36,19 +36,43 @@ namespace TempPulse
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        private static void ShowUpdateFailure(string reason)
+        {
+            bool en = true;
+            try { en = AppSettings.Load().English; } catch { }
+            MessageBox.Show(
+                UpdateInstaller.FailureMessage(reason, en),
+                en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
+            // The update helper runs before the mutex, the settings and any window.
+            int helperExit;
+            if (UpdateInstaller.TryRunHelper(args, out helperExit))
+            {
+                Environment.ExitCode = helperExit;
+                return;
+            }
+
             bool isRestart = false;
             bool forceMinimized = false;
             bool updateFailed = false;
+            string updateFailedReason = null;
             if (args != null)
             {
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (args[i] == "--restart") isRestart = true;
                     else if (args[i] == "--minimized") forceMinimized = true;
-                    else if (args[i] == "--update-failed") updateFailed = true;
+                    else if (UpdateInstaller.ParseFailedReason(args[i]) != null)
+                    {
+                        updateFailed = true;
+                        updateFailedReason = UpdateInstaller.ParseFailedReason(args[i]);
+                    }
                 }
             }
 
@@ -56,15 +80,7 @@ namespace TempPulse
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                bool en = true;
-                try { en = AppSettings.Load().English; } catch { }
-                MessageBox.Show(
-                    en
-                        ? "Vitals could not replace Vitals.exe because the file was locked.\n\nClose other Vitals instances or antivirus locks and try updating again."
-                        : "Vitals.exe dosyası kilitli olduğu için güncelleme uygulanamadı.\n\nDiğer Vitals pencerelerini kapatıp güncellemeyi tekrar dene.",
-                    en ? "Vitals PC — Update failed" : "Vitals PC — Güncelleme başarısız",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
+                ShowUpdateFailure(updateFailedReason);
             }
 
             bool createdNew = false;
@@ -95,7 +111,7 @@ namespace TempPulse
                 if (!hasHandle && isRestart)
                 {
                     // Wait cleanly for the previous non-admin instance to exit & release the mutex
-                    try { hasHandle = mutex.WaitOne(3000, false); }
+                    try { hasHandle = mutex.WaitOne(AdminRestartPolicy.RestartMutexWaitMs, false); }
                     catch (AbandonedMutexException) { hasHandle = true; }
                 }
 
@@ -111,6 +127,10 @@ namespace TempPulse
 
                 try
                 {
+                    // Restores the previous version when an unconfirmed update keeps failing to start.
+                    UpdateStartup startup = UpdateInstaller.OnStartup(!updateFailed);
+                    if (startup == UpdateStartup.RollbackStarted) return;
+
                     try
                     {
                         if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
@@ -127,6 +147,8 @@ namespace TempPulse
                         Application.SetCompatibleTextRenderingDefault(false);
                     }
 
+                    if (startup == UpdateStartup.RestoreBlocked) ShowUpdateFailure("rollback");
+                    UpdateInstaller.GuardUiExceptions();
                     using (var ctx = new TempPulseAppContext(forceMinimized))
                     {
                         Application.Run(ctx);
@@ -706,7 +728,7 @@ namespace TempPulse
             if (!_engine.Snapshot.IsAdmin)
             {
                 var adminItem = new ToolStripMenuItem(UiText.Get("YÖNETİCİ OLARAK AÇ (FPS)")) { Padding = new Padding(0, 3, 0, 3) };
-                adminItem.Click += (s, e) => RestartAsAdmin();
+                adminItem.Click += (s, e) => RestartAsAdmin("tray");
                 menu.Items.Add(adminItem);
             }
 
@@ -970,6 +992,7 @@ namespace TempPulse
             snap.FpsTrackingActive = _fpsTracker.IsRunning;
             snap.FpsRequiresAdmin = _fpsTracker.RequiresAdmin;
             snap.EtwFilterStatus = _fpsTracker.IsRunning ? _fpsTracker.EtwFilterStatus : null;
+            snap.EtwLossStatus = _fpsTracker.IsRunning ? _fpsTracker.LossStatus : null;
             int ftCount;
             float ftMs;
             int lowFps;
@@ -1046,6 +1069,7 @@ namespace TempPulse
                     UpdateTrayVisuals();
                     CheckOverheatAlert();
                 }
+                UpdateInstaller.OnUiRefreshed();
             }
             catch (Exception ex)
             {
@@ -1098,7 +1122,7 @@ namespace TempPulse
                 string highTxt = highT >= 0f ? Math.Min(199, (int)Math.Round(highT)).ToString() : "--";
                 bool highCrit = highT >= warn;
                 float highFill = highT >= 0f ? Math.Max(0.05f, Math.Min(1f, (highT - 25f) / Math.Max(30f, warn - 25f))) : 0f;
-                string cpuPart = snap.Cpu.Available ? string.Format("CPU {0:0}°", snap.Cpu.CurrentC) : "CPU --";
+                string cpuPart = snap.Cpu.Available ? "CPU " + CpuTempSources.Format(snap, "{0:0}°") : "CPU --";
                 string gpuPart = snap.Gpu.Available ? string.Format("GPU {0:0}°", snap.Gpu.CurrentC) : "GPU --";
                 string fpsPart = snap.Fps >= 0 ? string.Format(" | {0} FPS", snap.Fps) : "";
                 string highTip = string.Format("Vitals | {0} | {1}{2}", cpuPart, gpuPart, fpsPart);
@@ -1112,7 +1136,7 @@ namespace TempPulse
                 bool cpuCrit = snap.Cpu.Available && snap.Cpu.CurrentC >= warn;
                 float cpuFill = snap.Cpu.Available ? Math.Max(0.05f, Math.Min(1f, (snap.Cpu.CurrentC - 25f) / Math.Max(30f, warn - 25f))) : 0f;
                 string cpuTip = string.Format(UiText.Get("Vitals CPU | {0} | %{1:0}{2}"),
-                    snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
+                    snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--",
                     snap.CpuLoadPercent,
                     snap.CpuPowerAvailable ? " | " + snap.FormatCpuPower("{0:0}W") : "");
                 UpdateTraySlot(_trayCpu, cpuTxt, "CPU", baseTxt, TrayAccentCpu, cpuFill, cpuCrit, cpuTip);
@@ -1178,7 +1202,7 @@ namespace TempPulse
 
             if (_engine.Snapshot.Cpu.Available && _engine.Snapshot.Cpu.CurrentC >= _settings.WarnThresholdC)
             {
-                hotName = "CPU";
+                hotName = CpuTempSources.IsApproximate(_engine.Snapshot.CpuTempSource) ? "CPU (~ACPI)" : "CPU";
                 hotTemp = _engine.Snapshot.Cpu.CurrentC;
             }
             if (_engine.Snapshot.Gpu.Available && _engine.Snapshot.Gpu.CurrentC >= _settings.WarnThresholdC &&
@@ -1225,11 +1249,35 @@ namespace TempPulse
 
         private void ShowAdminStartupPrompt()
         {
-            UiThemePalette th = VitalsThemes.Get(_settings.UiTheme);
-            using (var dlg = new Form())
-            using (var fTitle = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var fBody = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var fBtn = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            Button btnYes, btnNo;
+            CheckBox chkSkip;
+            System.Windows.Forms.Timer guard;
+            using (Form dlg = BuildAdminPrompt(VitalsThemes.Get(_settings.UiTheme), out btnYes, out btnNo, out chkSkip, out guard))
+            {
+                DialogResult res = _panel.Visible ? dlg.ShowDialog(_panel) : dlg.ShowDialog();
+                if (_exiting) return;
+                if (chkSkip.Checked)
+                {
+                    _settings.SkipAdminPrompt = true;
+                    _settings.Save();
+                }
+                if (res == DialogResult.Yes)
+                {
+                    RestartAsAdmin("startup_prompt");
+                }
+            }
+        }
+
+        // Builds the startup admin prompt without showing it. The fonts are disposed with the dialog.
+        // guard: the timer that enables "Yes" after PromptInputGuardMs; it starts when the dialog is shown.
+        internal static Form BuildAdminPrompt(UiThemePalette th, out Button btnYes, out Button btnNo, out CheckBox chkSkip,
+            out System.Windows.Forms.Timer guard)
+        {
+            var dlg = new Form();
+            var fTitle = new Font("Segoe UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            var fBody = new Font("Segoe UI", 13.0f, FontStyle.Regular, GraphicsUnit.Pixel);
+            var fBtn = new Font("Segoe UI", 12.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fTitle.Dispose(); fBody.Dispose(); fBtn.Dispose(); };
             {
                 dlg.Text = UiText.Get("Vitals — Yönetici İzni");
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -1260,7 +1308,7 @@ namespace TempPulse
                     Font = fBody
                 };
 
-                var chkSkip = new CheckBox
+                chkSkip = new CheckBox
                 {
                     Text = UiText.Get("Bir daha sorma"),
                     Left = 20, Top = 110, Width = 200, Height = 22,
@@ -1269,7 +1317,7 @@ namespace TempPulse
                     Font = fBody
                 };
 
-                var btnNo = new Button
+                btnNo = new Button
                 {
                     Text = UiText.Get("Şimdi Değil"),
                     DialogResult = DialogResult.No,
@@ -1281,7 +1329,7 @@ namespace TempPulse
                 };
                 btnNo.FlatAppearance.BorderColor = th.BorderOuter;
 
-                var btnYes = new Button
+                btnYes = new Button
                 {
                     Text = UiText.Get("Evet, çalıştır"),
                     DialogResult = DialogResult.Yes,
@@ -1294,25 +1342,31 @@ namespace TempPulse
                 btnYes.FlatAppearance.BorderSize = 0;
 
                 dlg.Controls.AddRange(new Control[] { hdr, body, chkSkip, btnNo, btnYes });
-                dlg.AcceptButton = btnYes;
+                // Enter and Esc both mean "Not now": elevation needs a deliberate click on "Yes".
+                dlg.AcceptButton = btnNo;
                 dlg.CancelButton = btnNo;
+                dlg.ActiveControl = btnNo;
 
-                DialogResult res = _panel.Visible ? dlg.ShowDialog(_panel) : dlg.ShowDialog();
-                if (_exiting) return;
-                if (chkSkip.Checked)
-                {
-                    _settings.SkipAdminPrompt = true;
-                    _settings.Save();
-                }
-                if (res == DialogResult.Yes)
-                {
-                    RestartAsAdmin();
-                }
+                // A click aimed at the panel underneath must not land on "Yes" as the prompt appears.
+                Button yes = btnYes;
+                yes.Enabled = false;
+                var timer = new System.Windows.Forms.Timer { Interval = AdminRestartPolicy.PromptInputGuardMs };
+                timer.Tick += (s, e) => { timer.Stop(); if (!yes.IsDisposed) yes.Enabled = true; };
+                dlg.Shown += (s, e) => timer.Start();
+                dlg.Disposed += (s, e) => timer.Dispose();
+                guard = timer;
             }
+            return dlg;
         }
 
         private void RestartAsAdmin()
         {
+            RestartAsAdmin("panel");
+        }
+
+        private void RestartAsAdmin(string source)
+        {
+            AppSettings.LogEvent("Admin.Restart", "source=" + source);
             try
             {
                 var psi = new ProcessStartInfo
@@ -1325,9 +1379,11 @@ namespace TempPulse
                 using (Process p = Process.Start(psi)) { }
                 ExitApp();
             }
-            catch
+            catch (Exception ex)
             {
-                // User cancelled UAC prompt
+                // Usually the user cancelled the UAC prompt (Win32Exception 1223); keep running unelevated.
+                var w = ex as System.ComponentModel.Win32Exception;
+                AppSettings.LogEvent("Admin.Restart", "failed " + ex.GetType().Name + (w != null ? " " + w.NativeErrorCode : ""));
             }
         }
 
@@ -1348,6 +1404,7 @@ namespace TempPulse
         {
             if (_exiting) return;
             _exiting = true;
+            UpdateInstaller.OnCleanExit();
 
             try { _hotkeyWindow.Dispose(); } catch { }
             _stopEvent.Set();

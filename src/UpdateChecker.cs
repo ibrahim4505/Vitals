@@ -35,7 +35,9 @@ namespace TempPulse
         Verifying,
         Applying,
         IntegrityFailed,
-        DownloadFailed
+        DownloadFailed,
+        FolderNotWritable,
+        ApplyFailed
     }
 
     internal sealed class UpdateInfo
@@ -54,7 +56,7 @@ namespace TempPulse
     /// </summary>
     internal sealed class UpdateChecker
     {
-        internal const string CurrentVersion = "0.9.0";
+        internal const string CurrentVersion = "0.9.1";
         private const string LatestWebUrl = "https://github.com/ibrahim4505/Vitals/releases/latest";
         private const string AllowedDownloadPrefix = "https://github.com/ibrahim4505/Vitals/releases/download/";
         private const string ReleasesPageFallback = "https://github.com/ibrahim4505/Vitals/releases";
@@ -119,6 +121,10 @@ namespace TempPulse
                     return english ? "SHA-256 verification failed. Update cancelled." : "SHA-256 doğrulaması başarısız. Güncelleme iptal edildi.";
                 case UpdateStatusKind.DownloadFailed:
                     return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
+                case UpdateStatusKind.FolderNotWritable:
+                    return english ? "The Vitals folder or Vitals.exe is write-protected." : "Vitals klasörü veya Vitals.exe yazmaya kapalı.";
+                case UpdateStatusKind.ApplyFailed:
+                    return english ? "Update could not be applied. Your version is unchanged." : "Güncelleme uygulanamadı. Mevcut sürümün değişmedi.";
                 default:
                     return "";
             }
@@ -216,11 +222,15 @@ namespace TempPulse
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-                string dir = Path.GetDirectoryName(currentExe);
-                string stagedExe = Path.Combine(dir, "Vitals.exe.new");
+                UpdateStatusKind failure = UpdateStatusKind.DownloadFailed;
                 try
                 {
+                    string currentExe = Process.GetCurrentProcess().MainModule.FileName;
+                    if (!UpdateInstaller.IsInstallWritable(currentExe))
+                    {
+                        failure = UpdateStatusKind.FolderNotWritable;
+                        throw new UnauthorizedAccessException("Install folder is not writable.");
+                    }
                     EnsureTls12();
                     byte[] payload = DownloadBytes(info.DownloadUrl, 45000, pct =>
                     {
@@ -253,8 +263,6 @@ namespace TempPulse
                     if (string.IsNullOrEmpty(expectedHash) || !VerifySha256(exeBytes, expectedHash))
                         throw new CryptographicException("SHA-256 verification failed.");
 
-                    File.WriteAllBytes(stagedExe, exeBytes);
-
                     lock (_sync)
                     {
                         _state = UpdateState.Applying;
@@ -263,12 +271,12 @@ namespace TempPulse
                     }
                     if (onChanged != null) onChanged();
 
-                    LaunchSwapAndRestart(Process.GetCurrentProcess().Id, currentExe, stagedExe);
+                    failure = UpdateStatusKind.ApplyFailed;
+                    UpdateInstaller.PrepareAndLaunch(currentExe, exeBytes, expectedHash);
                     if (onRequestExit != null) onRequestExit();
                 }
                 catch (CryptographicException)
                 {
-                    try { if (File.Exists(stagedExe)) File.Delete(stagedExe); } catch { }
                     lock (_sync)
                     {
                         _state = UpdateState.Available;
@@ -278,13 +286,13 @@ namespace TempPulse
                     Interlocked.Exchange(ref _busy, 0);
                     if (onChanged != null) onChanged();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    try { if (File.Exists(stagedExe)) File.Delete(stagedExe); } catch { }
+                    AppSettings.LogError("Update", ex);
                     lock (_sync)
                     {
                         _state = UpdateState.Available;
-                        _statusKind = UpdateStatusKind.DownloadFailed;
+                        _statusKind = failure;
                         _statusArg = "";
                     }
                     Interlocked.Exchange(ref _busy, 0);
@@ -427,7 +435,7 @@ namespace TempPulse
             }
         }
 
-        private static bool IsHex64(string s)
+        internal static bool IsHex64(string s)
         {
             if (string.IsNullOrEmpty(s) || s.Length != 64) return false;
             for (int i = 0; i < 64; i++)
@@ -562,47 +570,6 @@ namespace TempPulse
             if (parts.Length == 1) s = s + ".0.0";
             else if (parts.Length == 2) s = s + ".0";
             return Version.TryParse(s, out version);
-        }
-
-        internal static string BuildSwapScript(int pid, string targetExe, string stagedExe)
-        {
-            return
-                "@echo off\r\n" +
-                "chcp 65001 >nul\r\n" +
-                "setlocal\r\n" +
-                "set \"PID=" + pid + "\"\r\n" +
-                "set \"DST=" + targetExe + "\"\r\n" +
-                "set \"SRC=" + stagedExe + "\"\r\n" +
-                "for /L %%w in (1,1,20) do (\r\n" +
-                "  tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul || goto swap\r\n" +
-                "  timeout /t 1 /nobreak >nul\r\n" +
-                ")\r\n" +
-                ":swap\r\n" +
-                "for /L %%i in (1,1,10) do (\r\n" +
-                "  move /Y \"%SRC%\" \"%DST%\" >nul 2>&1 && goto launch\r\n" +
-                "  timeout /t 1 /nobreak >nul\r\n" +
-                ")\r\n" +
-                "del /F /Q \"%SRC%\" >nul 2>&1\r\n" +
-                "start \"\" \"%DST%\" --update-failed\r\n" +
-                "del /F /Q \"%~f0\" >nul 2>&1\r\n" +
-                "exit /b 1\r\n" +
-                ":launch\r\n" +
-                "start \"\" \"%DST%\"\r\n" +
-                "del /F /Q \"%~f0\" >nul 2>&1\r\n";
-        }
-
-        private static void LaunchSwapAndRestart(int pid, string targetExe, string stagedExe)
-        {
-            string scriptPath = Path.Combine(Path.GetTempPath(), "vitals_update_" + Guid.NewGuid().ToString("N") + ".cmd");
-            string script = BuildSwapScript(pid, targetExe, stagedExe);
-
-            File.WriteAllText(scriptPath, script, new UTF8Encoding(false));
-            Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + scriptPath + "\"")
-            {
-                WindowStyle = ProcessWindowStyle.Hidden,
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
         }
     }
 }

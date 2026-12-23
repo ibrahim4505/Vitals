@@ -342,6 +342,132 @@ namespace TempPulse
         }
     }
 
+    public enum CpuTempSource
+    {
+        None = 0,
+        IntelPackage,   // PawnIO MSR 0x1B1 package DTS
+        AmdPackage,     // PawnIO SMN Tctl
+        HwInfo,         // HWiNFO shared memory
+        Afterburner,    // MSI Afterburner shared memory
+        ThermalZone,    // Windows "Thermal Zone Information" counter: ACPI zone, not the CPU die
+        AcpiWmi         // MSAcpi_ThermalZoneTemperature: ACPI zone, not the CPU die
+    }
+
+    internal static class CpuTempSources
+    {
+        // ACPI thermal zones report a firmware value that often lags or sits near the chassis, not the CPU package.
+        internal static bool IsApproximate(CpuTempSource source)
+        {
+            return source == CpuTempSource.ThermalZone || source == CpuTempSource.AcpiWmi;
+        }
+
+        // CPU temperature for display: "~" marks an approximate (ACPI thermal zone) value.
+        internal static string Format(SystemSnapshot s, string format)
+        {
+            return (IsApproximate(s.CpuTempSource) ? "~" : "") + string.Format(format, s.Cpu.CurrentC);
+        }
+
+        // For draw helpers that format the temperature themselves: true when the value needs the "~" marker.
+        internal static bool IsMarked(SystemSnapshot s)
+        {
+            return s.Cpu != null && s.Cpu.Available && IsApproximate(s.CpuTempSource);
+        }
+
+        // Fixed English labels for the hardware report.
+        internal static string ReportLabel(CpuTempSource source)
+        {
+            switch (source)
+            {
+                case CpuTempSource.IntelPackage: return "PawnIO Intel package";
+                case CpuTempSource.AmdPackage: return "PawnIO AMD Tctl";
+                case CpuTempSource.HwInfo: return "HWiNFO";
+                case CpuTempSource.Afterburner: return "MSI Afterburner";
+                case CpuTempSource.ThermalZone: return "Windows thermal zone (approximate)";
+                case CpuTempSource.AcpiWmi: return "ACPI thermal zone (approximate)";
+                default: return "--";
+            }
+        }
+    }
+
+    // Decides which CPU temperature source owns the statistics (min/avg/max, history). Every reading is shown;
+    // only readings from the committed source are recorded. Another source takes over once the committed one
+    // has been absent for ConfirmSeconds while other sources answer, so a short glitch (a failed HWiNFO read
+    // is retried only after 3 s) does not wipe the statistics.
+    internal sealed class CpuTempSourceGate
+    {
+        internal const double ConfirmSeconds = 5.0;
+        // The failed HWiNFO/Afterburner probe is retried after 3 s, and the retry lands on a poll tick.
+        internal const double FallbackRetrySeconds = 3.0;
+        private double _confirmSeconds = ConfirmSeconds;
+        private CpuTempSource _committed;
+
+        internal double ConfirmWindowSeconds { get { return _confirmSeconds; } }
+
+        // Keeps the takeover window clear of the fallback retry at slow poll intervals.
+        internal void SetPollInterval(int pollMs)
+        {
+            _confirmSeconds = Math.Max(ConfirmSeconds, FallbackRetrySeconds + 2.0 * Math.Max(0, pollMs) / 1000.0);
+        }
+        private bool _pending;
+        private long _pendingSinceTicks;
+
+        internal CpuTempSource Committed { get { return _committed; } }
+
+        // Returns true when this reading belongs to the statistics.
+        internal bool Accept(CpuTempSource source, long nowTicks, long ticksPerSecond)
+        {
+            if (_committed == CpuTempSource.None || source == _committed)
+            {
+                _committed = source;
+                _pending = false;
+                return true;
+            }
+            // Any reading from another source, whichever it is, continues the same takeover window.
+            if (!_pending)
+            {
+                _pending = true;
+                _pendingSinceTicks = nowTicks;
+            }
+            if (nowTicks - _pendingSinceTicks < (long)(_confirmSeconds * ticksPerSecond)) return false;
+            _committed = source;
+            _pending = false;
+            return true;
+        }
+
+        private long _lastPollTicks;
+
+        // The engine does not know the user's poll interval; the gap between polls (capped at the 2 s maximum
+        // setting, so a sleep/resume stall does not stretch the window) stands in for it.
+        internal void NotePoll(long nowTicks, long ticksPerSecond)
+        {
+            if (_lastPollTicks != 0 && ticksPerSecond > 0 && nowTicks > _lastPollTicks)
+                SetPollInterval((int)Math.Min(2000L, (nowTicks - _lastPollTicks) * 1000L / ticksPerSecond));
+            _lastPollTicks = nowTicks;
+        }
+
+        internal static void Apply(SystemSnapshot s, CpuTempSourceGate gate, bool ok, float tempC, CpuTempSource source,
+            string subtitle, long nowTicks, long ticksPerSecond)
+        {
+            gate.NotePoll(nowTicks, ticksPerSecond);
+            if (!ok)
+            {
+                // The committed source stays, so its statistics survive a gap with no reading at all.
+                s.Cpu.SetUnavailable("Termal sensör okunamadı");
+                s.CpuTempSource = CpuTempSource.None;
+                return;
+            }
+            // The UI reads value and source without a shared lock; order the writes so that a frame caught in
+            // between errs toward the "~" marker, never shows an approximate value unmarked.
+            bool approx = CpuTempSources.IsApproximate(source);
+            if (approx) s.CpuTempSource = source;
+            if (gate.Accept(source, nowTicks, ticksPerSecond))
+                s.Cpu.UpdateTemp(tempC, subtitle, (int)source);
+            else
+                s.Cpu.ShowTemp(tempC, subtitle);
+            if (!approx) s.CpuTempSource = source;
+        }
+    }
+
     public sealed class SensorMetric
     {
         private readonly object _sync = new object();
@@ -411,6 +537,60 @@ namespace TempPulse
             Name = name;
             History = new TempHistory(60);
         }
+
+        // sourceKey names where the value came from (0 = unspecified). Min/avg/max and history describe one source.
+        public void UpdateTemp(float tempC, string subtitle, int sourceKey)
+        {
+            if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+            {
+                SetUnavailable("Termal sensör okunamadı");
+                return;
+            }
+            bool sourceChanged;
+            lock (_sync)
+            {
+                sourceChanged = _hasSourceKey && sourceKey != _sourceKey;
+                _sourceKey = sourceKey;
+                _hasSourceKey = true;
+                if (sourceChanged)
+                {
+                    _minC = float.MaxValue;
+                    _maxC = float.MinValue;
+                    _tempSum = 0.0;
+                    _tempCount = 0;
+                    History.Clear();
+                }
+                _available = true;
+                _unavailableReason = null;
+                _currentC = tempC;
+                if (tempC < _minC) _minC = tempC;
+                if (tempC > _maxC) _maxC = tempC;
+                _tempSum += tempC;
+                _tempCount++;
+                _subtitle = subtitle;
+            }
+            History.Push(tempC);
+        }
+
+        // Shows a reading without adding it to min/avg/max or history (a source that does not own the statistics).
+        public void ShowTemp(float tempC, string subtitle)
+        {
+            if (float.IsNaN(tempC) || float.IsInfinity(tempC) || tempC < 2f || tempC > 135f)
+            {
+                SetUnavailable("Termal sensör okunamadı");
+                return;
+            }
+            lock (_sync)
+            {
+                _available = true;
+                _unavailableReason = null;
+                _currentC = tempC;
+                _subtitle = subtitle;
+            }
+        }
+
+        private int _sourceKey;
+        private bool _hasSourceKey;
 
         public void UpdateTemp(float tempC, string subtitle)
         {
@@ -525,6 +705,8 @@ namespace TempPulse
         public bool IsIntegratedGpu { get; set; }
 
         public SensorMetric Cpu { get; set; }
+        // Where the CPU temperature on screen came from. None while no reading is available.
+        public CpuTempSource CpuTempSource { get; set; }
         public SensorMetric Gpu { get; set; }
         public List<SensorMetric> Drives { get; set; }
         public float CpuLoadPercent { get; set; }
@@ -662,6 +844,7 @@ namespace TempPulse
         public bool FpsRequiresAdmin { get; set; }
         public string EtwFilterStatus { get; set; }
         public string LastFpsGap { get; set; }
+        public string EtwLossStatus { get; set; }
 
         public bool IsAdmin { get; set; }
         public bool PawnIoActive { get; set; }
@@ -704,6 +887,7 @@ namespace TempPulse
         private long _lastAcpiTempTicks;
         private long _acpiTempFailUntilTicks;
         private float _lastAcpiTempC = -1f;
+        private readonly CpuTempSourceGate _cpuTempSourceGate = new CpuTempSourceGate();
         private bool _nvmlFanV2Unsupported;
         private bool _nvmlFanUnsupported;
         private bool _nvmlMemTempUnsupported;
@@ -783,6 +967,7 @@ namespace TempPulse
         private string _wmiVendor = "";
         private string _wmiModel = "";
         private bool _isDesktop;
+        private bool _isMobile;
         private bool _isIntegratedGpu;
         private long _lastHwInfoCpuTempProbeTicks;
         private long _lastHwInfoGpuProbeTicks;
@@ -955,16 +1140,12 @@ namespace TempPulse
 
                 // 4. CPU Temperature
                 float cpuTemp;
-                if (ReadCpuTemperature(out cpuTemp))
-                {
-                    string sub = string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
-                        Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent);
-                    Snapshot.Cpu.UpdateTemp(cpuTemp, sub);
-                }
-                else
-                {
-                    Snapshot.Cpu.SetUnavailable("Termal sensör okunamadı");
-                }
+                CpuTempSource cpuTempSource;
+                bool cpuTempOk = ReadCpuTemperature(out cpuTemp, out cpuTempSource);
+                string cpuSub = cpuTempOk ? string.Format("Yük: %{0:0}  •  RAM: {1:0.0}/{2:0.0} GB (%{3:0})",
+                    Snapshot.CpuLoadPercent, Snapshot.RamUsedGb, Snapshot.RamTotalGb, Snapshot.RamPercent) : null;
+                CpuTempSourceGate.Apply(Snapshot, _cpuTempSourceGate, cpuTempOk, cpuTemp, cpuTempSource, cpuSub,
+                    Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 
                 // 5. SSD / NVMe Temperatures (poll at most once every 10 seconds to keep main loop <1ms)
                 long nowTicks = Stopwatch.GetTimestamp();
@@ -1267,6 +1448,7 @@ namespace TempPulse
             catch { }
 
             _isDesktop = (pcType == 1 || pcType == 3 || pcType == 6);
+            _isMobile = pcType == 2;
             _boardVendor = bbVendor ?? "";
             _wmiVendor = !string.IsNullOrEmpty(rawCsVendor) ? rawCsVendor : rawBbVendor;
             _wmiModel = !IsPlaceholderHardwareString(csModel) ? CleanDuplicatedModelSuffix(csModel) : "";
@@ -1470,15 +1652,25 @@ namespace TempPulse
 
         private void DetectCpuTdpProfile()
         {
-            string up = (_cpuName ?? "").ToUpperInvariant();
+            CpuTdpProfile(_cpuName, _isMobile, out _cpuTdpWatts, out _cpuIdleWatts);
+        }
+
+        // Watts for the load model when no measured CPU power exists. isMobile: PCSystemType reports a laptop.
+        internal static void CpuTdpProfile(string cpuName, bool isMobile, out float tdpWatts, out float idleWatts)
+        {
+            float _cpuTdpWatts, _cpuIdleWatts;
+            string up = (cpuName ?? "").ToUpperInvariant();
             // Extract actual CPU model token (e.g. "I5-11400H", "I9-13900K", "7700X", "7840HS", "258V")
             // so words like "11TH", "12TH", "13TH", "14TH", "WITH", or "8-CORE PROCESSOR" never trigger false matches.
             string[] tokens = up.Split(new[] { ' ', '\t', '(', ')' }, StringSplitOptions.RemoveEmptyEntries);
             bool tokHx = false, tokHs = false, tokH = false, tokP = false, tokU = false, tokV = false;
-            bool tokK = false, tokX3d = false, tokX = false;
+            bool tokK = false, tokX3d = false, tokX = false, tokY = false, tokLow = false;
             for (int i = 0; i < tokens.Length; i++)
             {
                 string tk = tokens[i];
+                // Ryzen AI names put the class in a token of its own: "Ryzen AI 9 HX 370".
+                if (tk == "HX") { tokHx = true; continue; }
+                if (tk == "HS") { tokHs = true; continue; }
                 if (tk.EndsWith("TH") || tk.EndsWith("-CORE") || tk == "CORE" || tk == "GEN" || tk == "WITH")
                     continue;
                 bool hasDigit = false;
@@ -1487,10 +1679,14 @@ namespace TempPulse
                     if (tk[c] >= '0' && tk[c] <= '9') { hasDigit = true; break; }
                 }
                 if (!hasDigit) continue;
+                // Core m (m3-7Y30, m3-8100Y) and the N/J low-power families (N100, i3-N305, N4020, J4125).
+                if (tk.StartsWith("M3-") || tk.StartsWith("M5-") || tk.StartsWith("M7-")) { tokY = true; continue; }
+                if (LowPowerFamilyToken(tk)) { tokLow = true; continue; }
 
                 if (tk.EndsWith("HX")) tokHx = true;
                 else if (tk.EndsWith("HS")) tokHs = true;
-                else if (tk.EndsWith("HK") || tk.EndsWith("H")) tokH = true;
+                else if (tk.EndsWith("HK") || tk.EndsWith("HQ") || tk.EndsWith("MQ") || tk.EndsWith("H")) tokH = true;
+                else if (tk.EndsWith("Y")) tokY = true;
                 else if (tk.EndsWith("P")) tokP = true;
                 else if (tk.EndsWith("U") || tk.EndsWith("G7") || tk.EndsWith("G4") || tk.EndsWith("G1")) tokU = true;
                 else if (tk.EndsWith("V")) tokV = true;
@@ -1507,6 +1703,24 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
             }
+            else if (tokY)
+            {
+                _cpuTdpWatts = 7f; _cpuIdleWatts = 2.0f;
+            }
+            else if (tokLow || up.Contains("ATOM") || (up.Contains("PENTIUM") && up.Contains("SILVER")))
+            {
+                _cpuTdpWatts = 10f; _cpuIdleWatts = 2.0f;
+            }
+            else if (up.Contains("RYZEN AI MAX"))
+            {
+                // Strix Halo: 55 W default (45-120 W configurable).
+                _cpuTdpWatts = 55f; _cpuIdleWatts = 5.0f;
+            }
+            else if (up.Contains("RYZEN AI"))
+            {
+                // Ryzen AI 300 without HX/HS: 28 W default (15-54 W configurable).
+                _cpuTdpWatts = 28f; _cpuIdleWatts = 4.5f;
+            }
             else if (tokP)
             {
                 _cpuTdpWatts = 28f; _cpuIdleWatts = 4.5f;
@@ -1518,6 +1732,10 @@ namespace TempPulse
             else if (up.Contains("ULTRA") && tokV)
             {
                 _cpuTdpWatts = 17f; _cpuIdleWatts = 3.2f;
+            }
+            else if ((up.Contains("CELERON") || up.Contains("PENTIUM")) && (isMobile || HasPlainModelNumber(tokens)))
+            {
+                _cpuTdpWatts = 15f; _cpuIdleWatts = 3.5f;
             }
             else if (up.Contains("RYZEN 9") || up.Contains("I9-") || up.Contains("ULTRA 9"))
             {
@@ -1531,6 +1749,38 @@ namespace TempPulse
             {
                 _cpuTdpWatts = 65f; _cpuIdleWatts = 9f;
             }
+            // A laptop never runs a desktop power class, whatever its CPU name says: fall back to H class.
+            if (isMobile && _cpuTdpWatts > 55f)
+            {
+                _cpuTdpWatts = 45f; _cpuIdleWatts = 3.8f;
+            }
+            tdpWatts = _cpuTdpWatts; idleWatts = _cpuIdleWatts;
+        }
+
+        // Mobile Celeron/Pentium carry an all-digit model of 4+ digits (7505, 7305, 6405U is caught as U);
+        // desktop ones always have a G/J/N prefix (G6900, G7400).
+        private static bool HasPlainModelNumber(string[] tokens)
+        {
+            for (int i = 0; i < tokens.Length; i++)
+            {
+                string tk = tokens[i];
+                if (tk.Length < 4) continue;
+                bool digits = true;
+                for (int c = 0; c < tk.Length && digits; c++) digits = tk[c] >= '0' && tk[c] <= '9';
+                if (digits) return true;
+            }
+            return false;
+        }
+
+        private static bool LowPowerFamilyToken(string tk)
+        {
+            int at = tk.StartsWith("N") || tk.StartsWith("J") ? 0 : -1;
+            if (at < 0)
+            {
+                int dash = tk.IndexOf("-N", StringComparison.Ordinal);
+                if (dash >= 0) at = dash + 1;
+            }
+            return at >= 0 && at + 1 < tk.Length && tk[at + 1] >= '0' && tk[at + 1] <= '9';
         }
 
         private void InitCpuPerfCounter()
@@ -1929,21 +2179,29 @@ namespace TempPulse
             }
         }
 
-        private bool ReadCpuTemperature(out float tempC)
+        private bool ReadCpuTemperature(out float tempC, out CpuTempSource source)
         {
             tempC = 0f;
+            source = CpuTempSource.None;
 
             // Priority 1: Direct Intel Package Digital Thermal Sensor via PawnIO MSR 0x1B1
             if (_pawnIo != null && _pawnIo.TryReadIntelPackageTempC(out tempC))
+            {
+                source = CpuTempSource.IntelPackage;
                 return true;
+            }
 
             // Priority 2: Direct AMD Ryzen Package Temperature via PawnIO SMN 0x00059800
             if (_pawnIo != null && _pawnIo.TryReadAmdPackageTempC(out tempC))
+            {
+                source = CpuTempSource.AmdPackage;
                 return true;
+            }
 
             // Priority 3: Desktop/AMD HWiNFO SM2 or MSI Afterburner Shared Memory
-            if (TryReadFallbackCpuTemp(out tempC))
+            if (TryReadFallbackCpuTemp(out tempC, out source))
                 return true;
+            source = CpuTempSource.None;
 
             // Priority 4: Windows Thermal Zone PerformanceCounter (works without Admin on many systems)
             if (_thermalCounter != null)
@@ -1957,6 +2215,7 @@ namespace TempPulse
                         if (c >= 2f && c <= 135f)
                         {
                             tempC = c;
+                            source = CpuTempSource.ThermalZone;
                             return true;
                         }
                     }
@@ -1979,6 +2238,7 @@ namespace TempPulse
                     if (_lastAcpiTempC > 0f)
                     {
                         tempC = _lastAcpiTempC;
+                        source = CpuTempSource.AcpiWmi;
                         return true;
                     }
                     return false;
@@ -2006,6 +2266,7 @@ namespace TempPulse
                         {
                             _lastAcpiTempC = maxT;
                             tempC = maxT;
+                            source = CpuTempSource.AcpiWmi;
                             return true;
                         }
                     }
@@ -2020,9 +2281,10 @@ namespace TempPulse
             return false;
         }
 
-        private bool TryReadFallbackCpuTemp(out float tempC)
+        private bool TryReadFallbackCpuTemp(out float tempC, out CpuTempSource source)
         {
             tempC = 0f;
+            source = CpuTempSource.None;
             long now = Stopwatch.GetTimestamp();
             if (_lastHwInfoCpuTempProbeTicks != 0 && (now - _lastHwInfoCpuTempProbeTicks) < Stopwatch.Frequency * 3)
                 return false;
@@ -2064,6 +2326,7 @@ namespace TempPulse
                             {
                                 _lastHwInfoCpuTempProbeTicks = 0;
                                 tempC = best;
+                                source = CpuTempSource.HwInfo;
                                 return true;
                             }
                         }
@@ -2099,6 +2362,7 @@ namespace TempPulse
                                     {
                                         _lastHwInfoCpuTempProbeTicks = 0;
                                         tempC = val;
+                                        source = CpuTempSource.Afterburner;
                                         return true;
                                     }
                                 }

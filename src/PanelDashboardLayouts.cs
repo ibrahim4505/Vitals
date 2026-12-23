@@ -939,7 +939,7 @@ namespace TempPulse
             int heroY = cpuCard.Y + 38;
             Color cpuTempCol = snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush cb = new SolidBrush(cpuTempCol))
-                g.DrawString(snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--°C", tempHeroFont, cb, cpuCard.X + 16, heroY);
+                g.DrawString(snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--°C", tempHeroFont, cb, cpuCard.X + 16, heroY);
 
             string cpuWStr = snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0} W") : "—";
             using (SolidBrush wb = new SolidBrush(t.StatusWarm))
@@ -1508,7 +1508,7 @@ namespace TempPulse
                 (snap.GpuClockAvailable ? string.Format(" · {0} MHz", snap.GpuClockMhz) : ""),
                 gpuStats, FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
-            string cpuTitle = !string.IsNullOrEmpty(snap.CpuShortName) ? ("CPU · " + snap.CpuShortName) : "CPU";
+            string cpuTitle = (!string.IsNullOrEmpty(snap.CpuShortName) ? ("CPU · " + snap.CpuShortName) : "CPU");
             string cpuStats = snap.Cpu.Available && snap.Cpu.HasStats
                 ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
                 : "";
@@ -1518,7 +1518,7 @@ namespace TempPulse
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--",
                 string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? string.Format(" · {0} MHz", snap.CpuClockMhz) : ""),
-                cpuStats, FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
+                cpuStats, FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap), CpuTempSources.IsMarked(snap));
             y += hwH;
 
             // 3. Segmented Memory Rows (fill remaining space cleanly)
@@ -1535,7 +1535,7 @@ namespace TempPulse
             return y - startY;
         }
 
-        private void DrawPrecisionCell(Graphics g, UiThemePalette t, AppSettings settings, Rectangle cell, string label, bool tempOk, float tempC, string wattText, string subLine, string statsLine, string fanText, float fanAngleRad, bool fanSpinning)
+        private void DrawPrecisionCell(Graphics g, UiThemePalette t, AppSettings settings, Rectangle cell, string label, bool tempOk, float tempC, string wattText, string subLine, string statsLine, string fanText, float fanAngleRad, bool fanSpinning, bool approx = false)
         {
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
             using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
@@ -1548,7 +1548,7 @@ namespace TempPulse
             int tempY = cell.Y + Math.Max(38, (cell.Height - 92) / 2 + 12);
             Color tc = tempOk ? t.GetTempColor(tempC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush tb = new SolidBrush(tc))
-                g.DrawString(tempOk ? string.Format("{0:0}°", tempC) : "--", _fTempBig, tb, cell.X + 16, tempY);
+                g.DrawString(tempOk ? (approx ? "~" : "") + string.Format("{0:0}°", tempC) : "--", _fTempBig, tb, cell.X + 16, tempY);
 
             DrawAnimatedFanInline(g, t, new Rectangle(cell.X + 94, tempY + 10, cell.Width - 112, 20), fanText, fanAngleRad, fanSpinning, true, 16f, t.BgCanvas);
 
@@ -1650,13 +1650,13 @@ namespace TempPulse
                 FormatGpuFan(snap), _gpuFanAngleRad, IsGpuFanSpinning(snap));
 
             // 3. Full-Width CPU Row
-            string cpuName = (snap.Cpu != null && !string.IsNullOrEmpty(snap.Cpu.Name)) ? snap.Cpu.Name : "CPU";
+            string cpuName = ((snap.Cpu != null && !string.IsNullOrEmpty(snap.Cpu.Name)) ? snap.Cpu.Name : "CPU");
             string cpuSub = string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                             (snap.CpuClockAvailable ? string.Format("  ·  {0} MHz", snap.CpuClockMhz) : "") +
                             (snap.Cpu.Available && snap.Cpu.HasStats ? string.Format(UiText.Get("  ·  Ort {0:0}° / Maks {1:0}°"), snap.Cpu.AvgC, snap.Cpu.MaxC) : "");
             y = DrawFluentHardwareRow(g, t, settings, width, pad, y, hwRowH, cpuName, cpuSub, snap.Cpu.Available, snap.Cpu.CurrentC,
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0.0} W") : "-- W",
-                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
+                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap), CpuTempSources.IsMarked(snap));
 
             // 4. Side-by-Side 2-Column VRAM | RAM
             int memH = Math.Max(92, avail - r1H - hwRowH * 2);
@@ -1671,7 +1671,7 @@ namespace TempPulse
             return y - startY;
         }
 
-        private int DrawFluentHardwareRow(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string title, string sub, bool tempOk, float tempC, string wattStr, string fanText, float fanAngleRad, bool fanSpinning)
+        private int DrawFluentHardwareRow(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string title, string sub, bool tempOk, float tempC, string wattStr, string fanText, float fanAngleRad, bool fanSpinning, bool approx = false)
         {
             int top = y + Math.Max(14, (h - 52) / 2);
             using (SolidBrush tb = new SolidBrush(t.TextPrimary))
@@ -1687,7 +1687,7 @@ namespace TempPulse
             Color tc = tempOk ? t.GetTempColor(tempC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush vb = new SolidBrush(tc))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
-                g.DrawString(tempOk ? string.Format("{0:0}°C", tempC) : "--°C", _fHeroMed, vb, new Rectangle(width - pad - 98, top - 2, 98, 28), sf);
+                g.DrawString(tempOk ? (approx ? "~" : "") + string.Format("{0:0}°C", tempC) : "--°C", _fHeroMed, vb, new Rectangle(width - pad - 98, top - 2, 98, 28), sf);
 
             using (SolidBrush wb = new SolidBrush(t.TextPrimary))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
@@ -1745,7 +1745,7 @@ namespace TempPulse
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--",
                 FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap),
-                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
+                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null, CpuTempSources.IsMarked(snap));
 
             y = DrawGhostBarRow(g, t, width, pad, y, barRowH, "VRAM", snap.VramAvailable, snap.VramUsedGb, snap.VramTotalGb, snap.VramPercent, t.Accent);
             y = DrawGhostBarRow(g, t, width, pad, y, barRowH, "RAM", snap.RamTotalGb > 0.1f, snap.RamUsedGb, snap.RamTotalGb, snap.RamPercent, t.StatusCool);
@@ -1754,7 +1754,7 @@ namespace TempPulse
             return y - startY;
         }
 
-        private int DrawGhostMetricRow(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string label, bool tempOk, float tempC, string loadStr, string clkStr, string wattStr, string fanStr, float fanAngleRad, bool fanSpinning, string statsLine = null)
+        private int DrawGhostMetricRow(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string label, bool tempOk, float tempC, string loadStr, string clkStr, string wattStr, string fanStr, float fanAngleRad, bool fanSpinning, string statsLine = null, bool approx = false)
         {
             int innerW = width - pad * 2;
             bool showStats = !string.IsNullOrEmpty(statsLine) && h >= 50;
@@ -1765,7 +1765,7 @@ namespace TempPulse
 
             Color tc = tempOk ? t.GetTempColor(tempC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush tb = new SolidBrush(tc))
-                g.DrawString(tempOk ? string.Format("{0:0}°", tempC) : "--", _fMed, tb, pad + 56, cy - 1);
+                g.DrawString(tempOk ? (approx ? "~" : "") + string.Format("{0:0}°", tempC) : "--", _fMed, tb, pad + 56, cy - 1);
 
             int xLoad = pad + (int)(innerW * 0.25f);
             int xClk = pad + (int)(innerW * 0.40f);
@@ -1854,7 +1854,7 @@ namespace TempPulse
                 ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC)
                 : UiText.Get("MİN -- · ORT -- · MAKS --");
             DrawRadialDial(g, t, new Rectangle(midX + 12, y + 8, width - midX - 24, row1H - 14),
-                "CPU", snap.Cpu.Available ? string.Format("{0:0}°", snap.Cpu.CurrentC) : "--", cpuSub1, cpuSub2, cpuRatio, cpuCol, cpuCol,
+                "CPU", snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°") : "--", cpuSub1, cpuSub2, cpuRatio, cpuCol, cpuCol,
                 FormatCpuFan(snap) ?? "--", _cpuFanAngleRad, IsCpuFanSpinning(snap), cpuStats);
             y += row1H;
 
@@ -1907,7 +1907,7 @@ namespace TempPulse
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--",
                 string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : ""),
-                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
+                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap), CpuTempSources.IsMarked(snap));
 
             // Compact 2-column VRAM / RAM footer block
             int colGap = 18;
@@ -1921,7 +1921,7 @@ namespace TempPulse
             return y - startY;
         }
 
-        private int DrawScopeBlock(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string title, SensorMetric m, string wattStr, string sub, string fanText, float fanAngleRad, bool fanSpinning)
+        private int DrawScopeBlock(Graphics g, UiThemePalette t, AppSettings settings, int width, int pad, int y, int h, string title, SensorMetric m, string wattStr, string sub, string fanText, float fanAngleRad, bool fanSpinning, bool approx = false)
         {
             Color col = m.Available ? t.GetTempColor(m.CurrentC, settings.WarnThresholdC) : t.TextMicro;
 
@@ -1942,7 +1942,7 @@ namespace TempPulse
             int valMidY = graphY + Math.Max(0, (graphH - 30) / 2);
 
             using (SolidBrush tb = new SolidBrush(col))
-                g.DrawString(m.Available ? string.Format("{0:0}°", m.CurrentC) : "--", _fHeroBig, tb, pad, valMidY);
+                g.DrawString(m.Available ? (approx ? "~" : "") + string.Format("{0:0}°", m.CurrentC) : "--", _fHeroBig, tb, pad, valMidY);
             using (SolidBrush wb = new SolidBrush(t.Accent))
                 g.DrawString(wattStr, _fVal, wb, pad + 68, valMidY + 8);
 
@@ -2032,7 +2032,7 @@ namespace TempPulse
                 snap.CpuLoadPercent, true,
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0}W") : "--",
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
-                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null);
+                snap.Cpu.HasStats ? string.Format(UiText.Get("MİN {0:0}° · ORT {1:0}° · MAKS {2:0}°"), snap.Cpu.MinC, snap.Cpu.AvgC, snap.Cpu.MaxC) : null, CpuTempSources.IsMarked(snap));
             y += r2H + gap;
 
             // Row 3: VRAM Card (50%) + RAM Card (50%)
@@ -2049,7 +2049,7 @@ namespace TempPulse
             FillRoundRect(g, r, 10f, t.BgHeader, t.BorderOuter, 1f);
         }
 
-        private void DrawBentoHwCard(Graphics g, UiThemePalette t, AppSettings settings, Rectangle r, string title, bool tempOk, float tempC, float loadPct, bool loadOk, string wattStr, string clkStr, string statsLine = null)
+        private void DrawBentoHwCard(Graphics g, UiThemePalette t, AppSettings settings, Rectangle r, string title, bool tempOk, float tempC, float loadPct, bool loadOk, string wattStr, string clkStr, string statsLine = null, bool approx = false)
         {
             DrawBentoBox(g, t, r);
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
@@ -2063,7 +2063,7 @@ namespace TempPulse
             int midY = r.Y + Math.Max(36, (r.Height - 76) / 2 + 4);
             Color tc = tempOk ? t.GetTempColor(tempC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush tb = new SolidBrush(tc))
-                g.DrawString(tempOk ? string.Format("{0:0}°", tempC) : "--", _fTempBig, tb, r.X + 14, midY);
+                g.DrawString(tempOk ? (approx ? "~" : "") + string.Format("{0:0}°", tempC) : "--", _fTempBig, tb, r.X + 14, midY);
 
             using (SolidBrush sb = new SolidBrush(t.TextMuted))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Far })
@@ -2161,7 +2161,7 @@ namespace TempPulse
 
             // Row 3: CPU
             y = DrawProTableRow(g, t, width, y, rowH, rowIdx++, c1, c2, c3, c4,
-                "CPU", snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--",
+                "CPU", snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--",
                 snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.TextMicro,
                 string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : "") +
@@ -2322,7 +2322,7 @@ namespace TempPulse
             // 3. CPU VU Strip
             Color cc = snap.Cpu.Available ? t.GetTempColor(snap.Cpu.CurrentC, settings.WarnThresholdC) : t.Accent;
             y = DrawVuStrip(g, t, width, pad, y, stripH, "CPU",
-                snap.Cpu.Available ? string.Format("{0:0}°C", snap.Cpu.CurrentC) : "--", cc,
+                snap.Cpu.Available ? CpuTempSources.Format(snap, "{0:0}°C") : "--", cc,
                 string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent) +
                 (snap.CpuPowerAvailable ? " · " + snap.FormatCpuPower("{0:0}W") : "") +
                 (snap.CpuClockAvailable ? (" · " + snap.CpuClockMhz + " MHz") : "") +
@@ -2438,14 +2438,14 @@ namespace TempPulse
                 string.Format(UiText.Get("%{0:0}"), snap.CpuLoadPercent),
                 snap.CpuClockAvailable ? (snap.CpuClockMhz + " MHz") : "--",
                 snap.CpuPowerAvailable ? snap.FormatCpuPower("{0:0.0}W") : "--",
-                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap));
+                FormatCpuFan(snap), _cpuFanAngleRad, IsCpuFanSpinning(snap), CpuTempSources.IsMarked(snap));
 
             y += bodyH + 6;
             y = DrawOptionalPchAndSsd(g, t, snap, settings, width, y, hasDrive, hoveredId, addBtn);
             return y - startY;
         }
 
-        private void DrawSplitHwDeck(Graphics g, UiThemePalette t, AppSettings settings, Rectangle r, string title, SensorMetric m, string loadStr, string clkStr, string wattStr, string fanStr, float fanAngleRad, bool fanSpinning)
+        private void DrawSplitHwDeck(Graphics g, UiThemePalette t, AppSettings settings, Rectangle r, string title, SensorMetric m, string loadStr, string clkStr, string wattStr, string fanStr, float fanAngleRad, bool fanSpinning, bool approx = false)
         {
             using (SolidBrush lb = new SolidBrush(t.TextMicro))
             using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
@@ -2458,7 +2458,7 @@ namespace TempPulse
             int midY = r.Y + Math.Max(26, (r.Height - 84) / 2);
             Color tc = m.Available ? t.GetTempColor(m.CurrentC, settings.WarnThresholdC) : t.TextMicro;
             using (SolidBrush tb = new SolidBrush(tc))
-                g.DrawString(m.Available ? string.Format("{0:0}°", m.CurrentC) : "--", _fTempBig, tb, r.X - 1, midY);
+                g.DrawString(m.Available ? (approx ? "~" : "") + string.Format("{0:0}°", m.CurrentC) : "--", _fTempBig, tb, r.X - 1, midY);
 
             DrawAnimatedFanInline(g, t, new Rectangle(r.X + 86, midY + 9, r.Width - 86, 22), fanStr, fanAngleRad, fanSpinning, true, 16f, t.BgCanvas);
 

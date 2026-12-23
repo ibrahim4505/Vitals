@@ -536,6 +536,79 @@ class Checks
         finally { UiText.English = original; }
     }
 
+    // C-2/H-4: the Clevo EC path must not attach on other brands or on noise.
+    static void ClevoDetectionChecks()
+    {
+        Check(!Ec.ClevoHint("HP ProBook 450 G8 Notebook PC", "HP"), "HP ProBook Notebook PC is not a Clevo hint");
+        Check(!Ec.ClevoHint("HP EliteBook 840 G7 Notebook PC", "Hewlett-Packard"), "HP EliteBook Notebook PC is not a Clevo hint");
+        Check(!Ec.ClevoHint("Lenovo IdeaPad 3 Notebook", "LENOVO"), "a model name containing Notebook is not a Clevo hint");
+        Check(!Ec.ClevoHint("ASUS TUF Gaming F15 FX506HM", "ASUSTeK COMPUTER INC."), "ASUS is not a Clevo hint");
+        Check(Ec.ClevoHint("Monster Abra A5 V15", "MONSTER"), "Monster Abra keeps the Clevo hint");
+        Check(Ec.ClevoHint("Notebook NH5xHP", "Notebook"), "Clevo barebone NH5xHP keeps the Clevo hint");
+        Check(Ec.ClevoHint("NH5xHP", "Notebook"), "Clevo board vendor Notebook keeps the Clevo hint");
+        Check(Ec.ClevoHint("CLEVO NP50", ""), "CLEVO name keeps the Clevo hint");
+        Check(Ec.ClevoHint("Excalibur G770", "CASPER"), "Excalibur keeps the Clevo hint");
+
+        Check(Ec.DecodeClevoRpm(0, true) == 0 && Ec.DecodeClevoRpm(0xFFFF, true) == 0, "Clevo stopped fan");
+        Check(Ec.DecodeClevoRpm(199, true) == -1 && Ec.DecodeClevoRpm(1, true) == -1, "Clevo probe treats raw below 200 as invalid, not a stopped fan");
+        Check(Ec.DecodeClevoRpm(199, false) == 0, "Clevo runtime keeps reading raw below 200 as stopped");
+        Check(Ec.DecodeClevoRpm(431, true) == 5002 && Ec.DecodeClevoRpm(431, false) == 5002, "Clevo period decode");
+        Check(Ec.ClevoHint("Notebook PD5x_7xHP", "Notebook") && Ec.ClevoHint("Notebook NP5x_NP6x_NP7xHNJ", "Notebook"), "Clevo PD/NP barebones keep the hint");
+        Check(Ec.ClevoHint("Notebook N85_N87,HJ,HP,HK1", "Notebook"), "a Clevo variant list containing HP keeps the hint");
+        Check(!Ec.ClevoHint("OMEN by HP Laptop 16-b0xxx", "HP") && !Ec.ClevoHint("Victus by HP Laptop 16-d0xxx", "HP"), "HP gaming laptops are not a Clevo hint");
+        Check(!Ec.ClevoHint("Notebook HP ProBook", "HP") && !Ec.ClevoHint("Notebook HP ProBook", "Hewlett-Packard"), "an HP board vendor outweighs a name that starts with Notebook");
+
+        Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 0, 0, 0 }), "steady CPU fan with stopped GPU fan attaches");
+        Check(Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 3100, 3080, 3120 }), "two steady fans attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { -1, -1, -1 }), "an unreadable second channel blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, -1, 2420 }, new[] { 0, 0, 0 }), "one failed sample blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 0, 0, 0 }, new[] { 0, 0, 0 }), "no spinning fan does not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 350, 9000, 350 }, new[] { 0, 0, 0 }), "jumping values do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 150, 160, 155 }, new[] { 0, 0, 0 }), "implausibly slow spinning values do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400, 2450, 2420 }, new[] { 120, 0, 0 }), "a non-zero value under 300 RPM blocks attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 9500, 9520, 9510 }, new[] { 0, 0, 0 }), "values above 9000 RPM do not attach");
+        Check(!Ec.ClevoProbeAccept(new[] { 2400 }, new[] { 0 }), "a single sample does not attach");
+    }
+
+    // S-1: the estimated CPU power model must start from the right power class.
+    static void CpuPowerProfileChecks()
+    {
+        Func<string, bool, float> tdp = (name, mobile) => { float w, idle; NativeSensorEngine.CpuTdpProfile(name, mobile, out w, out idle); return w; };
+        // Kept as they are today.
+        Check(tdp("11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz", true) == 45f, "i5-11400H is H class");
+        Check(tdp("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", true) == 45f, "7840HS is H class");
+        Check(tdp("AMD Ryzen 9 7945HX with Radeon Graphics", true) == 55f, "7945HX is HX class");
+        Check(tdp("Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz", true) == 15f, "8250U is U class");
+        Check(tdp("Intel(R) Core(TM) Ultra 7 258V", true) == 17f, "Lunar Lake V class");
+        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", false) == 150f, "desktop i9 K");
+        Check(tdp("AMD Ryzen 7 7800X3D 8-Core Processor", false) == 115f, "desktop X3D");
+        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", false) == 65f, "desktop non-K default");
+        // Fixed.
+        Check(tdp("Intel(R) Core(TM) i7-7700HQ CPU @ 2.80GHz", true) == 45f, "HQ is H class");
+        Check(tdp("Intel(R) Core(TM) i7-4710MQ CPU @ 2.50GHz", true) == 45f, "MQ is H class");
+        Check(tdp("Intel(R) N100", true) <= 15f, "N100 is low power");
+        Check(tdp("Intel(R) Core(TM) i3-N305", true) <= 15f, "i3-N305 is low power");
+        Check(tdp("Intel(R) Celeron(R) N4020 CPU @ 1.10GHz", true) <= 15f, "Celeron N is low power");
+        Check(tdp("Intel(R) Pentium(R) Silver N5030 CPU @ 1.10GHz", true) <= 15f, "Pentium Silver is low power");
+        Check(tdp("Intel(R) Celeron(R) J4125 CPU @ 2.00GHz", false) <= 15f, "Celeron J is low power");
+        Check(tdp("Intel(R) Atom(TM) x5-Z8350  CPU @ 1.44GHz", true) <= 15f, "Atom is low power");
+        Check(tdp("Intel(R) Core(TM) i5-8200Y CPU @ 1.30GHz", true) <= 9f, "Y class");
+        Check(tdp("Intel(R) Core(TM) m3-7Y30 CPU @ 1.00GHz", true) <= 9f, "Core m is Y class");
+        Check(tdp("Intel(R) Celeron(R) 7305", true) <= 15f, "mobile Celeron is low power");
+        Check(tdp("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", true) == 55f, "standalone HX token is HX class");
+        Check(tdp("AMD Ryzen AI 7 350 w/ Radeon 860M", true) == 28f, "Ryzen AI 7 without HX/HS is a 28 W part");
+        Check(tdp("AMD Ryzen AI 9 365 w/ Radeon 880M", true) == 28f, "Ryzen AI 9 without HX is not a desktop part");
+        Check(tdp("AMD Ryzen 9 8945HS w/ Radeon 780M Graphics", true) == 45f, "Ryzen 9 HS stays H class");
+        Check(tdp("Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz", true) == 45f, "a laptop never gets a desktop power class");
+        Check(tdp("13th Gen Intel(R) Core(TM) i9-13900K", true) == 45f, "a laptop with a desktop name is capped");
+        Check(tdp("AMD RYZEN AI MAX+ 395 w/ Radeon 8060S", true) == 55f, "Ryzen AI Max is a 55 W part");
+        Check(tdp("Intel(R) Pentium(R) Gold 7505 @ 2.00GHz", false) == 15f, "mobile Pentium Gold is low power even without PCSystemType");
+        Check(tdp("Intel(R) Celeron(R) G6900", false) == 65f && tdp("Intel(R) Pentium(R) Gold G7400", false) == 65f, "desktop Celeron/Pentium keep the desktop default");
+        Check(tdp("AMD Ryzen 7 8700G w/ Radeon 780M Graphics", false) == 65f, "desktop APU keeps the desktop default");
+        Check(tdp("Intel(R) Core(TM) i9-14900HX", true) == 55f, "i9 HX is HX class");
+        Check(tdp("Intel(R) N100", true) == 10f && tdp("Intel(R) Core(TM) i5-8200Y CPU @ 1.30GHz", true) == 7f, "low power classes are pinned");
+    }
+
     static void LaptopFanChecks()
     {
         Check(Ec.FirmwareLabel("15K1IMS1.101") == "15K1IMS1.101", "MSI version");
@@ -976,6 +1049,79 @@ class Checks
             float next = ft.RecordPresentEvent(4242u, back + period, f, 3, 0xD3UL);
             Check(next > 16f && next < 17.5f, "kernel cadence resumes after the return (" + next.ToString("0.0") + " ms)");
         }
+    }
+
+    // F-1/F-5: frames and events that FPS never sees must be counted, without changing what FPS counts.
+    static void FpsLossCounterChecks()
+    {
+        long f = 10000000L, period = f / 60;
+        var ft = NewFpsTracker();
+        long t = f;
+        for (int i = 0; i < 30; i++) { t += period; ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL); }
+        Check(ft.LateFramesDropped == 0, "no late frame counted on an in-order stream");
+        float late = ft.RecordPresentEvent(4242u, t - period / 2, f, 1, 0xD1UL);
+        float dup = ft.RecordPresentEvent(4242u, t, f, 1, 0xD1UL);
+        Check(late == 0f && dup == 0f, "late and duplicate frames are still dropped from FPS");
+        Check(ft.LateFramesDropped == 2, "late and duplicate frames are counted (" + ft.LateFramesDropped + ")");
+        float next = ft.RecordPresentEvent(4242u, t + period, f, 1, 0xD1UL);
+        Check(next > 16f && next < 17.5f, "the stream continues unchanged after a late frame");
+        ft.RecordPresentEvent(9999u, 1, f, 1, 0xD1UL);
+        Check(ft.LateFramesDropped == 2, "frames of another process are not counted as late");
+        ft.RecordPresentEvent(4242u, t + period - f / 1000, f, 3, 0xD3UL);
+        Check(ft.LateFramesDropped == 2, "a copy of a frame on another tier is not counted as late");
+
+        // Same stream with and without late/duplicate events: every counted frame time is identical.
+        var clean = NewFpsTracker(); var noisy = NewFpsTracker();
+        long q = f; bool same = true;
+        for (int i = 0; i < 200; i++)
+        {
+            q += period + (i % 7) * (f / 2000);
+            float a = clean.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            float b = noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL);
+            if (i % 5 == 0) { noisy.RecordPresentEvent(4242u, q, f, 1, 0xD1UL); noisy.RecordPresentEvent(4242u, q - period / 3, f, 1, 0xD1UL); }
+            if (a != b) same = false;
+        }
+        Check(same && noisy.LateFramesDropped == 80 && clean.LateFramesDropped == 0, "late events change only the counter, not the frame times");
+
+        // What "late" counts, one kind of extra event at a time (Orion T-10): 300 frames, an extra event after each of
+        // the last 100. The tier is compared, not the surface, and an equal timestamp is enough.
+        long step = f / 60;
+        Func<long, int, ulong, uint, long> extra = (delta, tier, surface, pid) =>
+        {
+            var x = NewFpsTracker(); long at = f; int intervals = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                at += step;
+                if (x.RecordPresentEvent(4242u, at, f, 1, 1UL) > 0f) intervals++;
+                if (i >= 200 && pid != 0) x.RecordPresentEvent(pid, at + delta, f, tier, surface);
+            }
+            Check(intervals == 299, "extra events do not cost a frame (" + delta + ", tier " + tier + ", surface " + surface + ")");
+            return x.LateFramesDropped;
+        };
+        Check(extra(0, 1, 1UL, 0u) == 0, "late: nothing without extra events");
+        Check(extra(-step / 2, 1, 1UL, 4242u) == 100 && extra(0, 1, 1UL, 4242u) == 100, "late: older and equal timestamps of the main surface");
+        Check(extra(-step / 2, 1, 2UL, 4242u) == 100 && extra(0, 1, 2UL, 4242u) == 100, "late: older and equal timestamps of a helper surface in the same stream");
+        Check(extra(step / 2, 1, 2UL, 4242u) == 0, "late: newer events of a helper surface are not counted");
+        Check(extra(-step / 2, 3, 1UL, 4242u) == 0 && extra(-step / 2, 1, 1UL, 9999u) == 0, "late: another tier or process is not counted");
+
+        Check(FpsTracker.FormatLossCounters(3, 2u, 1u, true) == "late=3 events=2 rtbuffers=1", "loss counter text");
+        Check(FpsTracker.FormatLossCounters(0, 0u, 0u, false) == "late=0 events=-- rtbuffers=--", "loss counter text before an ETW query");
+
+        var s = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU"),
+            FpsTrackingActive = true, EtwLossStatus = "late=3 events=2 rtbuffers=1" };
+        string rep = HardwareReport.Format(s, new ReportState(), "--");
+        Check(rep.Contains("late=3 events=2 rtbuffers=1"), "report shows the ETW loss counters");
+        bool language = UiText.English;
+        try
+        {
+            UiText.English = true;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("not lost game frames"), "report says what late is not (EN)");
+            UiText.English = false;
+            Check(HardwareReport.Format(s, new ReportState(), "--").Contains("oyun karesi kaybı değildir"), "report says what late is not (TR)");
+        }
+        finally { UiText.English = language; }
+        s.FpsTrackingActive = false;
+        Check(!HardwareReport.Format(s, new ReportState(), "--").Contains("rtbuffers"), "no loss counters while ETW is inactive");
     }
 
     // Cached NVML idle snapshot after an Optimus wake. Sequences are measured (temperature C, power mW).
@@ -1629,12 +1775,263 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
+    static void AdminRestartChecks()
+    {
+        System.Windows.Forms.Button yes, no;
+        System.Windows.Forms.CheckBox skip;
+        System.Windows.Forms.Timer guard;
+        var nonPublic = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        using (var dlg = TempPulseAppContext.BuildAdminPrompt(VitalsThemes.Get(default(UiThemeId)), out yes, out no, out skip, out guard))
+        {
+            Check(dlg.AcceptButton != yes, "Enter on the admin prompt does not mean Yes");
+            Check(dlg.AcceptButton == no && dlg.CancelButton == no, "Enter and Esc on the admin prompt both mean Not now");
+            Check(dlg.ActiveControl == no, "focus on the admin prompt starts on Not now");
+            Check(!yes.Enabled, "Yes on the admin prompt starts disabled");
+            Check(!skip.Checked, "Do not ask again starts unchecked");
+            Check(guard != null && guard.Interval == AdminRestartPolicy.PromptInputGuardMs && !guard.Enabled, "prompt guard waits for the dialog to show");
+            typeof(System.Windows.Forms.Form).GetMethod("OnShown", nonPublic).Invoke(dlg, new object[] { EventArgs.Empty });
+            Check(guard.Enabled && !yes.Enabled, "showing the prompt starts the guard");
+            typeof(System.Windows.Forms.Timer).GetMethod("OnTick", nonPublic).Invoke(guard, new object[] { EventArgs.Empty });
+            Check(yes.Enabled && !guard.Enabled, "Yes on the admin prompt is enabled once the guard ends");
+        }
+        Check(AdminRestartPolicy.PromptInputGuardMs >= 500, "admin prompt ignores input for at least 500 ms");
+
+        foreach (string id in new[] { "admin_fps", "about_admin", "about_exit", "about_reset", "about_update", "about_pawnio", "about_pawnio_repair" })
+            Check(AdminRestartPolicy.IsGuardedAction(id, false), "guarded panel action " + id);
+        Check(AdminRestartPolicy.IsGuardedAction("close", true) && !AdminRestartPolicy.IsGuardedAction("close", false),
+            "the header X is guarded only when it quits Vitals");
+        Check(!AdminRestartPolicy.IsGuardedAction("nav_dashboard", true) && !AdminRestartPolicy.IsGuardedAction(null, true), "ordinary panel buttons are not guarded");
+
+        var gate = new PanelClickGate();
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release("admin_fps") == "admin_fps", "panel button fires on release over the same button");
+        gate.Press("admin_fps", true, true);
+        Check(gate.Release("admin_fps") == null, "the click that activates the panel cannot restart as admin");
+        gate.Press("close", AdminRestartPolicy.IsGuardedAction("close", true), true);
+        Check(gate.Release("close") == null, "the click that activates the panel cannot quit Vitals with X");
+        gate.Press("nav_dashboard", false, true);
+        Check(gate.Release("nav_dashboard") == "nav_dashboard", "the activation click still works for ordinary buttons");
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release("about_exit") == null, "press on one button and release on another fires nothing");
+        gate.Press("admin_fps", true, false);
+        Check(gate.Release(null) == null, "dragging off a button cancels it");
+
+        Check(PanelClickGate.IsLeftClientActivation(new IntPtr((0x0201 << 16) | 1)), "left click in the client area is an activation click");
+        Check(!PanelClickGate.IsLeftClientActivation(new IntPtr((0x0204 << 16) | 1)) && !PanelClickGate.IsLeftClientActivation(new IntPtr((0x0201 << 16) | 2)),
+            "right clicks and caption clicks are not activation clicks");
+        int mark = PanelClickGate.MarkTick(0);
+        Check(mark != 0 && PanelClickGate.IsRecentActivation(mark + 100, mark), "a press right after activation counts as the activation click");
+        Check(!PanelClickGate.IsRecentActivation(mark + PanelClickGate.ActivationWindowMs + 1, mark) && !PanelClickGate.IsRecentActivation(mark, 0),
+            "an old activation does not swallow a later click");
+        Check(PanelClickGate.IsRecentActivation(int.MinValue + 50, int.MaxValue - 50), "the activation window survives TickCount wrap");
+        foreach (int tick in new[] { 0, 1, -1, int.MaxValue, int.MinValue })
+            Check(PanelClickGate.IsRecentActivation(tick, PanelClickGate.MarkTick(tick)), "activation and press in the same tick count as the activation click (tick " + tick + ")");
+
+        // The panel must use the gate: fire on release only, never from OnMouseDown.
+        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(
+            Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "MiniPanelForm.cs"));
+        int down = panelSrc.IndexOf("protected override void OnMouseDown(", StringComparison.Ordinal);
+        int up = panelSrc.IndexOf("protected override void OnMouseUp(", StringComparison.Ordinal);
+        int upEnd = panelSrc.IndexOf("protected override", up + 10, StringComparison.Ordinal);
+        string downBody = down >= 0 && up > down ? panelSrc.Substring(down, up - down) : "";
+        string upBody = up >= 0 && upEnd > up ? panelSrc.Substring(up, upEnd - up) : "";
+        Check(downBody.Contains("_clickGate.Press(") && !downBody.Contains("OnClick") && !downBody.Contains("FireButton("),
+            "panel OnMouseDown only records the press");
+        Check(upBody.Contains("_clickGate.Release(") && upBody.Contains("FireButton("), "panel OnMouseUp fires through the gate");
+        Check(downBody.Contains("IsGuardedAction(") && downBody.Contains("IsRecentActivation("), "panel passes guard and activation state to the gate");
+        Check(panelSrc.Contains("WM_MOUSEACTIVATE") && panelSrc.Contains("IsLeftClientActivation("), "panel marks activation clicks");
+
+        gate.Press("admin_fps", true, false);
+        gate.Cancel();
+        Check(gate.Release("admin_fps") == null, "losing focus cancels a pending press");
+        Check(gate.Release("admin_fps") == null, "a release without a press fires nothing");
+
+        Check(AdminRestartPolicy.RestartMutexWaitMs >= 10000,
+            "elevated restart waits at least 10 s for the old instance to release the mutex");
+    }
+
+    // C-1/S-2: the CPU temperature must say where it came from, and statistics must not mix sources.
+    static void CpuTempSourceChecks()
+    {
+        Check(CpuTempSources.IsApproximate(CpuTempSource.ThermalZone) && CpuTempSources.IsApproximate(CpuTempSource.AcpiWmi),
+            "ACPI thermal zone CPU temperature is marked approximate");
+        Check(!CpuTempSources.IsApproximate(CpuTempSource.IntelPackage) && !CpuTempSources.IsApproximate(CpuTempSource.AmdPackage) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.HwInfo) && !CpuTempSources.IsApproximate(CpuTempSource.Afterburner) &&
+            !CpuTempSources.IsApproximate(CpuTempSource.None), "package sensors are not marked approximate");
+        foreach (CpuTempSource src in Enum.GetValues(typeof(CpuTempSource)))
+        {
+            string label = CpuTempSources.ReportLabel(src);
+            Check(!string.IsNullOrEmpty(label) && label.IndexOf('\\') < 0 && label.IndexOf(':') < 0, "report label for CPU temperature source " + src);
+        }
+
+        var m = new SensorMetric("cpu", "CPU", "CPU");
+        for (int i = 0; i < 5; i++) m.UpdateTemp(45f + i, "", (int)CpuTempSource.IntelPackage);
+        Check(m.MinC == 45f && m.MaxC == 49f && m.History.Count == 5, "CPU statistics build up from one source");
+        m.UpdateTemp(78f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 78f && Math.Abs(m.AvgC - 78f) < 0.01f && m.History.Count == 1,
+            "a CPU temperature source change starts min/avg/max and history again");
+        m.SetUnavailable("Termal sensör okunamadı");
+        m.UpdateTemp(80f, "", (int)CpuTempSource.AcpiWmi);
+        Check(m.MinC == 78f && m.MaxC == 80f && m.History.Count == 2, "a gap in the same source keeps its statistics");
+        m.UpdateTemp(60f, "", 0);
+        Check(m.MinC == 60f && m.MaxC == 60f, "an unspecified source counts as a different source");
+
+        var snap = new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+        snap.Cpu.UpdateTemp(71.5f, "", (int)CpuTempSource.AcpiWmi);
+        snap.CpuTempSource = CpuTempSource.AcpiWmi;
+        string rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.AcpiWmi)) && rep.Contains("approximate"),
+            "report names an approximate CPU temperature source");
+        snap.CpuTempSource = CpuTempSource.IntelPackage;
+        rep = HardwareReport.Format(snap, new ReportState(), "--");
+        Check(rep.Contains(CpuTempSources.ReportLabel(CpuTempSource.IntelPackage)) && !rep.Contains("approximate"),
+            "report names a package CPU temperature source");
+
+        // 2-arg UpdateTemp (GPU, drives) never resets on its own.
+        var g2 = new SensorMetric("gpu", "GPU", "GPU");
+        g2.UpdateTemp(50f, ""); g2.UpdateTemp(70f, "");
+        Check(g2.MinC == 50f && g2.MaxC == 70f && g2.History.Count == 2, "GPU and drive statistics are not affected by source tracking");
+
+        // A source change after Reset while unavailable still clears the old source's history.
+        var mr = new SensorMetric("cpu", "CPU", "CPU");
+        mr.UpdateTemp(40f, "", (int)CpuTempSource.IntelPackage);
+        mr.UpdateTemp(41f, "", (int)CpuTempSource.IntelPackage);
+        mr.SetUnavailable("Termal sensör okunamadı");
+        mr.ResetMinMax();
+        mr.UpdateTemp(60f, "", (int)CpuTempSource.AcpiWmi);
+        Check(mr.History.Count == 1 && mr.MinC == 60f, "source change after reset while unavailable clears history");
+
+        // ShowTemp shows a value without touching statistics.
+        var ms = new SensorMetric("cpu", "CPU", "CPU");
+        ms.UpdateTemp(50f, "", (int)CpuTempSource.IntelPackage);
+        ms.ShowTemp(90f, "");
+        Check(ms.Available && ms.CurrentC == 90f && ms.MaxC == 50f && ms.History.Count == 1, "a shown-only reading does not enter statistics");
+
+        // Engine sequences through CpuTempSourceGate.Apply at the default 100 ms poll (ticks = ms).
+        const long Tps = 1000;
+        Func<SystemSnapshot> newSnap = () => new SystemSnapshot { Cpu = new SensorMetric("cpu", "CPU", "CPU"), Gpu = new SensorMetric("gpu", "GPU", "GPU") };
+
+        // a) HWiNFO glitch: its retry waits 3 s, the thermal zone answers meanwhile, then HWiNFO is back.
+        var sa = newSnap(); var ga = new CpuTempSourceGate(); long now = 0;
+        for (int i = 0; i < 50; i++, now += 100) CpuTempSourceGate.Apply(sa, ga, true, 70f + (i % 5), CpuTempSource.HwInfo, "", now, Tps);
+        for (int i = 0; i < 30; i++, now += 100)
+        {
+            CpuTempSourceGate.Apply(sa, ga, true, 48f, CpuTempSource.ThermalZone, "", now, Tps);
+            Check(sa.Cpu.Available && sa.Cpu.CurrentC == 48f && sa.CpuTempSource == CpuTempSource.ThermalZone,
+                "a reading from another source is shown at once with its own source");
+        }
+        Check(sa.Cpu.MinC == 70f && sa.Cpu.MaxC == 74f && sa.Cpu.History.Count == 50, "a 3 s HWiNFO glitch does not touch the statistics");
+        CpuTempSourceGate.Apply(sa, ga, true, 72f, CpuTempSource.HwInfo, "", now, Tps);
+        Check(ga.Committed == CpuTempSource.HwInfo && sa.Cpu.History.Count == 51, "statistics continue when the committed source returns");
+
+        // b) The committed source dies and two lower sources alternate: one of them takes over after the window.
+        var sb = newSnap(); var gb = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sb, gb, true, 80f, CpuTempSource.IntelPackage, "", now, Tps);
+        bool switched = false;
+        for (int i = 1; i <= 80; i++)
+        {
+            now += 100;
+            CpuTempSource alt = (i % 2 == 0) ? CpuTempSource.ThermalZone : CpuTempSource.AcpiWmi;
+            CpuTempSourceGate.Apply(sb, gb, true, 50f, alt, "", now, Tps);
+            Check(sb.Cpu.CurrentC == 50f && sb.CpuTempSource == alt, "alternating fallback sources are shown live");
+            if (gb.Committed != CpuTempSource.IntelPackage) { switched = true; Check(now >= 5000, "takeover waits for the confirmation window"); break; }
+        }
+        Check(switched && sb.Cpu.MaxC == 50f, "alternating fallback sources still take over the statistics");
+
+        // c) A lower source with misses in between still takes over, and is shown while it answers.
+        var sc = newSnap(); var gc = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sc, gc, true, 80f, CpuTempSource.IntelPackage, "", now, Tps);
+        for (int i = 1; i <= 80; i++)
+        {
+            now += 100;
+            bool ok = i % 2 == 0;
+            CpuTempSourceGate.Apply(sc, gc, ok, 55f, CpuTempSource.AcpiWmi, "", now, Tps);
+            Check(sc.Cpu.Available == ok && (ok ? sc.CpuTempSource == CpuTempSource.AcpiWmi : sc.CpuTempSource == CpuTempSource.None),
+                "misses show unavailable, readings show their value");
+        }
+        Check(gc.Committed == CpuTempSource.AcpiWmi && sc.Cpu.MaxC == 55f, "misses between readings do not block a takeover");
+
+        // d) No reading at all keeps the committed source and its statistics.
+        var sd = newSnap(); var gd = new CpuTempSourceGate(); now = 0;
+        CpuTempSourceGate.Apply(sd, gd, true, 60f, CpuTempSource.AmdPackage, "", now, Tps);
+        for (int i = 0; i < 100; i++) { now += 100; CpuTempSourceGate.Apply(sd, gd, false, 0f, CpuTempSource.None, "", now, Tps); }
+        CpuTempSourceGate.Apply(sd, gd, true, 62f, CpuTempSource.AmdPackage, "", now, Tps);
+        Check(gd.Committed == CpuTempSource.AmdPackage && sd.Cpu.MinC == 60f && sd.Cpu.MaxC == 62f, "a long gap with no reading keeps the statistics");
+
+        // Screens: approximate values carry "~".
+        string panelSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "PanelDashboardLayouts.cs"));
+        var sv = newSnap();
+        CpuTempSourceGate.Apply(sv, new CpuTempSourceGate(), true, 45.4f, CpuTempSource.ThermalZone, "", 0, Tps);
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "~45°C" && CpuTempSources.IsMarked(sv), "approximate CPU temperature is marked on screen");
+        sv.CpuTempSource = CpuTempSource.IntelPackage;
+        Check(CpuTempSources.Format(sv, "{0:0}°C") == "45°C" && !CpuTempSources.IsMarked(sv), "package CPU temperature has no marker");
+        int markedCalls = System.Text.RegularExpressions.Regex.Matches(panelSrc, @"CpuTempSources\.IsMarked\(snap\)").Count;
+        Check(markedCalls >= 6, "panel CPU cells that format the value themselves get the approximate flag (" + markedCalls + ")");
+        Check(System.Text.RegularExpressions.Regex.Matches(panelSrc, System.Text.RegularExpressions.Regex.Escape("(approx ? \"~\" : \"\")")).Count >= 6,
+            "panel draw helpers put the marker on the value, not only in the title");
+        string programSrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "Program.cs"));
+        Check(programSrc.Contains("\"CPU (~ACPI)\""), "overheat alert names an approximate CPU temperature");
+
+        var gw = new CpuTempSourceGate();
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 5.0) < 0.001, "takeover window is 5 s at fast polling");
+        gw.NotePoll(1000, 1000); gw.NotePoll(3000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "takeover window stretches past the fallback retry at 2 s polling");
+        gw.NotePoll(60000, 1000);
+        Check(Math.Abs(gw.ConfirmWindowSeconds - 7.0) < 0.001, "a stall does not stretch the takeover window past the 2 s poll maximum");
+        Check(!panelSrc.Contains("string.Format(\"{0:0}°C\", snap.Cpu.CurrentC)") && !panelSrc.Contains("string.Format(\"{0:0}°\", snap.Cpu.CurrentC)"),
+            "panel layouts format the CPU temperature through the marker helper");
+        string overlaySrc = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src", "OverlayForm.cs"));
+        Check(overlaySrc.Contains("CpuTempSources.Format(snap") && !overlaySrc.Contains("string.Format(\"{0:0}°\", snap.Cpu.CurrentC)"),
+            "the HUD formats the CPU temperature through the marker helper");
+
+        // Report: no source row before any source is known.
+        var sn = newSnap(); sn.Cpu.UpdateTemp(50f, "");
+        Check(!HardwareReport.Format(sn, new ReportState(), "--").Contains("CPU temp source") &&
+            !HardwareReport.Format(sn, new ReportState(), "--").Contains("CPU sıcaklık kaynağı"), "report omits an unknown CPU temperature source");
+
+        // Game session: package readings win over ACPI readings; ACPI only sessions are marked approximate.
+        Func<int, GameSessionSummary> runSession = acpiFrom =>
+        {
+            var gst = new GameSessionTracker();
+            var gs = newSnap();
+            double t = 0.0;
+            for (int k = 0; k < 100; k++)
+            {
+                bool acpi = k >= acpiFrom;
+                gs.Fps = 200; gs.FrameTimeMs = 5f;
+                gs.CpuTempSource = acpi ? CpuTempSource.AcpiWmi : CpuTempSource.IntelPackage;
+                gs.Cpu.UpdateTemp(acpi ? 55f : 90f, "", (int)gs.CpuTempSource);
+                gst.ObserveSample(t, 5150, "cs2", gs);
+                for (int f = 0; f < 10; f++) gst.RecordRawFrame(5150, 5f);
+                t += 0.5;
+            }
+            gs.Fps = -1; gs.FrameTimeMs = 0f;
+            gst.ObserveSample(t + 35.0, 0, null, gs);
+            return gst.LastCompleted;
+        };
+        var sum = runSession(10);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && sum.CpuTempApproximate,
+            "a short package stretch does not stand in for a mostly ACPI session");
+        sum = runSession(90);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 90f && Math.Abs(sum.CpuAvgC - 90f) < 0.01f && !sum.CpuTempApproximate,
+            "game session keeps package readings and does not mix in a late ACPI fallback");
+        sum = runSession(0);
+        Check(sum != null && sum.HasCpuTemp && sum.CpuMaxC == 55f && sum.CpuTempApproximate &&
+            sum.FormatText(true).Contains("approx") && sum.FormatText(false).Contains("yaklaşık"),
+            "game session with only ACPI readings is marked approximate");
+    }
+
     static void Main()
     {
+        AdminRestartChecks();
+        CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();
         SensorGuardChecks();
+        ClevoDetectionChecks();
+        CpuPowerProfileChecks();
         LaptopFanChecks();
         ReportChecks();
         DiagnosticChecks();
@@ -1703,6 +2100,7 @@ class Checks
         NvidiaReturnChecks();
         SnapshotSkipChecks();
         FpsTierReturnChecks();
+        FpsLossCounterChecks();
         FpsWindowChecks();
 
         var policy = new NativeSensorEngine.GpuPollPolicy();
@@ -1809,9 +2207,7 @@ class Checks
         Check(UpdateChecker.ParseExpectedSha256(fakeSums, "Missing.exe") == null, "parse sha256 missing");
         Check(UpdateChecker.VerifySha256(sampleBytes, sampleHash), "verify sha256 match");
         Check(!UpdateChecker.VerifySha256(System.Text.Encoding.ASCII.GetBytes("tampered"), sampleHash), "verify sha256 mismatch");
-        string swapScript = UpdateChecker.BuildSwapScript(1234, @"C:\Vitals\Vitals.exe", @"C:\Vitals\Vitals.exe.new");
-        Check(swapScript.Contains("--update-failed") && swapScript.Contains("exit /b 1"), "swap script handles failure");
-        Check(swapScript.Contains("for /L %%w in (1,1,20)") && !swapScript.Contains("goto wait"), "swap script wait loop bounded");
+        UpdaterChecks.Run(Check);
         Check(!UpdateChecker.IsNewerVersion("0.6.0", "git-abc", "not-a-version"), "invalid version tag rejected");
         Version dummyVer;
         Check(!UpdateChecker.TryParseLooseVersion("not-a-version", out dummyVer) && UpdateChecker.TryParseLooseVersion("v0.6.1", out dummyVer), "version tag parser strict");

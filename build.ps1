@@ -12,6 +12,7 @@ $sources = @(
     (Join-Path $root "src\UiText.cs"),
     (Join-Path $root "src\VitalsTheme.cs"),
     (Join-Path $root "src\Settings.cs"),
+    (Join-Path $root "src\AdminRestartPolicy.cs"),
     (Join-Path $root "src\PawnIoRapl.cs"),
     (Join-Path $root "src\PawnIoRamTemp.cs"),
     (Join-Path $root "src\PawnIoPchTemp.cs"),
@@ -31,6 +32,7 @@ $sources = @(
     (Join-Path $root "src\PanelDashboardLayouts.cs"),
     (Join-Path $root "src\HardwareReport.cs"),
     (Join-Path $root "src\UpdateChecker.cs"),
+    (Join-Path $root "src\UpdateInstaller.cs"),
     (Join-Path $root "src\MiniPanelForm.cs"),
     (Join-Path $root "src\Program.cs")
 )

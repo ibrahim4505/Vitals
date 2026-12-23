@@ -374,9 +374,43 @@ namespace TempPulse
             Invalidate();
         }
 
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private readonly PanelClickGate _clickGate = new PanelClickGate();
+        private int _activationTick;
+
+        protected override void WndProc(ref Message m)
+        {
+            // Mark the left press in the client area that only brings the panel to the front; guarded buttons ignore it.
+            if (m.Msg == WM_MOUSEACTIVATE && Form.ActiveForm != this && PanelClickGate.IsLeftClientActivation(m.LParam))
+                _activationTick = PanelClickGate.MarkTick(Environment.TickCount);
+            base.WndProc(ref m);
+        }
+
+        private HitButton FindButton(Point p)
+        {
+            for (int i = _buttons.Count - 1; i >= 0; i--)
+            {
+                var btn = _buttons[i];
+                if (btn.IsContent && (p.Y < HeaderH || p.X < SidebarW))
+                    continue;
+                if (btn.Bounds.Contains(p))
+                    return btn;
+            }
+            return null;
+        }
+
+        private void FireButton(HitButton btn)
+        {
+            if (btn == null) return;
+            var action = btn.OnClick;
+            if (action != null) action();
+            Invalidate();
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
+            _clickGate.Cancel();
             if (_capturingHotkey)
             {
                 _capturingHotkey = false;
@@ -682,7 +716,7 @@ namespace TempPulse
 
             // Line 2: Thermal & memory peaks
             var parts = new System.Collections.Generic.List<string>(5);
-            if (s.HasCpuTemp) parts.Add(string.Format("CPU {0:0}°/{1:0}°", s.CpuAvgC, s.CpuMaxC));
+            if (s.HasCpuTemp) parts.Add(string.Format(s.CpuTempApproximate ? "CPU ~{0:0}°/~{1:0}°" : "CPU {0:0}°/{1:0}°", s.CpuAvgC, s.CpuMaxC));
             if (s.HasGpuTemp) parts.Add(string.Format("GPU {0:0}°/{1:0}°", s.GpuAvgC, s.GpuMaxC) + (s.HasGpuHotSpot ? string.Format(" (HS {0:0}°)", s.GpuHotSpotMaxC) : ""));
             if (s.HasVram) parts.Add(string.Format("VRAM {0:0.0} GB", s.MaxVramGb));
             if (s.HasRam) parts.Add(string.Format("RAM {0:0.0} GB", s.MaxRamGb));
@@ -875,6 +909,8 @@ namespace TempPulse
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            bool activationClick = PanelClickGate.IsRecentActivation(Environment.TickCount, _activationTick);
+            _activationTick = 0;
             if (e.Button != MouseButtons.Left) return;
 
             if (IsInResizeCorner(e.Location))
@@ -901,19 +937,14 @@ namespace TempPulse
                 return;
             }
 
-            for (int i = _buttons.Count - 1; i >= 0; i--)
+            var pressed = FindButton(e.Location);
+            if (pressed != null)
             {
-                var btn = _buttons[i];
-                if (btn.IsContent && (e.Y < HeaderH || e.X < SidebarW))
-                    continue;
-                if (btn.Bounds.Contains(e.Location))
-                {
-                    var action = btn.OnClick;
-                    if (action != null) action();
-                    Invalidate();
-                    return;
-                }
+                // Buttons fire on release (OnMouseUp), never here.
+                _clickGate.Press(pressed.Id, AdminRestartPolicy.IsGuardedAction(pressed.Id, !_settings.CloseToTray), activationClick);
+                return;
             }
+            _clickGate.Cancel();
 
             // Drag window from top header bar
             if (e.Y < HeaderH)
@@ -928,6 +959,12 @@ namespace TempPulse
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left && !_draggingWindow && !_resizingWindow && !_draggingScale && !_draggingOpacity)
+            {
+                var released = FindButton(e.Location);
+                if (_clickGate.Release(released != null ? released.Id : null) != null)
+                    FireButton(released);
+            }
             if (_draggingWindow && e.Button == MouseButtons.Left)
             {
                 _draggingWindow = false;
@@ -959,6 +996,8 @@ namespace TempPulse
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
+            // WinForms releases capture after OnMouseUp; losing it earlier means the press was taken away.
+            if (!Capture) _clickGate.Cancel();
             if (!Capture && (_draggingWindow || _resizingWindow || _draggingScale || _draggingOpacity))
             {
                 bool shouldSave = _resizingWindow || _draggingScale || _draggingOpacity;
