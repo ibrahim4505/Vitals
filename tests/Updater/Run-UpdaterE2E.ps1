@@ -49,8 +49,8 @@ function Wait-Log([string]$pattern, [int]$seconds = 60) {
     while ($c.Elapsed.TotalSeconds -lt $seconds) { if ((Log-Text) -match $pattern) { return $true }; Start-Sleep -Milliseconds 100 }
     $false
 }
-# Processes started from this test folder only.
-function Our-Processes { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' -and $_.Path -and $_.Path.StartsWith($root, 'OrdinalIgnoreCase') }) }
+# Processes started from this test folder only. The path is read once: it is gone when the process ends in between.
+function Our-Processes { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' -and ($p = $_.Path) -and $p.StartsWith($root, 'OrdinalIgnoreCase') }) }
 function Wait-Idle([int]$seconds = 90) {
     $c = [Diagnostics.Stopwatch]::StartNew(); $quiet = 0
     while ($c.Elapsed.TotalSeconds -lt $seconds) {
