@@ -38,36 +38,61 @@ namespace TempPulse
         public float CoreC, HotSpotC, VramC;
         public int Rpm, Percent;
 
-        internal void Write(BinaryWriter w)
+        /// <summary>Back to a new one. The helper keeps one object: garbage of every read would pile up to megabytes.</summary>
+        internal void Reset()
         {
-            foreach (int rc in new[] { TempRc, PstateRc, PowerRc, UtilRc, ClockRc, MemClockRc, FanV2Rc, FanRc, MemoryV2Rc, MemoryRc, MemTempRc, MemTempFieldRc }) w.Write(rc);
-            foreach (uint v in new[] { Temp, Pstate, PowerMw, Util, Clock, MemClock, FanPercent, MemTemp }) w.Write(v);
-            foreach (ulong v in new[] { MemTotal, MemUsed, MemFree, MemReserved }) w.Write(v);
-            foreach (bool b in new[] { HasCore, HasHotSpot, HasVram, FanKnown, HasRpm, HasPercent }) w.Write(b);
-            w.Write(CoreC); w.Write(HotSpotC); w.Write(VramC);
-            w.Write(Rpm); w.Write(Percent);
+            TempRc = PstateRc = PowerRc = UtilRc = ClockRc = MemClockRc = FanV2Rc = FanRc = MemoryV2Rc = MemoryRc = MemTempRc = MemTempFieldRc = Missing;
+            Temp = Pstate = PowerMw = Util = Clock = MemClock = FanPercent = MemTemp = 0;
+            MemTotal = MemUsed = MemFree = MemReserved = 0;
+            HasCore = HasHotSpot = HasVram = FanKnown = HasRpm = HasPercent = false;
+            CoreC = HotSpotC = VramC = 0f;
+            Rpm = Percent = 0;
         }
 
-        internal static NvidiaReading Read(BinaryReader r)
+        // The same list for both directions. False when a number is none.
+        internal bool Transfer(ref NvidiaBytes b)
         {
-            var x = new NvidiaReading();
-            x.TempRc = r.ReadInt32(); x.PstateRc = r.ReadInt32(); x.PowerRc = r.ReadInt32(); x.UtilRc = r.ReadInt32();
-            x.ClockRc = r.ReadInt32(); x.MemClockRc = r.ReadInt32(); x.FanV2Rc = r.ReadInt32(); x.FanRc = r.ReadInt32();
-            x.MemoryV2Rc = r.ReadInt32(); x.MemoryRc = r.ReadInt32(); x.MemTempRc = r.ReadInt32(); x.MemTempFieldRc = r.ReadInt32();
-            x.Temp = r.ReadUInt32(); x.Pstate = r.ReadUInt32(); x.PowerMw = r.ReadUInt32(); x.Util = r.ReadUInt32();
-            x.Clock = r.ReadUInt32(); x.MemClock = r.ReadUInt32(); x.FanPercent = r.ReadUInt32(); x.MemTemp = r.ReadUInt32();
-            x.MemTotal = r.ReadUInt64(); x.MemUsed = r.ReadUInt64(); x.MemFree = r.ReadUInt64(); x.MemReserved = r.ReadUInt64();
-            x.HasCore = r.ReadBoolean(); x.HasHotSpot = r.ReadBoolean(); x.HasVram = r.ReadBoolean();
-            x.FanKnown = r.ReadBoolean(); x.HasRpm = r.ReadBoolean(); x.HasPercent = r.ReadBoolean();
-            x.CoreC = r.ReadSingle(); x.HotSpotC = r.ReadSingle(); x.VramC = r.ReadSingle();
-            x.Rpm = r.ReadInt32(); x.Percent = r.ReadInt32();
-            return Finite(x.CoreC) && Finite(x.HotSpotC) && Finite(x.VramC) ? x : null;
+            b.Int(ref TempRc); b.Int(ref PstateRc); b.Int(ref PowerRc); b.Int(ref UtilRc); b.Int(ref ClockRc); b.Int(ref MemClockRc);
+            b.Int(ref FanV2Rc); b.Int(ref FanRc); b.Int(ref MemoryV2Rc); b.Int(ref MemoryRc); b.Int(ref MemTempRc); b.Int(ref MemTempFieldRc);
+            b.UInt(ref Temp); b.UInt(ref Pstate); b.UInt(ref PowerMw); b.UInt(ref Util); b.UInt(ref Clock); b.UInt(ref MemClock);
+            b.UInt(ref FanPercent); b.UInt(ref MemTemp);
+            b.ULong(ref MemTotal); b.ULong(ref MemUsed); b.ULong(ref MemFree); b.ULong(ref MemReserved);
+            b.Bool(ref HasCore); b.Bool(ref HasHotSpot); b.Bool(ref HasVram); b.Bool(ref FanKnown); b.Bool(ref HasRpm); b.Bool(ref HasPercent);
+            b.Float(ref CoreC); b.Float(ref HotSpotC); b.Float(ref VramC);
+            b.Int(ref Rpm); b.Int(ref Percent);
+            return Finite(CoreC) && Finite(HotSpotC) && Finite(VramC);
         }
-
         private static bool Finite(float f) { return !float.IsNaN(f) && !float.IsInfinity(f); }
     }
 
-    internal enum NvidiaFrameKind : byte { Ask = 1, Hello = 2, Reading = 3 }
+    /// <summary>Reads or writes fields of a message in place, little endian, without allocating.</summary>
+    internal struct NvidiaBytes
+    {
+        [StructLayout(LayoutKind.Explicit)]
+        private struct FloatBits { [FieldOffset(0)] public float F; [FieldOffset(0)] public uint U; }
+
+        private readonly byte[] _buf;
+        private readonly bool _write;
+        internal int At;
+        internal NvidiaBytes(byte[] buf, bool write) { _buf = buf; _write = write; At = 0; }
+
+        internal void Byte(ref byte v) { if (_write) _buf[At] = v; else v = _buf[At]; At++; }
+        internal void UInt(ref uint v)
+        {
+            if (!_write) v = 0;
+            for (int i = 0; i < 32; i += 8, At++) if (_write) _buf[At] = (byte)(v >> i); else v |= (uint)_buf[At] << i;
+        }
+        internal void Int(ref int v) { uint u = unchecked((uint)v); UInt(ref u); v = unchecked((int)u); }
+        internal void ULong(ref ulong v)
+        {
+            uint low = unchecked((uint)v), high = (uint)(v >> 32);
+            UInt(ref low); UInt(ref high);
+            v = (ulong)high << 32 | low;
+        }
+        internal void Bool(ref bool v) { byte b = v ? (byte)1 : (byte)0; Byte(ref b); v = b != 0; }
+        internal void Float(ref float v) { var x = new FloatBits { F = v }; UInt(ref x.U); v = x.F; }
+    }
+    internal enum NvidiaFrameKind : byte { Ask = 1, Hello = 2, Reading = 3, Ping = 4, Pong = 5 }
 
     /// <summary>One fixed-size message. Every answer names the session and the request it belongs to.</summary>
     internal sealed class NvidiaFrame
@@ -83,54 +108,75 @@ namespace TempPulse
         public string Name = "";       // Hello
         public NvidiaReading Reading;
 
-        internal byte[] Encode()
+        internal byte[] Encode() { var buf = new byte[Size]; EncodeTo(buf); return buf; }
+
+        internal void EncodeTo(byte[] buf)
         {
-            var buf = new byte[Size];
-            using (var ms = new MemoryStream(buf, 0, Size - 4))
-            using (var w = new BinaryWriter(ms))
+            Array.Clear(buf, 0, Size);
+            var b = new NvidiaBytes(buf, true);
+            Header(ref b);
+            if (Kind == NvidiaFrameKind.Ask) { uint ask = (uint)Ask; b.UInt(ref ask); }
+            else if (Kind == NvidiaFrameKind.Hello)
             {
-                w.Write(Magic); w.Write((byte)Kind); w.Write(Session); w.Write(Seq);
-                if (Kind == NvidiaFrameKind.Ask) w.Write((uint)Ask);
-                else if (Kind == NvidiaFrameKind.Hello)
-                {
-                    byte[] name = Encoding.UTF8.GetBytes(Name ?? "");
-                    if (name.Length > MaxNameBytes) name = new byte[0];
-                    w.Write(OpenRc); w.Write(Bus); w.Write((byte)name.Length); w.Write(name);
-                }
-                else Reading.Write(w);
+                byte[] name = Encoding.UTF8.GetBytes(Name ?? "");
+                if (name.Length > MaxNameBytes) name = new byte[0];
+                byte length = (byte)name.Length;
+                b.Int(ref OpenRc); b.Int(ref Bus); b.Byte(ref length);
+                name.CopyTo(buf, b.At);
             }
-            BitConverter.GetBytes(Sum(buf)).CopyTo(buf, Size - 4);
-            return buf;
+            else if (Kind == NvidiaFrameKind.Reading) Reading.Transfer(ref b);
+            uint sum = Sum(buf);
+            b.At = Size - 4;
+            b.UInt(ref sum);
+        }
+
+        private bool Header(ref NvidiaBytes b)
+        {
+            uint magic = Magic;
+            byte kind = (byte)Kind;
+            b.UInt(ref magic); b.Byte(ref kind); b.UInt(ref Session); b.UInt(ref Seq);
+            Kind = (NvidiaFrameKind)kind;
+            return magic == Magic;
         }
 
         /// <summary>null for anything that is not a complete, unchanged message of this version.</summary>
         internal static NvidiaFrame Decode(byte[] buf)
         {
-            if (buf == null || buf.Length != Size || BitConverter.ToUInt32(buf, Size - 4) != Sum(buf)) return null;
-            using (var r = new BinaryReader(new MemoryStream(buf, 0, Size - 4)))
-            {
-                if (r.ReadUInt32() != Magic) return null;
-                var f = new NvidiaFrame { Kind = (NvidiaFrameKind)r.ReadByte(), Session = r.ReadUInt32(), Seq = r.ReadUInt32() };
-                switch (f.Kind)
-                {
-                    case NvidiaFrameKind.Ask:
-                        f.Ask = (NvidiaAsk)r.ReadUInt32();
-                        return f;
-                    case NvidiaFrameKind.Hello:
-                        f.OpenRc = r.ReadInt32(); f.Bus = r.ReadInt32();
-                        int len = r.ReadByte();
-                        if (len > MaxNameBytes) return null;
-                        f.Name = Encoding.UTF8.GetString(r.ReadBytes(len));
-                        return f;
-                    case NvidiaFrameKind.Reading:
-                        f.Reading = NvidiaReading.Read(r);
-                        return f.Reading != null ? f : null;
-                    default:
-                        return null;
-                }
-            }
+            var f = new NvidiaFrame();
+            return f.TryDecode(buf) ? f : null;
         }
 
+        internal bool TryDecode(byte[] buf)
+        {
+            if (buf == null || buf.Length != Size) return false;
+            var b = new NvidiaBytes(buf, false) { At = Size - 4 };
+            uint sum = 0;
+            b.UInt(ref sum);
+            b.At = 0;
+            if (sum != Sum(buf) || !Header(ref b)) return false;
+            switch (Kind)
+            {
+                case NvidiaFrameKind.Ask:
+                    uint ask = 0;
+                    b.UInt(ref ask);
+                    Ask = (NvidiaAsk)ask;
+                    return true;
+                case NvidiaFrameKind.Hello:
+                    byte length = 0;
+                    b.Int(ref OpenRc); b.Int(ref Bus); b.Byte(ref length);
+                    if (length > MaxNameBytes) return false;
+                    Name = Encoding.UTF8.GetString(buf, b.At, length);
+                    return true;
+                case NvidiaFrameKind.Reading:
+                    Reading = new NvidiaReading();
+                    return Reading.Transfer(ref b);
+                case NvidiaFrameKind.Ping:
+                case NvidiaFrameKind.Pong:
+                    return true;
+                default:
+                    return false;
+            }
+        }
         private static uint Sum(byte[] buf) // FNV-1a
         {
             uint h = 2166136261;
@@ -238,17 +284,22 @@ namespace TempPulse
         {
             try
             {
-                var hello = new NvidiaFrame { Kind = NvidiaFrameKind.Hello, Session = session };
-                hello.OpenRc = driver.Open(out hello.Name, out hello.Bus);
-                output.Write(hello.Encode(), 0, NvidiaFrame.Size);
-                output.Flush();
+                var answer = new NvidiaFrame { Kind = NvidiaFrameKind.Hello, Session = session };
+                answer.OpenRc = driver.Open(out answer.Name, out answer.Bus);
                 var buf = new byte[NvidiaFrame.Size];
+                answer.EncodeTo(buf);
+                output.Write(buf, 0, buf.Length);
+                output.Flush();
+                var ask = new NvidiaFrame();
                 for (bool more = NvidiaFrame.ReadFirst(input, buf); more; more = NvidiaFrame.ReadExactly(input, buf))
                 {
-                    NvidiaFrame ask = NvidiaFrame.Decode(buf);
-                    if (ask == null || ask.Kind != NvidiaFrameKind.Ask || ask.Session != session) End(4);
-                    var answer = new NvidiaFrame { Kind = NvidiaFrameKind.Reading, Session = session, Seq = ask.Seq, Reading = driver.Read(ask.Ask) };
-                    output.Write(answer.Encode(), 0, NvidiaFrame.Size);
+                    if (!ask.TryDecode(buf) || ask.Kind != NvidiaFrameKind.Ask && ask.Kind != NvidiaFrameKind.Ping || ask.Session != session) End(4);
+                    answer.Kind = NvidiaFrameKind.Pong;
+                    answer.Seq = ask.Seq;
+                    // A ping is answered here and nowhere else: a call that hangs in the driver keeps this loop from it.
+                    if (ask.Kind == NvidiaFrameKind.Ask) { answer.Kind = NvidiaFrameKind.Reading; answer.Reading = driver.Read(ask.Ask); }
+                    answer.EncodeTo(buf);
+                    output.Write(buf, 0, buf.Length);
                     output.Flush();
                 }
             }
@@ -315,9 +366,8 @@ namespace TempPulse
         public long NextStart(long now)
         {
             if (!_started) return now;
-            if (GaveUp) return _endedAt + WindowSeconds * _hz;
             // An ordinary end (the adapter went away) waits as long as the first failure.
-            long at = _endedAt + DelaySeconds[Math.Max(0, Math.Min(_failures, DelaySeconds.Length) - 1)] * _hz;
+            long at = _endedAt + (GaveUp ? WindowSeconds : DelaySeconds[Math.Max(0, Math.Min(_failures, DelaySeconds.Length) - 1)]) * _hz;
             // Every start after the first one counts, whatever asked for it.
             _restarts.RemoveAll(t => now - t >= WindowSeconds * _hz);
             if (_restarts.Count >= MaxRestarts) at = Math.Max(at, _restarts[_restarts.Count - MaxRestarts] + WindowSeconds * _hz);
@@ -339,8 +389,9 @@ namespace TempPulse
     /// </summary>
     internal sealed class NvidiaHelperClient : IDisposable
     {
-        // Old values leave the screen within 1 s of an unanswered request; a call this long is not coming back.
-        internal const int WithdrawMs = 500, HangMs = 3000, OpenMs = 10000, ExitMs = 1000;
+        // Old values leave the screen within 1 s of the moment the helper stops: at most PingMs until the next message
+        // to it, and WithdrawMs without an answer. A call that takes HangMs is not coming back.
+        internal const int PingMs = 300, WithdrawMs = 500, HangMs = 3000, OpenMs = 10000, ExitMs = 1000;
 
         private sealed class Session
         {
@@ -360,15 +411,19 @@ namespace TempPulse
         private bool _startWanted, _stop;
         private string _endReason;
         private NvidiaFrame _hello, _reply;
-        private uint _sessionSeq, _seq, _waitingFor, _ignoreUpTo;
+        private uint _sessionSeq, _seq, _waitingFor, _pingSeq, _ignoreUpTo;
         private byte[] _outgoing;
         private long _askedAt, _replyAskedAt, _attentionAfter, _waitedMs, _healthySince;
-        private bool _withdrawn;
+        private long _sentAt, _openSince, _heardAt; // last message sent; oldest one without an answer; last answer
+        private bool _withdrawn, _watched;
         private string _loss;
         private int _starts, _staleReplies;
 
         /// <summary>Set when the sensor thread should look before its next poll: a loss, or an answer that missed its poll.</summary>
         internal readonly AutoResetEvent Attention = new AutoResetEvent(false);
+
+        /// <summary>True while the GPU sleeps. Asked on the thread of this class before every ping.</summary>
+        internal Func<bool> Asleep;
 
         public NvidiaHelperClient(Func<uint, ProcessStartInfo> startInfo)
         {
@@ -426,14 +481,30 @@ namespace TempPulse
                 if (_state != NvidiaHelperState.Ready || _hello != null || _waitingFor != 0) return false;
                 _reply = null; // nobody took it in time
                 _waitingFor = ++_seq;
-                _askedAt = Stopwatch.GetTimestamp();
+                _askedAt = _sentAt = Stopwatch.GetTimestamp();
                 _attentionAfter = attentionAfterMs > 0 ? _askedAt + attentionAfterMs * Stopwatch.Frequency / 1000 : long.MaxValue;
-                _waitedMs = 0;
-                _withdrawn = false;
+                if (_pingSeq == 0) Opened(_askedAt); // otherwise the silence began with the ping
                 _outgoing = new NvidiaFrame { Kind = NvidiaFrameKind.Ask, Session = _session.Id, Seq = _seq, Ask = ask }.Encode();
             }
             _work.Set();
             return true;
+        }
+
+        private void Opened(long at) { _openSince = at; _waitedMs = 0; _withdrawn = false; }
+
+        /// <summary>
+        /// Values of this session are on the screen: from now on a helper that stops is noticed between the requests too.
+        /// The ping is answered by the loop that calls the driver, and calls no driver itself. Ends with DiscardPending.
+        /// </summary>
+        public void Watch()
+        {
+            lock (_gate)
+            {
+                if (_watched || _state != NvidiaHelperState.Ready) return;
+                _watched = true;
+                _sentAt = Stopwatch.GetTimestamp();
+            }
+            _work.Set();
         }
 
         /// <summary>The newest answer, once. It counts as read when it was asked for: that is never too late a time.</summary>
@@ -445,7 +516,7 @@ namespace TempPulse
         /// <summary>Answers to requests sent so far describe a GPU state that is over (it fell asleep).</summary>
         public void DiscardPending()
         {
-            lock (_gate) { _reply = null; _ignoreUpTo = _seq; }
+            lock (_gate) { _reply = null; _ignoreUpTo = _seq; _watched = false; }
         }
 
         /// <summary>Why the shown values are no longer backed by the helper, once per loss; null otherwise.</summary>
@@ -474,7 +545,8 @@ namespace TempPulse
             _endReason = reason;
             _hello = _reply = null;
             _outgoing = null;
-            _waitingFor = 0;
+            _waitingFor = _pingSeq = 0;
+            _watched = false;
             _loss = reason;
             _policy.OnEnd(Stopwatch.GetTimestamp(), failure);
             Attention.Set();
@@ -490,8 +562,22 @@ namespace TempPulse
                     wait = _startWanted || _stop || _outgoing != null ? 0
                         : _state == NvidiaHelperState.Ending ? 50
                         : _state == NvidiaHelperState.Starting ? 250
-                        : _waitingFor != 0 ? (int)Math.Min(500, Math.Max(10, (_withdrawn ? HangMs : WithdrawMs) - _waitedMs)) : Timeout.Infinite;
+                        : _waitingFor != 0 || _pingSeq != 0 ? (int)Math.Min(500, Math.Max(10, (_withdrawn ? HangMs : WithdrawMs) - _waitedMs)) : Timeout.Infinite;
+                lock (_gate)
+                    if (_watched && !_withdrawn && wait != 0)
+                    {
+                        int due = (int)Math.Max(10, PingMs - SinceMs(_sentAt));
+                        if (wait == Timeout.Infinite || wait > due) wait = due; // Infinite is -1
+                    }
                 if (wait != 0) _work.WaitOne(wait);
+                bool ping;
+                lock (_gate) ping = PingDue();
+                if (ping && Asleep != null && Asleep())
+                {
+                    // Not one message to a sleeping GPU. The sensor thread clears the values without waiting for its poll.
+                    lock (_gate) _watched = false;
+                    Attention.Set();
+                }
 
                 long now = Stopwatch.GetTimestamp();
                 // A suspended computer must not look like a hanging driver call.
@@ -502,6 +588,7 @@ namespace TempPulse
                 NvidiaHelperState state;
                 byte[] send;
                 bool start;
+                string silent = null;
                 lock (_gate)
                 {
                     if (_stop) return; // Dispose ends the process
@@ -511,31 +598,52 @@ namespace TempPulse
                         _session = new Session { Id = ++_sessionSeq };
                         _waitedMs = 0; _healthySince = 0; _ignoreUpTo = 0; _seq = 0;
                         _hello = _reply = null; _starts++;
+                        _pingSeq = 0;
                         _policy.OnStart(now);
                     }
                     s = _session;
-                    if (!start && (_state == NvidiaHelperState.Starting || _waitingFor != 0))
+                    if (!start && (_state == NvidiaHelperState.Starting || _waitingFor != 0 || _pingSeq != 0))
                     {
-                        // Time counts from the request, not from the last wake-up of this thread.
-                        long since = _waitingFor != 0 ? (now - _askedAt) * 1000 / Stopwatch.Frequency : long.MaxValue;
+                        // Time counts from the oldest open message, not from the last wake-up of this thread.
+                        long since = _state != NvidiaHelperState.Starting ? (now - _openSince) * 1000 / Stopwatch.Frequency : long.MaxValue;
                         _waitedMs = Math.Min(_waitedMs + passed, since);
                         if (_state == NvidiaHelperState.Starting) { if (_waitedMs >= OpenMs) EndLocked(s, "open-timeout", true); }
                         else if (_waitedMs >= HangMs) EndLocked(s, "hang", true);
-                        else if (_waitedMs >= WithdrawMs && !_withdrawn) { _withdrawn = true; _loss = "no-answer"; Attention.Set(); }
+                        else if (_waitedMs >= WithdrawMs && !_withdrawn)
+                        {
+                            _withdrawn = true; _loss = "no-answer"; Attention.Set();
+                            // It stopped somewhere between these two moments.
+                            silent = "no-answer session=" + s.Id + " last-answer=" + SinceMs(_heardAt) + "ms unanswered=" + SinceMs(_openSince) + "ms";
+                        }
                     }
                     state = _state;
                     send = _outgoing; _outgoing = null;
+                    if (send == null && ping && PingDue())
+                    {
+                        _pingSeq = ++_seq;
+                        _sentAt = now;
+                        Opened(now);
+                        send = new NvidiaFrame { Kind = NvidiaFrameKind.Ping, Session = s.Id, Seq = _seq }.Encode();
+                    }
                 }
 
+                if (silent != null) AppSettings.LogEvent("GPU.Helper", silent);
                 if (start) Start(s);
                 else if (state == NvidiaHelperState.Ending) FinishEnd(s);
                 else if (send != null)
                 {
-                    // One request at a time and a pipe that holds many: this cannot block on a helper that hangs.
+                    // At most a ping and a request are open, and the pipe holds many: this cannot block on a helper that hangs.
                     try { s.Input.Write(send, 0, send.Length); s.Input.Flush(); }
                     catch { lock (_gate) EndLocked(s, "pipe", true); _work.Set(); }
                 }
             }
+        }
+
+        private static long SinceMs(long ticks) { return (Stopwatch.GetTimestamp() - ticks) * 1000 / Stopwatch.Frequency; }
+
+        private bool PingDue()
+        {
+            return _watched && _state == NvidiaHelperState.Ready && _waitingFor == 0 && _pingSeq == 0 && SinceMs(_sentAt) >= PingMs;
         }
 
         private void Start(Session s)
@@ -614,12 +722,23 @@ namespace TempPulse
                             if (_state != NvidiaHelperState.Starting) { end = "bad-answer"; break; }
                             _state = NvidiaHelperState.Ready;
                             _hello = f;
+                            _heardAt = now;
                             _waitedMs = 0;
                             Attention.Set();
                             continue;
                         }
-                        if (f.Kind != NvidiaFrameKind.Reading || _state != NvidiaHelperState.Ready || f.Seq == 0 || f.Seq > _seq) { end = "bad-answer"; break; }
-                        if (f.Seq != _waitingFor) { _staleReplies++; continue; } // a repeated or earlier answer
+                        bool pong = f.Kind == NvidiaFrameKind.Pong;
+                        if (!pong && f.Kind != NvidiaFrameKind.Reading || _state != NvidiaHelperState.Ready || f.Seq == 0 || f.Seq > _seq) { end = "bad-answer"; break; }
+                        if (f.Seq != (pong ? _pingSeq : _waitingFor)) { _staleReplies++; continue; } // a repeated or earlier answer
+                        _heardAt = now;
+                        if (pong)
+                        {
+                            _pingSeq = 0;
+                            // A request sent behind the ping is the oldest open one now.
+                            if (_waitingFor != 0) { _openSince = _askedAt; _waitedMs = 0; }
+                            else _withdrawn = false;
+                            continue;
+                        }
                         _waitingFor = 0;
                         if (f.Seq <= _ignoreUpTo) continue;
                         _reply = f;
@@ -627,6 +746,7 @@ namespace TempPulse
                         if (_healthySince == 0) _healthySince = now;
                         else if (now - _healthySince >= NvidiaRestartPolicy.HealthySeconds * Stopwatch.Frequency) _policy.OnHealthy();
                         if (now >= _attentionAfter || _withdrawn) Attention.Set();
+                        _withdrawn = false;
                     }
                 }
             }
@@ -715,13 +835,28 @@ namespace TempPulse
         private IntPtr _device;
         private string _name = "GPU";
         private NvApiFanReader _nvApi;
+        private readonly NvidiaReading _r = new NvidiaReading(); // Read fills it again every time
         private readonly NativeSensorEngine.NvmlFieldValue[] _field = new NativeSensorEngine.NvmlFieldValue[1];
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr LoadLibrary(string path);
 
+        // Compiling these methods takes 0.3 MB for a moment. Done before NVML holds its 19 MB, that is no part of the peak.
+        // No driver call: there is no device yet, and the reader is not connected.
+        private void Prepare()
+        {
+            bool a, b; int i, j; float x, y;
+            _nvApi = NvApiFanReader.Unconnected();
+            _nvApi.TryReadCoreTemp(_name, out x);
+            _nvApi.TryReadExtraTemps(_name, out a, out x, out b, out y);
+            _nvApi.TryReadGpuFan(out a, out i, out b, out j);
+            new NvidiaFrame { Kind = NvidiaFrameKind.Reading, Reading = Read(0) }.EncodeTo(new byte[NvidiaFrame.Size]);
+            new NvidiaFrame().TryDecode(new byte[NvidiaFrame.Size]);
+        }
+
         public int Open(out string name, out int bus)
         {
+            Prepare();
             name = "";
             bus = -1;
             int rc;
@@ -763,14 +898,42 @@ namespace TempPulse
             return 0;
         }
 
-        private static int Call(Func<int> f)
+        // One method for each call an old driver may not have. A shared one would need a new delegate every time.
+        private int PowerState()
         {
-            try { return f(); } catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
+            try { return NativeSensorEngine.nvmlDeviceGetPowerState(_device, out _r.Pstate); }
+            catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
+        }
+
+        private int FanSpeedV2()
+        {
+            try { return NativeSensorEngine.nvmlDeviceGetFanSpeed_v2(_device, 0, out _r.FanPercent); }
+            catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
+        }
+
+        private int FanSpeed()
+        {
+            try { return NativeSensorEngine.nvmlDeviceGetFanSpeed(_device, out _r.FanPercent); }
+            catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
+        }
+
+        private int MemoryV2(ref NativeSensorEngine.NvmlMemoryV2 m)
+        {
+            try { return NativeSensorEngine.nvmlDeviceGetMemoryInfo_v2(_device, ref m); }
+            catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
+        }
+
+        private int Fields()
+        {
+            try { return NativeSensorEngine.nvmlDeviceGetFieldValues(_device, 1, _field); }
+            catch (EntryPointNotFoundException) { return NvidiaReading.Missing; }
         }
 
         public NvidiaReading Read(NvidiaAsk ask)
         {
-            var r = new NvidiaReading();
+            NvidiaReading r = _r;
+            r.Reset();
+            if (_device == IntPtr.Zero) return r;
             if ((ask & NvidiaAsk.Resumed) != 0) _nvApi.ResetOnResume();
             if ((ask & NvidiaAsk.ResetProbe) != 0) _nvApi.ResetThermalProbe();
             if ((ask & NvidiaAsk.ClearTemps) != 0) _nvApi.ClearCachedTemps();
@@ -778,7 +941,7 @@ namespace TempPulse
             // Avoid additional clock and power probes when the dGPU may be asleep.
             r.TempRc = NativeSensorEngine.nvmlDeviceGetTemperature(_device, 0, out r.Temp);
             if (r.TempRc != 0 || r.Temp < 5u || r.Temp > 130u) return r;
-            r.PstateRc = Call(() => NativeSensorEngine.nvmlDeviceGetPowerState(_device, out r.Pstate));
+            r.PstateRc = PowerState();
             if (r.PstateRc != 0 && r.PstateRc != 3 && r.PstateRc != NvidiaReading.Missing) return r;
 
             r.PowerRc = NativeSensorEngine.nvmlDeviceGetPowerUsage(_device, out r.PowerMw);
@@ -791,14 +954,14 @@ namespace TempPulse
 
             if ((ask & NvidiaAsk.FanPercent) != 0)
             {
-                if ((ask & NvidiaAsk.FanV2) != 0) r.FanV2Rc = Call(() => NativeSensorEngine.nvmlDeviceGetFanSpeed_v2(_device, 0, out r.FanPercent));
-                if (r.FanV2Rc != 0 || r.FanPercent > 100) r.FanRc = Call(() => NativeSensorEngine.nvmlDeviceGetFanSpeed(_device, out r.FanPercent));
+                if ((ask & NvidiaAsk.FanV2) != 0) r.FanV2Rc = FanSpeedV2();
+                if (r.FanV2Rc != 0 || r.FanPercent > 100) r.FanRc = FanSpeed();
             }
 
             if ((ask & NvidiaAsk.MemoryV2) != 0)
             {
                 var m2 = new NativeSensorEngine.NvmlMemoryV2 { version = NativeSensorEngine.NvmlMemoryV2Version };
-                r.MemoryV2Rc = Call(() => NativeSensorEngine.nvmlDeviceGetMemoryInfo_v2(_device, ref m2));
+                r.MemoryV2Rc = MemoryV2(ref m2);
                 r.MemTotal = m2.total; r.MemUsed = m2.used; r.MemFree = m2.free; r.MemReserved = m2.reserved;
             }
             if (r.MemoryV2Rc != 0)
@@ -811,7 +974,7 @@ namespace TempPulse
             if ((ask & NvidiaAsk.MemoryTemp) != 0)
             {
                 _field[0] = new NativeSensorEngine.NvmlFieldValue { fieldId = NativeSensorEngine.NVML_FI_DEV_MEMORY_TEMP };
-                r.MemTempRc = Call(() => NativeSensorEngine.nvmlDeviceGetFieldValues(_device, 1, _field));
+                r.MemTempRc = Fields();
                 r.MemTempFieldRc = _field[0].nvmlReturn;
                 r.MemTemp = (uint)_field[0].value;
             }

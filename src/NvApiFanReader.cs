@@ -31,51 +31,21 @@ namespace TempPulse
         private delegate int NvAPI_GPU_GetTachReadingDelegate(IntPtr gpuHandle, out int rpm);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate int NvAPI_GPU_ClientFanCoolersGetStatusDelegate(IntPtr gpuHandle, ref NvFanCoolersStatus status);
+        private delegate int NvAPI_GPU_ClientFanCoolersGetStatusDelegate(IntPtr gpuHandle, [In, Out] uint[] status);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int NvAPI_GPU_GetBusIdDelegate(IntPtr gpuHandle, out uint busId);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate int NvAPI_GPU_ThermalGetSensorsDelegate(IntPtr gpuHandle, ref NvThermalSensors sensors);
+        private delegate int NvAPI_GPU_ThermalGetSensorsDelegate(IntPtr gpuHandle, [In, Out] int[] sensors);
 
-        // NVAPI 0x65FE3AAD v2 (0x200a8 = 168 bytes): Version(4) + Mask(4) + 8 reserved ints + 32 sensor ints (1/256 C)
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        private struct NvThermalSensors
-        {
-            public uint Version;
-            public uint Mask;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = MAX_THERMAL_SENSORS)]
-            public int[] Temperatures;
-        }
-
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        private struct NvFanCoolersStatusItem
-        {
-            public uint CoolerId;
-            public uint CurrentRpm;
-            public uint CurrentMinLevel;
-            public uint CurrentMaxLevel;
-            public uint CurrentLevel;
-
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8, ArraySubType = UnmanagedType.U4)]
-            public uint[] Reserved;
-        }
-
-        [StructLayout(LayoutKind.Sequential, Pack = 8)]
-        private struct NvFanCoolersStatus
-        {
-            public uint Version;
-            public uint Count;
-            public ulong Reserved1;
-            public ulong Reserved2;
-            public ulong Reserved3;
-            public ulong Reserved4;
-
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = MAX_FAN_COOLERS_STATUS_ITEMS)]
-            public NvFanCoolersStatusItem[] Items;
-        }
-
+        // Both structures are plain 32-bit fields, so they are passed as arrays: a structure with arrays inside would be
+        // copied into new ones on every call.
+        // NVAPI 0x65FE3AAD v2 (0x200a8 = 168 bytes): Version + Mask + 8 reserved ints + 32 sensor ints (1/256 C)
+        internal const int ThermalInts = 2 + MAX_THERMAL_SENSORS, ThermalVersion = ThermalInts * 4 | 2 << 16, ThermalFirst = 2 + 8;
+        // Version + Count + 32 reserved bytes, then 32 coolers of 52 bytes: id, rpm, min, max, level, 8 reserved
+        internal const int CoolerFirst = 10, CoolerInts = 13, CoolersInts = CoolerFirst + MAX_FAN_COOLERS_STATUS_ITEMS * CoolerInts;
+        internal const uint CoolersVersion = CoolersInts * 4 | 1 << 16;
         [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr NvAPI_QueryInterface(uint offset);
 
@@ -83,8 +53,8 @@ namespace TempPulse
         private NvAPI_GPU_ClientFanCoolersGetStatusDelegate _getCoolersStatus;
         private NvAPI_GPU_ThermalGetSensorsDelegate _getThermalSensors;
         private IntPtr _gpuHandle = IntPtr.Zero;
-        private NvFanCoolersStatus _coolerStatus;
-        private NvThermalSensors _thermalSensors;
+        private readonly uint[] _coolerStatus = new uint[CoolersInts];
+        private readonly int[] _thermalSensors = new int[ThermalInts];
         private uint _thermalMask;
         private int _hotSpotBit = -1;
         private int _vramBit = -1;
@@ -109,24 +79,16 @@ namespace TempPulse
         public bool IsThermalActive { get { return _gpuHandle != IntPtr.Zero && _getThermalSensors != null && !_disposed; } }
 
         private readonly int _expectedPciBusId;
+        private string _coreName;
+        private int _coreChannel = -1;
+
+        /// <summary>Never connected; its reads return at once. See NvidiaDriver.Prepare.</summary>
+        internal static NvApiFanReader Unconnected() { return new NvApiFanReader(false); }
+        private NvApiFanReader(bool connect) { _expectedPciBusId = -1; if (connect) TryInitialize(); }
 
         public NvApiFanReader(int expectedPciBusId = -1)
         {
             _expectedPciBusId = expectedPciBusId;
-            _coolerStatus = new NvFanCoolersStatus
-            {
-                Version = (uint)(Marshal.SizeOf(typeof(NvFanCoolersStatus)) | (1 << 16)),
-                Items = new NvFanCoolersStatusItem[MAX_FAN_COOLERS_STATUS_ITEMS]
-            };
-            for (int i = 0; i < MAX_FAN_COOLERS_STATUS_ITEMS; i++)
-                _coolerStatus.Items[i].Reserved = new uint[8];
-
-            _thermalSensors = new NvThermalSensors
-            {
-                Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16)),
-                Temperatures = new int[MAX_THERMAL_SENSORS]
-            };
-
             TryInitialize();
         }
 
@@ -232,20 +194,20 @@ namespace TempPulse
             {
                 try
                 {
-                    _coolerStatus.Version = (uint)(Marshal.SizeOf(typeof(NvFanCoolersStatus)) | (1 << 16));
-                    _coolerStatus.Count = 0;
-                    if (_getCoolersStatus(_gpuHandle, ref _coolerStatus) == 0 && _coolerStatus.Count > 0)
+                    _coolerStatus[0] = CoolersVersion;
+                    _coolerStatus[1] = 0;
+                    if (_getCoolersStatus(_gpuHandle, _coolerStatus) == 0 && _coolerStatus[1] > 0)
                     {
-                        uint cnt = Math.Min(_coolerStatus.Count, (uint)MAX_FAN_COOLERS_STATUS_ITEMS);
+                        uint cnt = Math.Min(_coolerStatus[1], (uint)MAX_FAN_COOLERS_STATUS_ITEMS);
                         for (uint i = 0; i < cnt; i++)
                         {
-                            uint r = _coolerStatus.Items[i].CurrentRpm;
+                            uint r = _coolerStatus[CoolerFirst + i * CoolerInts + 1];
                             if (r <= 12000u)
                             {
                                 gotRpm = true;
                                 if ((int)r > bestRpm) bestRpm = (int)r;
                             }
-                            uint lvl = _coolerStatus.Items[i].CurrentLevel;
+                            uint lvl = _coolerStatus[CoolerFirst + i * CoolerInts + 4];
                             if (lvl <= 100u)
                             {
                                 gotPct = true;
@@ -425,15 +387,15 @@ namespace TempPulse
                     return false;
                 }
 
-                _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
-                _thermalSensors.Mask = _thermalMask;
-                if (_getThermalSensors(_gpuHandle, ref _thermalSensors) == 0)
+                _thermalSensors[0] = ThermalVersion;
+                _thermalSensors[1] = unchecked((int)(_thermalMask));
+                if (_getThermalSensors(_gpuHandle, _thermalSensors) == 0)
                 {
                     bool hsOk = false;
                     float hsVal = 0f;
                     if (_hotSpotBit >= 0 && (_thermalMask & (1u << _hotSpotBit)) != 0)
                     {
-                        float c = _thermalSensors.Temperatures[_hotSpotBit + 8] / 256.0f;
+                        float c = _thermalSensors[ThermalFirst + _hotSpotBit] / 256.0f;
                         if (IsValidNvApiThermalC(c)) { hsOk = true; hsVal = c; }
                     }
 
@@ -441,7 +403,7 @@ namespace TempPulse
                     float vramVal = 0f;
                     if (_vramBit >= 0 && (_thermalMask & (1u << _vramBit)) != 0)
                     {
-                        float c = _thermalSensors.Temperatures[_vramBit + 8] / 256.0f;
+                        float c = _thermalSensors[ThermalFirst + _vramBit] / 256.0f;
                         if (IsValidNvApiThermalC(c)) { vramOk = true; vramVal = c; }
                     }
 
@@ -486,10 +448,10 @@ namespace TempPulse
         private bool ProbeSingleThermalBit(int bit)
         {
             if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
-            _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
-            _thermalSensors.Mask = (1u << bit);
-            if (_getThermalSensors(_gpuHandle, ref _thermalSensors) != 0) return false;
-            float c = _thermalSensors.Temperatures[bit + 8] / 256.0f;
+            _thermalSensors[0] = ThermalVersion;
+            _thermalSensors[1] = unchecked((int)((1u << bit)));
+            if (_getThermalSensors(_gpuHandle, _thermalSensors) != 0) return false;
+            float c = _thermalSensors[ThermalFirst + bit] / 256.0f;
             return IsValidNvApiThermalC(c);
         }
 
@@ -510,14 +472,15 @@ namespace TempPulse
         {
             coreC = 0f;
             if (!IsThermalActive) return false;
-            int bit = ResolveNvidiaCoreChannel(gpuName);
+            if (_coreName != gpuName) { _coreChannel = ResolveNvidiaCoreChannel(gpuName); _coreName = gpuName; } // the lookup makes strings
+            int bit = _coreChannel;
             if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
             try
             {
-                _thermalSensors.Version = (uint)(Marshal.SizeOf(typeof(NvThermalSensors)) | (2 << 16));
-                _thermalSensors.Mask = 1u << bit;
-                if (_getThermalSensors(_gpuHandle, ref _thermalSensors) != 0) return false;
-                float c = _thermalSensors.Temperatures[bit + 8] / 256.0f;
+                _thermalSensors[0] = ThermalVersion;
+                _thermalSensors[1] = unchecked((int)(1u << bit));
+                if (_getThermalSensors(_gpuHandle, _thermalSensors) != 0) return false;
+                float c = _thermalSensors[ThermalFirst + bit] / 256.0f;
                 if (!IsValidNvApiThermalC(c)) return false;
                 coreC = c;
                 return true;

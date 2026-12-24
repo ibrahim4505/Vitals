@@ -41,9 +41,12 @@ static class NvidiaHelperChecks
             _reads++;
             if (_mode == "hang" && _reads == 2) Thread.Sleep(Timeout.Infinite);
             if (_mode == "slow") Thread.Sleep(1300);
+            if (_mode == "lazy") Thread.Sleep(350);
             // The fault of KI-14: an access violation inside native code.
             if (_mode == "crash" && _reads == 2) RtlMoveMemory(new IntPtr(0x7FFF0000000), new IntPtr(0x7FFE0000000), new IntPtr(8));
-            return Reading();
+            NvidiaReading r = Reading();
+            r.Rpm = 1000 + _reads; // how many driver reads there were
+            return r;
         }
     }
 
@@ -103,7 +106,7 @@ static class NvidiaHelperChecks
             return true;
         }
         uint session = uint.Parse(UpdateInstaller.ArgValue(args, NvidiaHelperServer.Arg), CultureInfo.InvariantCulture);
-        if (Array.IndexOf(new[] { "ok", "openhang", "nonvml", "hang", "slow", "crash" }, mode) >= 0) NvidiaHelperServer.Run(args, new FakeDriver(mode));
+        if (Array.IndexOf(new[] { "ok", "openhang", "nonvml", "hang", "slow", "lazy", "crash" }, mode) >= 0) NvidiaHelperServer.Run(args, new FakeDriver(mode));
         else RunLiar(mode, session);
         return true;
     }
@@ -161,9 +164,10 @@ static class NvidiaHelperChecks
         _check = check;
         PolicyChecks();
         FrameChecks();
+        AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -205,6 +209,38 @@ static class NvidiaHelperChecks
         }
         starts.RemoveAt(0); // the first start is no restart
         Check(Enumerable.Range(0, starts.Count - 3).All(i => starts[i + 3] - starts[i] >= 600 * hz), "a flickering adapter keeps the same limit");
+
+        // Three restarts at 1, 2 and 3 s: the window (t-600 s, t] has room again exactly 600 s after the first of them.
+        foreach (bool failed in new[] { true, false })
+        {
+            p = new NvidiaRestartPolicy(hz);
+            p.OnStart(0);
+            foreach (long t in new long[] { 1000, 2000, 3000 }) p.OnStart(t);
+            p.OnEnd(3500, false);
+            if (failed) for (int i = 0; i < 4; i++) p.OnEnd(3500, true);
+            p.OnSignal();
+            Check(1000 + 599 * hz < p.NextStart(1000 + 599 * hz), "599 s: the window is full (" + failed + ")");
+            Check(1000 + 600 * hz >= p.NextStart(1000 + 600 * hz), "600 s: one place is free (" + failed + ")");
+            p.OnStart(1000 + 600 * hz); p.OnEnd(1000 + 600 * hz, false); p.OnHealthy();
+            Check(1000 + 601 * hz >= p.NextStart(1000 + 601 * hz), "601 s: the second restart has left the window too (" + failed + ")");
+            p.OnStart(1000 + 601 * hz); p.OnEnd(1000 + 601 * hz, false);
+            Check(p.NextStart(1000 + 601 * hz) >= 3000 + 600 * hz, "601 s: no fourth restart (" + failed + ")");
+        }
+
+        // Two days without any signal: one try per window, and no growing history.
+        p = new NvidiaRestartPolicy(hz);
+        starts.Clear();
+        int kept = 0;
+        FieldInfo history = typeof(NvidiaRestartPolicy).GetField("_restarts", Bf);
+        for (long t = 0; t < 172800 * hz; t += hz / 2)
+        {
+            if (t < p.NextStart(t)) continue;
+            starts.Add(t); p.OnStart(t); p.OnEnd(t, true);
+            kept = Math.Max(kept, ((List<long>)history.GetValue(p)).Count);
+        }
+        starts.RemoveAt(0);
+        Check(starts.Count > 280 && starts.Count < 295 && Enumerable.Range(0, starts.Count - 3).All(i => starts[i + 3] - starts[i] >= 600 * hz), "two days of failures: one try per 10 minutes (" + starts.Count + ")");
+        Check(kept <= 4, "two days of failures: the history does not grow (" + kept + ")");
     }
 
     static void FrameChecks()
@@ -228,6 +264,48 @@ static class NvidiaHelperChecks
         Check(NvidiaFrame.Decode(f.Encode()) == null, "a value that is no number is refused");
         NvidiaFrame hello = NvidiaFrame.Decode(new NvidiaFrame { Kind = NvidiaFrameKind.Hello, Session = 1, Name = "GeForce RTX 3060 Laptop GPU", Bus = 1 }.Encode());
         Check(hello.Name == "GeForce RTX 3060 Laptop GPU" && hello.Bus == 1, "hello survives");
+    }
+
+    // The structures as NVAPI declares them. The reader passes them as plain arrays.
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    struct ThermalSensors { public uint Version, Mask; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)] public int[] Reserved; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public int[] Temperatures; }
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    struct Cooler { public uint Id, Rpm, Min, Max, Level; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)] public uint[] Reserved; }
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    struct Coolers { public uint Version, Count; public ulong R1, R2, R3, R4; [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public Cooler[] Items; }
+
+    static void AllocationChecks()
+    {
+        int t = Marshal.SizeOf(typeof(ThermalSensors)), c = Marshal.SizeOf(typeof(Coolers));
+        Check(NvApiFanReader.ThermalInts * 4 == t && NvApiFanReader.ThermalVersion == (t | 2 << 16) && NvApiFanReader.ThermalFirst * 4 == (int)Marshal.OffsetOf(typeof(ThermalSensors), "Temperatures"), "NVAPI thermal layout");
+        Check(NvApiFanReader.CoolersInts * 4 == c && NvApiFanReader.CoolersVersion == (uint)(c | 1 << 16) && NvApiFanReader.CoolerFirst * 4 == (int)Marshal.OffsetOf(typeof(Coolers), "Items") &&
+            NvApiFanReader.CoolerInts * 4 == Marshal.SizeOf(typeof(Cooler)) && (int)Marshal.OffsetOf(typeof(Cooler), "Rpm") == 4 && (int)Marshal.OffsetOf(typeof(Cooler), "Level") == 16, "NVAPI cooler layout");
+
+        FieldInfo[] fields = typeof(NvidiaReading).GetFields(BindingFlags.Instance | BindingFlags.Public);
+        var used = new NvidiaReading();
+        foreach (FieldInfo f in fields) f.SetValue(used, f.FieldType == typeof(bool) ? true : Convert.ChangeType(77, f.FieldType));
+        NvidiaReading back = NvidiaFrame.Decode(new NvidiaFrame { Kind = NvidiaFrameKind.Reading, Reading = used }.Encode()).Reading;
+        Check(fields.All(f => f.GetValue(used).Equals(f.GetValue(back))), "every field in use survives");
+        used.Reset();
+        var fresh = new NvidiaReading();
+        Check(fields.All(f => f.GetValue(used).Equals(f.GetValue(fresh))), "a reused reading keeps nothing of the one before");
+
+        // One day of messages at 250 ms: garbage would pile up in the helper until its first collection.
+        AppDomain.MonitoringIsEnabled = true;
+        var ask = new NvidiaFrame();
+        var answer = new NvidiaFrame { Kind = NvidiaFrameKind.Reading, Session = 1, Reading = used };
+        var buf = new byte[NvidiaFrame.Size];
+        byte[] request = new NvidiaFrame { Kind = NvidiaFrameKind.Ask, Session = 1, Seq = 5, Ask = NvidiaAsk.Core }.Encode();
+        bool ok = true;
+        long before = 0;
+        for (int i = 0; i < 20000; i++)
+        {
+            if (i == 100) before = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+            ok &= ask.TryDecode(request) && ask.Ask == NvidiaAsk.Core && ask.Seq == 5;
+            used.Reset(); answer.Seq = ask.Seq; answer.EncodeTo(buf);
+        }
+        long bytes = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - before;
+        Check(ok && bytes < 100000, "messages leave no garbage in the helper (" + bytes + " bytes for 20000)");
     }
 
     static void CoverageChecks()
@@ -473,6 +551,8 @@ static class NvidiaHelperChecks
         Set(e, "_helperAdapterStarted", true);
         Set(e, "_isDesktop", power == null);
         Set(e, "_helper", client);
+        FieldInfo asleep = typeof(NvidiaHelperClient).GetField("Asleep", Bf);
+        if (client != null && asleep != null) asleep.SetValue(client, Delegate.CreateDelegate(typeof(Func<bool>), e, "HelperGpuAsleep"));
         e.DevicePowerHook = power;
         typeof(NativeSensorEngine).GetProperty("Snapshot").SetValue(e, new SystemSnapshot { Gpu = new SensorMetric("gpu", "GPU", "Test GPU"), GpuPowerStats = new RunningStats() }, null);
         return e;
@@ -583,6 +663,257 @@ static class NvidiaHelperChecks
             Set(back, "_nvmlAbandoned", 1); Set(back, "_nvidiaRemoved", true); Set(back, "_nvidiaArrived", true); Set(back, "_watchUnavailable", true);
             lock (Get(back, "_pollDisposeLock")) typeof(NativeSensorEngine).GetMethod("ServiceNvidiaRemoval", Bf).Invoke(back, null);
             Check(calls == 0 && (int)Get(back, "_nvmlAbandoned") == 0, "no driver call after a return without a notification");
+        }
+    }
+
+    // ---------------------------------------------------------------- freeze, seen from the moment it happens
+
+    [DllImport("ntdll.dll")]
+    static extern int NtSuspendProcess(IntPtr process);
+    [DllImport("ntdll.dll")]
+    static extern int NtResumeProcess(IntPtr process);
+
+    static uint Seq(NvidiaHelperClient c) { return (uint)typeof(NvidiaHelperClient).GetField("_seq", Bf).GetValue(c); }
+
+    // PollLoop and WaitForPoll of Program.cs around the GPU part of the engine.
+    sealed class Loop : IDisposable
+    {
+        readonly NativeSensorEngine _e;
+        readonly int _ms;
+        readonly Thread _thread;
+        readonly ManualResetEvent _stop = new ManualResetEvent(false);
+        public int Polls, Blanks; // Blanks: how often shown values went away
+        public long PolledAt, GoneAt;
+        bool _shown;
+        public Loop(NativeSensorEngine e, int ms) { _e = e; _ms = ms; _thread = new Thread(Run) { IsBackground = true }; _thread.Start(); }
+
+        void Look()
+        {
+            bool now = _e.Snapshot.Gpu.Available;
+            if (_shown && !now) { Blanks++; Interlocked.Exchange(ref GoneAt, Stopwatch.GetTimestamp()); }
+            _shown = now;
+        }
+
+        bool Wait(int ms)
+        {
+            var w = Stopwatch.StartNew();
+            while (true)
+            {
+                int hit = WaitHandle.WaitAny(new WaitHandle[] { _stop, _e.GpuAttention }, (int)Math.Max(0, ms - w.ElapsedMilliseconds));
+                if (hit == 0) return true;
+                if (hit == WaitHandle.WaitTimeout) return false;
+                _e.ServiceGpu(); Look();
+            }
+        }
+
+        void Run()
+        {
+            while (true)
+            {
+                int lead = _e.GpuReadLeadMs(_ms);
+                if (Wait(_ms - lead)) return;
+                if (lead > 0) { _e.BeginGpuRead(lead); Look(); if (Wait(lead)) return; }
+                NvidiaHelperChecks.Poll(_e); Look();
+                Polls++; Interlocked.Exchange(ref PolledAt, Stopwatch.GetTimestamp());
+            }
+        }
+
+        public void Dispose() { _stop.Set(); _thread.Join(); }
+    }
+
+    static double Ms(long ticks) { return ticks * 1000.0 / Stopwatch.Frequency; }
+
+    // The helper stands still at evenly spread moments of the poll cycle. Counted from that moment, not from a request.
+    static Action FreezeAt(int interval, int phases)
+    {
+        return () =>
+        {
+            double worst = 0, worstAsked = 0;
+            int missed = 0;
+            var lanes = Enumerable.Range(0, 4).Select(lane => new Thread(() =>
+            {
+                using (var c = new NvidiaHelperClient(Info("ok")))
+                {
+                    NativeSensorEngine e = NewEngine(c, () => 1);
+                    using (var loop = new Loop(e, interval))
+                        for (int k = lane; k < phases; k += 4)
+                        {
+                            if (!Until(15000, () => e.Snapshot.Gpu.Available)) { Interlocked.Increment(ref missed); return; }
+                            long polled = Interlocked.Read(ref loop.PolledAt);
+                            Until(interval * 2 + 500, () => Interlocked.Read(ref loop.PolledAt) != polled);
+                            Thread.Sleep(interval * k / phases);
+                            using (Process p = Process.GetProcessById(c.ProcessId))
+                            {
+                                IntPtr h = p.Handle;
+                                long before = Interlocked.Read(ref loop.GoneAt);
+                                uint answered = Seq(c);
+                                long frozen = Stopwatch.GetTimestamp();
+                                NtSuspendProcess(h);
+                                bool gone = Until(2400, () => Interlocked.Read(ref loop.GoneAt) != before);
+                                long at = Interlocked.Read(ref loop.GoneAt);
+                                NtResumeProcess(h);
+                                if (!gone) Interlocked.Increment(ref missed);
+                                lock (typeof(Loop))
+                                {
+                                    if (gone) worst = Math.Max(worst, Ms(at - frozen));
+                                    FieldInfo asked = typeof(NvidiaHelperClient).GetField("_openSince", Bf);
+                                    if (gone && asked != null) worstAsked = Math.Max(worstAsked, Ms(at - (long)asked.GetValue(c)));
+                                }
+                            }
+                            Thread.Sleep(300);
+                        }
+                }
+            }) { IsBackground = true }).ToArray();
+            foreach (Thread t in lanes) t.Start();
+            foreach (Thread t in lanes) t.Join();
+            Check(missed == 0 && worst > 0 && worst < 1000, "frozen helper, " + interval + " ms: old values gone within 1 s of the freeze (worst " + worst.ToString("0") + " ms, " + phases + " moments, " + missed + " missed; from the first unanswered message " + worstAsked.ToString("0") + " ms)");
+        };
+    }
+
+    // The same watch must not disturb a working helper, and must not read the driver more often.
+    static void Healthy(string mode, int interval)
+    {
+        using (var c = new NvidiaHelperClient(Info(mode)))
+        {
+            NativeSensorEngine e = NewEngine(c, () => 1);
+            Set(e, "_helperWantsFan", true);
+            using (var loop = new Loop(e, interval))
+            {
+                Until(15000, () => e.Snapshot.Gpu.Available);
+                int polls = loop.Polls, reads = ((NvidiaReading)Get(e, "_nvFan")).Rpm;
+                Thread.Sleep(9000);
+                polls = loop.Polls - polls; reads = ((NvidiaReading)Get(e, "_nvFan")).Rpm - reads;
+                Check(loop.Blanks == 0 && e.Snapshot.Gpu.Available && c.Starts == 1, "healthy " + mode + ", " + interval + " ms: never blank (" + loop.Blanks + ")");
+                Check(reads >= polls - 2 && reads <= polls + 1, "healthy " + mode + ", " + interval + " ms: one driver read per poll (" + reads + "/" + polls + ")");
+            }
+        }
+    }
+
+    // Without any request the watch must go on by itself, ping after ping, on many clients at once.
+    static void KeepsWatching()
+    {
+        var clients = Enumerable.Range(0, 6).Select(i => new NvidiaHelperClient(Info("ok"))).ToArray();
+        try
+        {
+            foreach (NvidiaHelperClient c in clients) { if (!Ready(c)) { Check(false, "watch: never ready"); return; } typeof(NvidiaHelperClient).GetMethod("Watch").Invoke(c, null); }
+            Thread.Sleep(8000);
+            string counts = string.Join(" ", clients.Select(c => Seq(c).ToString()));
+            Check(clients.All(c => Seq(c) >= 20 && Seq(c) <= 30), "watch: a message about every 300 ms (" + counts + " in 8 s)");
+        }
+        finally { foreach (NvidiaHelperClient c in clients) c.Dispose(); }
+    }
+
+    // The GPU falls asleep in the middle of a long interval.
+    static void SleepBetweenPolls()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            using (var loop = new Loop(e, 2000))
+            {
+                Until(15000, () => e.Snapshot.Gpu.Available);
+                long polled = loop.PolledAt;
+                Until(5000, () => loop.PolledAt != polled);
+                Thread.Sleep(50);
+                power = 4;
+                long asleep = Stopwatch.GetTimestamp();
+                Thread.Sleep(20); // a message that was already on its way
+                uint before = Seq(c);
+                Until(2500, () => !e.Snapshot.Gpu.Available);
+                double gone = Ms(loop.GoneAt - asleep);
+                Check(gone > 0 && gone < 1000 && e.Snapshot.Gpu.UnavailableReason == "Uyku modunda", "asleep between two polls: values gone within 1 s (" + gone.ToString("0") + " ms)");
+                Thread.Sleep(3000);
+                Check(Seq(c) == before && c.Starts == 1, "asleep between two polls: not one message more (" + (Seq(c) - before) + ")");
+            }
+        }
+    }
+
+    // The helper keeps the session for the life of this process, also when the notification works again.
+    static void StaysInHelper()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, null);
+            Until(8000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Type wt = typeof(NativeSensorEngine).GetNestedType("NvidiaHandleWatch", BindingFlags.NonPublic);
+            object watch = Activator.CreateInstance(wt, true);
+            wt.GetField("File").SetValue(watch, new IntPtr(5)); wt.GetField("Notify").SetValue(watch, new IntPtr(6)); wt.GetField("Path").SetValue(watch, "\\\\?\\PCI#A");
+            ((System.Collections.IDictionary)Get(e, "_nvidiaWatches")).Add(1, watch);
+            MethodInfo choose = typeof(NativeSensorEngine).GetMethod("ChooseDirectNvml", Bf), poll = typeof(NativeSensorEngine).GetMethod("PollNvml", Bf);
+            bool direct = false;
+            for (int i = 0; i < 20; i++)
+            {
+                if (i == 5) { Set(e, "_nvidiaGone", true); Set(e, "_nvidiaArrived", true); }
+                if (i == 6) Set(e, "_nvidiaIds", new List<string>()); // the arrival looked up the real adapters
+                lock (Get(e, "_pollDisposeLock"))
+                {
+                    poll.Invoke(e, null);
+                    direct |= (bool)choose.Invoke(e, new object[] { new List<NativeSensorEngine.DisplayAdapter>() }) || (bool)Get(e, "_nvmlInitialized") || Get(e, "_nvApiFan") != null;
+                }
+                Thread.Sleep(20);
+            }
+            Check(!direct && Get(e, "_helper") == c, "a notification that works again does not bring the driver back into this process");
+            Until(8000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Check(e.Snapshot.Gpu.Available && c.Starts == 2 && !(bool)Get(e, "_nvmlInitialized"), "after the return the readings come from a helper again");
+        }
+    }
+
+    static List<NativeSensorEngine.DisplayAdapter> Adapters(uint problem)
+    {
+        return new List<NativeSensorEngine.DisplayAdapter> { new NativeSensorEngine.DisplayAdapter { InstanceId = "PCI\\VEN_10DE&DEV_0000\\TEST", Name = "Test GPU", Problem = problem, Bus = 1 } };
+    }
+
+    // A sleeping card is disabled before its first start: the other GPU takes over.
+    static void DisabledWhileAsleep()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(null, () => 0);
+            e.HelperFactory = () => c;
+            Set(e, "_nvidiaDeferred", true);
+            lock (Get(e, "_pollDisposeLock")) typeof(NativeSensorEngine).GetMethod("StartNvidiaHelper", Bf).Invoke(e, new object[] { Adapters(22) });
+            Check((bool)Get(e, "_helperOff") && !(bool)Get(e, "_nvidiaDeferred") && (Get(e, "_amdAdl") != null || Get(e, "_intelIgcl") != null) && c.Starts == 0, "disabled while asleep: the other GPU is used, no helper");
+        }
+    }
+
+    // The same after the helper was wanted but before it ever opened the card.
+    static void StoppedBeforeOpen()
+    {
+        int power = 4;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            Set(e, "_nvidiaDeferred", true);
+            Poll(e);
+            Set(e, "_nvidiaIds", new List<string> { "PCI\\VEN_10DE&DEV_0000\\TEST" }); // Windows does not know it: not started
+            Poll(e);
+            Check(!(bool)Get(e, "_helperOff"), "stopped before the first opening: a short gap changes nothing");
+            Until(20000, () => { Poll(e); Thread.Sleep(50); return (bool)Get(e, "_helperOff"); });
+            Check((bool)Get(e, "_helperOff") && c.Starts == 0, "stopped before the first opening: the other GPU is used");
+        }
+    }
+
+    // An error in the request between two polls is an error like any other in the poll loop.
+    static void ErrorBetweenPolls()
+    {
+        int calls = 0;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => { Interlocked.Increment(ref calls); throw new InvalidOperationException(); });
+            Type t = typeof(TempPulseAppContext);
+            object app = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+            GC.SuppressFinalize(app);
+            var stop = new ManualResetEventSlim(false);
+            t.GetField("_engine", Bf).SetValue(app, e);
+            t.GetField("_stopEvent", Bf).SetValue(app, stop);
+            t.GetField("_settings", Bf).SetValue(app, new AppSettings { PollIntervalMs = 500 });
+            var loop = new Thread(() => t.GetMethod("PollLoop", Bf).Invoke(app, null)) { IsBackground = true };
+            loop.Start();
+            Until(5000, () => calls >= 3);
+            Check(calls >= 3 && loop.IsAlive, "an error between two polls does not end the poll loop (" + calls + ")");
+            stop.Set();
+            Check(loop.Join(3000), "and it still ends when asked");
         }
     }
 

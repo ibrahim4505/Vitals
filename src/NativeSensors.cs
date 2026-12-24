@@ -955,7 +955,7 @@ namespace TempPulse
         private bool _helperGaveUpShown;
         private bool _helperOpened;          // A new session has not been asked yet.
         private bool _helperAdapterStarted;
-        private long _helperPowerUnknownSince;
+        private long _helperPowerUnknownSince, _helperStoppedSince;
         private int _helperLeadMs;           // The request of this cycle went out this long before its poll; 0 = with the poll before.
         private NvidiaAsk _helperOnce;       // Resets to pass on with the next request.
         private bool _helperWantsFan;
@@ -3506,6 +3506,7 @@ namespace TempPulse
                 DropNvidiaHandleWatches(true);
                 _nvidiaGone = _nvidiaArrived = _nvidiaRemoved = _nvidiaReturnExpected = false;
                 _helper = HelperFactory != null ? HelperFactory() : new NvidiaHelperClient(null);
+                _helper.Asleep = HelperGpuAsleep;
             }
             if (!running && !_nvmlWasActive)
             {
@@ -3550,6 +3551,22 @@ namespace TempPulse
         }
 
         private static bool NvidiaAsleep(int power) { return power >= 2 && power <= 4; }
+
+        // DevicePower for the thread of the helper client: no field of the sensor thread is written. Configuration Manager only.
+        private bool HelperGpuAsleep()
+        {
+            if (_isDesktop) return false;
+            if (DevicePowerHook != null) return NvidiaAsleep(DevicePowerHook());
+            if (!_hasNvidiaNode) return false;
+            try
+            {
+                var data = new byte[128];
+                uint size = (uint)data.Length, type;
+                uint rc = CM_Get_DevNode_Registry_PropertyW(_nvidiaNode, CM_DRP_DEVICE_POWER_DATA, out type, data, ref size, 0);
+                return NvidiaAsleep(PowerStateFromData(data, rc, type, size));
+            }
+            catch (Exception ex) { AppSettings.LogError("GPU.PowerState", ex); return false; }
+        }
 
         // Windows reports an NVIDIA adapter as started and without a problem. Configuration Manager only.
         private bool NvidiaAdapterStarted()
@@ -3662,10 +3679,18 @@ namespace TempPulse
             if (Snapshot.GpuProblemCode != 0) return false;
             if (!started)
             {
+                if (_helperStoppedSince == 0) _helperStoppedSince = now;
+                // A card that was never opened: after as long as the direct path keeps trying, the other GPU takes over.
+                if (!_nvmlWasActive && now - _helperStoppedSince >= DeferredNvidiaGate.MaxInitAttempts * DeferredNvidiaGate.RetrySeconds * Stopwatch.Frequency)
+                {
+                    UseOtherGpuBackends(EnumerateDisplayAdapters());
+                    return false;
+                }
                 _nvmlGpuSleeping = true;
                 ClearGpuReadings("GPU yeniden bağlanıyor");
                 return false;
             }
+            _helperStoppedSince = 0;
 
             if (!_isDesktop) power = DevicePower();
             _report.PowerState = power;
@@ -3701,7 +3726,9 @@ namespace TempPulse
             if (_helper.State == NvidiaHelperState.Ready)
             {
                 NvidiaFrame hello = _helper.TakeHello();
-                return hello == null || AcceptNvidiaHelper(hello);
+                if (hello != null && !AcceptNvidiaHelper(hello)) return false;
+                _helper.Watch();
+                return true;
             }
             _helper.TryStart();
             if (_helper.GaveUp)
