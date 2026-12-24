@@ -54,7 +54,7 @@ namespace TempPulse
         private NvAPI_GPU_ThermalGetSensorsDelegate _getThermalSensors;
         private IntPtr _gpuHandle = IntPtr.Zero;
         private readonly uint[] _coolerStatus = new uint[CoolersInts];
-        private readonly int[] _thermalSensors = new int[ThermalInts];
+        private int[] _thermalSensors;
         private uint _thermalMask;
         private int _hotSpotBit = -1;
         private int _vramBit = -1;
@@ -387,9 +387,7 @@ namespace TempPulse
                     return false;
                 }
 
-                _thermalSensors[0] = ThermalVersion;
-                _thermalSensors[1] = unchecked((int)(_thermalMask));
-                if (_getThermalSensors(_gpuHandle, _thermalSensors) == 0)
+                if (ReadThermal(_thermalMask) == 0)
                 {
                     bool hsOk = false;
                     float hsVal = 0f;
@@ -445,12 +443,18 @@ namespace TempPulse
             }
         }
 
+        private int ReadThermal(uint mask)
+        {
+            if (_thermalSensors == null) _thermalSensors = new int[ThermalInts];
+            _thermalSensors[0] = ThermalVersion;
+            _thermalSensors[1] = unchecked((int)mask);
+            return _getThermalSensors(_gpuHandle, _thermalSensors);
+        }
+
         private bool ProbeSingleThermalBit(int bit)
         {
             if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
-            _thermalSensors[0] = ThermalVersion;
-            _thermalSensors[1] = unchecked((int)((1u << bit)));
-            if (_getThermalSensors(_gpuHandle, _thermalSensors) != 0) return false;
+            if (ReadThermal(1u << bit) != 0) return false;
             float c = _thermalSensors[ThermalFirst + bit] / 256.0f;
             return IsValidNvApiThermalC(c);
         }
@@ -477,9 +481,7 @@ namespace TempPulse
             if (bit < 0 || bit + 8 >= MAX_THERMAL_SENSORS) return false;
             try
             {
-                _thermalSensors[0] = ThermalVersion;
-                _thermalSensors[1] = unchecked((int)(1u << bit));
-                if (_getThermalSensors(_gpuHandle, _thermalSensors) != 0) return false;
+                if (ReadThermal(1u << bit) != 0) return false;
                 float c = _thermalSensors[ThermalFirst + bit] / 256.0f;
                 if (!IsValidNvApiThermalC(c)) return false;
                 coreC = c;
