@@ -3719,8 +3719,9 @@ namespace TempPulse
                 if (_helperPowerUnknownSince == 0) { _helperPowerUnknownSince = now; LocateNvidiaNode(); }
                 if (now - _helperPowerUnknownSince < DeferredNvidiaGate.UnknownGraceSeconds * Stopwatch.Frequency)
                 {
-                    _helper.DiscardPending(true); // values may still be shown; one that was asleep is not watched anyway
-                    if (now - _helperPowerUnknownSince >= Stopwatch.Frequency)
+                    bool gone = now - _helperPowerUnknownSince >= Stopwatch.Frequency;
+                    _helper.DiscardPending(!gone); // watched only while values may still be shown
+                    if (gone)
                     {
                         _nvmlGpuSleeping = true;
                         ClearGpuReadings("GPU sensör okuma hatası");

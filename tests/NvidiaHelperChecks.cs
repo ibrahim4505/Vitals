@@ -167,7 +167,7 @@ static class NvidiaHelperChecks
         AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, FreezeAfterRecovery }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, SilentWhilePowerUnknown, FreezeAfterRecovery }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -848,6 +848,28 @@ static class NvidiaHelperChecks
         }
     }
 
+    // Nothing is shown any more, and the GPU may be asleep: no messages until its state is known.
+    static void SilentWhilePowerUnknown()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            using (var loop = new Loop(e, 250))
+            {
+                Until(15000, () => e.Snapshot.Gpu.Available);
+                power = 0;
+                Until(2500, () => !e.Snapshot.Gpu.Available);
+                Thread.Sleep(50); // a message that was already on its way
+                uint before = Seq(c);
+                Thread.Sleep(2500);
+                Check(!e.Snapshot.Gpu.Available && Seq(c) == before, "unknown power: no message once the values are gone (" + (Seq(c) - before) + ")");
+                power = 1;
+                Check(Until(3000, () => e.Snapshot.Gpu.Available), "unknown power: the values return with the state");
+            }
+        }
+    }
+
     // The helper comes back late and stops again at once.
     static void FreezeAfterRecovery()
     {
@@ -901,7 +923,6 @@ static class NvidiaHelperChecks
         }
     }
 
-    // The helper keeps the session for the life of this process, also when the notification works again.
     // The windows repaint at once only when shown values went away, not at every look while there are none.
     static void ClearsCounted()
     {
@@ -921,6 +942,7 @@ static class NvidiaHelperChecks
             }
         }
     }
+    // The helper keeps the session for the life of this process, also when the notification works again.
     static void StaysInHelper()
     {
         using (var c = new NvidiaHelperClient(Info("ok")))
