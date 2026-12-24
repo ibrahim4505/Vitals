@@ -514,9 +514,9 @@ namespace TempPulse
         }
 
         /// <summary>Answers to requests sent so far describe a GPU state that is over (it fell asleep).</summary>
-        public void DiscardPending()
+        public void DiscardPending(bool keepWatch)
         {
-            lock (_gate) { _reply = null; _ignoreUpTo = _seq; _watched = false; }
+            lock (_gate) { _reply = null; _ignoreUpTo = _seq; _watched &= keepWatch; }
         }
 
         /// <summary>Why the shown values are no longer backed by the helper, once per loss; null otherwise.</summary>
@@ -612,6 +612,7 @@ namespace TempPulse
                         else if (_waitedMs >= WithdrawMs && !_withdrawn)
                         {
                             _withdrawn = true; _loss = "no-answer"; Attention.Set();
+                            _reply = null; // nobody took it, and it is older than the silence
                             // It stopped somewhere between these two moments.
                             silent = "no-answer session=" + s.Id + " last-answer=" + SinceMs(_heardAt) + "ms unanswered=" + SinceMs(_openSince) + "ms";
                         }
@@ -736,7 +737,7 @@ namespace TempPulse
                             _pingSeq = 0;
                             // A request sent behind the ping is the oldest open one now.
                             if (_waitingFor != 0) { _openSince = _askedAt; _waitedMs = 0; }
-                            else _withdrawn = false;
+                            else { if (_withdrawn) _work.Set(); _withdrawn = false; }
                             continue;
                         }
                         _waitingFor = 0;
@@ -746,6 +747,7 @@ namespace TempPulse
                         if (_healthySince == 0) _healthySince = now;
                         else if (now - _healthySince >= NvidiaRestartPolicy.HealthySeconds * Stopwatch.Frequency) _policy.OnHealthy();
                         if (now >= _attentionAfter || _withdrawn) Attention.Set();
+                        if (_withdrawn) _work.Set(); // the supervisor did not plan a ping while it was
                         _withdrawn = false;
                     }
                 }

@@ -167,7 +167,7 @@ static class NvidiaHelperChecks
         AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, FreezeWhilePowerUnknown, FreezeAfterRecovery }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -379,7 +379,7 @@ static class NvidiaHelperChecks
             for (int i = 0; i < 20; i++) c.TryStart();
             Thread.Sleep(200);
             Check(c.Starts == 1 && c.ProcessId == pid, "a running helper is not started again");
-            c.TryAsk(NvidiaAsk.Core, 0); c.DiscardPending(); Thread.Sleep(300);
+            c.TryAsk(NvidiaAsk.Core, 0); c.DiscardPending(false); Thread.Sleep(300);
             Check(Answer(c, 0) == null, "an answer from before the GPU fell asleep is dropped");
             Check(c.TryAsk(NvidiaAsk.Core, 0) && Answer(c, 2000) != null, "the next one is used again");
             c.TryAsk(NvidiaAsk.Core, 0);
@@ -801,6 +801,78 @@ static class NvidiaHelperChecks
             Check(clients.All(c => Seq(c) >= 20 && Seq(c) <= 30), "watch: a message about every 300 ms (" + counts + " in 8 s)");
         }
         finally { foreach (NvidiaHelperClient c in clients) c.Dispose(); }
+    }
+
+    static void Freeze(NvidiaHelperClient c, bool on)
+    {
+        using (Process p = Process.GetProcessById(c.ProcessId)) { if (on) NtSuspendProcess(p.Handle); else NtResumeProcess(p.Handle); }
+    }
+
+    // The answer came, the sensor thread was busy, the helper froze: the answer is too old by the time it is looked at.
+    static void UntakenAnswer()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            Check(Ready(c), "untaken answer: ready");
+            c.Watch();
+            c.TryAsk(NvidiaAsk.Core, 0); Thread.Sleep(150);
+            Freeze(c, true);
+            string loss = Loss(c, 1500);
+            long at;
+            Check(loss == "no-answer" && c.TakeReply(out at) == null, "untaken answer: not shown after the values were withdrawn (" + loss + ")");
+        }
+    }
+
+    // Windows stops telling the power state right after a freeze: the freeze still counts.
+    static void FreezeWhilePowerUnknown()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            using (var loop = new Loop(e, 2000))
+            {
+                Until(15000, () => e.Snapshot.Gpu.Available);
+                long polled = loop.PolledAt;
+                Until(5000, () => loop.PolledAt != polled);
+                Thread.Sleep(1800); // the state is unknown first in the request just before the poll
+                power = 0;
+                Thread.Sleep(250);
+                Check(e.Snapshot.Gpu.Available, "unknown power and freeze: shown at first");
+                long frozen = Stopwatch.GetTimestamp();
+                Freeze(c, true);
+                Until(2500, () => !e.Snapshot.Gpu.Available);
+                double gone = Ms(loop.GoneAt - frozen);
+                Check(gone > 0 && gone < 1000, "unknown power and freeze: values gone within 1 s (" + gone.ToString("0") + " ms)");
+            }
+        }
+    }
+
+    // The helper comes back late and stops again at once.
+    static void FreezeAfterRecovery()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            Check(Ready(c), "second freeze: ready");
+            c.Watch();
+            double worst = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                Freeze(c, true);
+                c.TryAsk(NvidiaAsk.Core, 0);
+                bool lost = Loss(c, 1500) == "no-answer";
+                Thread.Sleep(20);
+                Freeze(c, false);
+                bool back = Answer(c, 1000) != null;
+                var w = Stopwatch.StartNew();
+                Freeze(c, true);
+                if (!lost || !back || Loss(c, 2000) != "no-answer") { Check(false, "second freeze: not noticed"); return; }
+                worst = Math.Max(worst, w.Elapsed.TotalMilliseconds);
+                Freeze(c, false);
+                Thread.Sleep(400);
+            }
+            Check(worst < 900, "second freeze right after a late answer: noticed in time (" + worst.ToString("0") + " ms)");
+        }
     }
 
     // The GPU falls asleep in the middle of a long interval.

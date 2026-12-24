@@ -1291,7 +1291,7 @@ namespace TempPulse
             else _wakeSettle.ObservePower(4, Stopwatch.GetTimestamp());
             if (_nvApiFan != null) _nvApiFan.ResetOnResume();
             _helperOnce |= NvidiaAsk.Resumed;
-            if (_helper != null) { _helper.DiscardPending(); _helper.OnSignal(); }
+            if (_helper != null) { _helper.DiscardPending(false); _helper.OnSignal(); }
             if (_intelIgcl != null) _intelIgcl.ResetOnResume();
             if (_pawnIo != null) _pawnIo.ResetEnergyBaseline();
             if (_superIoFan != null) _superIoFan.ResetRateLimit();
@@ -3699,7 +3699,7 @@ namespace TempPulse
             {
                 // No request and no start while it sleeps; an answer on its way belongs to the time before.
                 _helperPowerUnknownSince = 0;
-                _helper.DiscardPending();
+                _helper.DiscardPending(false);
                 _gpuPoll.Reset();
                 _nvmlGpuSleeping = true;
                 ClearGpuReadings("Uyku modunda");
@@ -3712,7 +3712,7 @@ namespace TempPulse
                 if (_helperPowerUnknownSince == 0) { _helperPowerUnknownSince = now; LocateNvidiaNode(); }
                 if (now - _helperPowerUnknownSince < DeferredNvidiaGate.UnknownGraceSeconds * Stopwatch.Frequency)
                 {
-                    _helper.DiscardPending();
+                    _helper.DiscardPending(true); // values may still be shown; one that was asleep is not watched anyway
                     if (now - _helperPowerUnknownSince >= Stopwatch.Frequency)
                     {
                         _nvmlGpuSleeping = true;
