@@ -2752,6 +2752,10 @@ class Checks
             Check(!MiniPanelForm.ShouldRunFanAnimation(true, true, true, true), "fan anim stops when minimized");
             Check(!MiniPanelForm.ShouldRunFanAnimation(true, false, false, true), "fan anim stops outside dashboard view");
             Check(MiniPanelForm.IsRectFullyCoveredBy(100, 100, 900, 700, 0, 0, 1920, 1080), "panel fully covered by same-monitor fullscreen game");
+                Check(MiniPanelForm.BackgroundRepaintDue(1000, 0, 1000, false), "background panel: the first paint is not delayed");
+                Check(!MiniPanelForm.BackgroundRepaintDue(1999, 1000, 1000, false), "background panel: new readings at most once a second");
+                Check(MiniPanelForm.BackgroundRepaintDue(2000, 1000, 1000, false), "background panel: painted again after a second");
+                Check(MiniPanelForm.BackgroundRepaintDue(1001, 1000, 1000, true), "background panel: withdrawn GPU values are wiped at once");
             Check(!MiniPanelForm.IsRectFullyCoveredBy(2000, 100, 2800, 700, 0, 0, 1920, 1080), "panel on second monitor (right) not covered");
             Check(!MiniPanelForm.IsRectFullyCoveredBy(-1500, 100, -700, 700, 0, 0, 1920, 1080), "panel on second monitor (negative X) not covered");
             Check(!MiniPanelForm.IsRectFullyCoveredBy(100, 100, 900, 700, 0, 0, 800, 700), "partially visible panel not treated as fully covered");

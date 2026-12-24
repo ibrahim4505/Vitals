@@ -2909,8 +2909,14 @@ namespace TempPulse
             if (Snapshot.Gpu != null) Snapshot.Gpu.Subtitle = "";
         }
 
+        /// <summary>Grows each time shown GPU values are withdrawn. The windows then repaint at once.</summary>
+        public int GpuClears { get { return _gpuClears; } }
+        private volatile int _gpuClears;
+
         private void ClearGpuReadings(string reason)
         {
+            bool shown = Snapshot.Gpu.Available || Snapshot.GpuLoadAvailable || Snapshot.GpuPowerAvailable ||
+                         Snapshot.GpuClockAvailable || Snapshot.VramAvailable;
             Snapshot.GpuLoadPercent = Snapshot.GpuPowerWatts = 0f;
             Snapshot.GpuClockMhz = Snapshot.VramClockMhz = 0;
             Snapshot.VramUsedGb = Snapshot.VramPercent = Snapshot.VramTotalGb = 0;
@@ -2932,6 +2938,7 @@ namespace TempPulse
             _nvmlFanPercent = -1;
             ClearGpuFanPercentIfNoRpm(Snapshot);
             Snapshot.Gpu.SetUnavailable(reason);
+            if (shown) _gpuClears++; // last: a repaint that sees the count sees the empty values
         }
 
         private void ReconnectNvml()

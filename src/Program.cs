@@ -326,6 +326,7 @@ namespace TempPulse
 
         private DateTime _lastAlertUtc = DateTime.MinValue;
         private int _tickCount;
+        private int _drawnGpuClears;
         private int _uiUpdatePending;
         private volatile bool _exiting;
 
@@ -1105,11 +1106,11 @@ namespace TempPulse
                 // Update Windows tray icons & alerts every ~1s to avoid Explorer shell spam
                 _tickCount++;
                 int trayEvery = Math.Max(1, 1000 / Math.Max(100, _settings.PollIntervalMs));
-                if (_tickCount % trayEvery == 0)
-                {
-                    UpdateTrayVisuals();
-                    CheckOverheatAlert();
-                }
+                int clears = _engine.GpuClears;
+                bool due = _tickCount % trayEvery == 0;
+                if (due || clears != _drawnGpuClears) UpdateTrayVisuals();
+                _drawnGpuClears = clears;
+                if (due) CheckOverheatAlert();
                 UpdateInstaller.OnUiRefreshed();
             }
             catch (Exception ex)

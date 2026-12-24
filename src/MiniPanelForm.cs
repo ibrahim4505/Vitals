@@ -173,6 +173,7 @@ namespace TempPulse
         private static extern bool IsIconic(IntPtr hWnd);
 
         private long _lastBgRepaintTicks;
+        private int _drawnGpuClears;
 
         public MiniPanelForm(
             NativeSensorEngine engine,
@@ -264,6 +265,12 @@ namespace TempPulse
         {
             if (pL >= pR || pT >= pB || fgL >= fgR || fgT >= fgB) return false;
             return fgL <= pL && fgT <= pT && fgR >= pR && fgB >= pB;
+        }
+
+        // Live values in the background once a second; withdrawn ones must not stay on screen that long.
+        internal static bool BackgroundRepaintDue(long now, long last, long frequency, bool withdrawn)
+        {
+            return withdrawn || last == 0 || now - last >= frequency;
         }
 
         internal static bool ShouldRunFanAnimation(bool visible, bool minimized, bool isDashboard, bool isFocused)
@@ -631,6 +638,7 @@ namespace TempPulse
                 RecalculateSizeAndPosition(true);
             }
 
+            int clears = _engine.GpuClears;
             if (!IsPanelFocused())
             {
                 // Skip GDI repaints completely while fully covered by a fullscreen/maximized game on the same monitor.
@@ -639,11 +647,12 @@ namespace TempPulse
 
                 // Preserve live visibility on a second monitor or side-by-side layout at a lightweight 1Hz cadence.
                 long nowTicks = Stopwatch.GetTimestamp();
-                if (_lastBgRepaintTicks != 0 && (nowTicks - _lastBgRepaintTicks) < Stopwatch.Frequency)
+                if (!BackgroundRepaintDue(nowTicks, _lastBgRepaintTicks, Stopwatch.Frequency, clears != _drawnGpuClears))
                     return;
                 _lastBgRepaintTicks = nowTicks;
             }
 
+            _drawnGpuClears = clears;
             Invalidate();
         }
 

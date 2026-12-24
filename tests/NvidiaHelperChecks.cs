@@ -167,7 +167,7 @@ static class NvidiaHelperChecks
         AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, FreezeWhilePowerUnknown, FreezeAfterRecovery }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, FreezeAfterRecovery }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -902,6 +902,25 @@ static class NvidiaHelperChecks
     }
 
     // The helper keeps the session for the life of this process, also when the notification works again.
+    // The windows repaint at once only when shown values went away, not at every look while there are none.
+    static void ClearsCounted()
+    {
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => 1);
+            using (var loop = new Loop(e, 250))
+            {
+                Until(15000, () => e.Snapshot.Gpu.Available);
+                int before = e.GpuClears;
+                Thread.Sleep(1000);
+                Check(e.GpuClears == before, "clears: none while the values are fine");
+                Freeze(c, true);
+                Until(2500, () => !e.Snapshot.Gpu.Available);
+                Thread.Sleep(1000);
+                Check(!e.Snapshot.Gpu.Available && e.GpuClears == before + 1, "clears: one per loss (" + (e.GpuClears - before) + ")");
+            }
+        }
+    }
     static void StaysInHelper()
     {
         using (var c = new NvidiaHelperClient(Info("ok")))
