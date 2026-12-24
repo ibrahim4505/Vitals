@@ -862,7 +862,9 @@ static class NvidiaHelperChecks
                 Until(2500, () => !e.Snapshot.Gpu.Available);
                 Thread.Sleep(50); // a message that was already on its way
                 uint before = Seq(c);
+                int clears = e.GpuClears;
                 Thread.Sleep(2500);
+                Check(e.GpuClears == clears, "clears: none while nothing is shown (" + (e.GpuClears - clears) + ")");
                 Check(!e.Snapshot.Gpu.Available && Seq(c) == before, "unknown power: no message once the values are gone (" + (Seq(c) - before) + ")");
                 power = 1;
                 Check(Until(3000, () => e.Snapshot.Gpu.Available), "unknown power: the values return with the state");
