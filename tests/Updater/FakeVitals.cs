@@ -34,6 +34,11 @@ static class FakeVitals
         }
     }
 
+    static bool LogHas(string text)
+    {
+        using (var r = new StreamReader(new FileStream(Env("LOG"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return r.ReadToEnd().Contains(text);
+    }
+
     static void Main(string[] args)
     {
         SetErrorMode(0x8003); // no crash dialogs during the test
@@ -47,6 +52,8 @@ static class FakeVitals
             UpdateInstaller.StepHook = s =>
             {
                 if (s != tamper) return;
+                // Without its file for a moment, .NET shows a dialog instead of starting: let the new version come up first.
+                for (int i = 0; s == "launched" && i < 200 && !LogHas("B start"); i++) Thread.Sleep(50);
                 string target = UpdatePaths.FromBackup(Process.GetCurrentProcess().MainModule.FileName).Target;
                 File.Move(target, Env("LOG") + ".moved"); // works while the EXE is running, too
                 File.Copy(Env("FOREIGN"), target);
