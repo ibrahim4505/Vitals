@@ -938,6 +938,11 @@ namespace TempPulse
             return !exists(path);
         }
 
+        internal static string RepairStartup(string runValue, string exePath, Func<string, bool> exists, Func<string, bool> rootExists)
+        {
+            return StartupTargetMissing(runValue, exists) ? "\"" + exePath + "\"" : null;
+        }
+
         public static void MigrateLegacyStartup(string exePath)
         {
             if (string.IsNullOrEmpty(exePath)) return;

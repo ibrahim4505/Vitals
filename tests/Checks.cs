@@ -1780,12 +1780,21 @@ class Checks
 
     static void StartAndExitChecks()
     {
-        Func<string, bool> exists = p => p == @"C:\Here\Vitals.exe";
-        Check(AppSettings.StartupTargetMissing("\"C:\\Gone\\Vitals.exe\"", exists), "a moved EXE leaves a dead autostart entry");
-        Check(AppSettings.StartupTargetMissing(@"C:\Gone\Vitals.exe", exists), "the same without quotes");
-        Check(!AppSettings.StartupTargetMissing("\"C:\\Here\\Vitals.exe\"", exists), "a working autostart entry stays as it is");
-        Check(!AppSettings.StartupTargetMissing("\"C:\\Here\\Vitals.exe\" --minimized", exists), "arguments do not make an entry dead");
-        Check(!AppSettings.StartupTargetMissing("", exists) && !AppSettings.StartupTargetMissing(null, exists), "autostart that is off stays off");
+        // KI-17: only an entry whose program is certainly gone is repaired, and its arguments survive.
+        Func<string, bool> exists = p => p == @"C:\Tools\Vitals.exe" || p == @"C:\My Tools\Vitals.exe" || p == @"C:\My%20Tools\Vitals.exe";
+        Func<string, bool> root = p => p == @"C:\";
+        Func<string, string> repair = v => AppSettings.RepairStartup(v, @"C:\New Place\Vitals.exe", exists, root);
+        foreach (string good in new[] { @"C:\Tools\Vitals.exe --minimized", @"C:\Tools\Vitals.exe", @"C:\Tools\Vitals", "\"C:\\Tools\\Vitals.exe\"",
+            "\"C:\\Tools\\Vitals.exe\" --minimized", @"C:\My Tools\Vitals.exe", @"C:\My Tools\Vitals.exe --minimized", @"C:\My%20Tools\Vitals.exe",
+            "\"C:\\My%20Tools\\Vitals.exe\" --minimized" })
+            Check(repair(good) == null, "a working autostart entry stays as it is: " + good);
+        foreach (string unclear in new[] { null, "", "   ", "\"\"", "Vitals.exe", "\"C:\\Gone\\Vitals.exe", @"C:\Gone\Vitals", @"%APPS%\Vitals.exe", "cmd /c start C:\\Gone\\Vitals.exe",
+            @"X:\Gone\Vitals.exe", @"\\server\share\Vitals.exe", @"C:\Gone\start.bat C:\Gone\Vitals.exe" })
+            Check(repair(unclear) == null, "an unclear autostart entry is left alone: " + unclear);
+        Check(repair("\"C:\\Gone\\Vitals.exe\"") == "\"C:\\New Place\\Vitals.exe\"", "a dead entry follows the EXE");
+        Check(repair(@"C:\Gone\Vitals.exe") == "\"C:\\New Place\\Vitals.exe\"", "the same without quotes");
+        Check(repair("\"C:\\Gone\\Vitals.exe\" --minimized") == "\"C:\\New Place\\Vitals.exe\" --minimized", "a repaired entry keeps its arguments");
+        Check(repair(@"C:\Old Place\Vitals.exe --minimized  -x") == "\"C:\\New Place\\Vitals.exe\" --minimized  -x", "also without quotes and with a space in the path");
         Check(System.IO.File.Exists(AppSettings.ExePath) &&
               string.Equals(AppSettings.ExePath, System.Reflection.Assembly.GetExecutingAssembly().Location, StringComparison.OrdinalIgnoreCase),
             "the program knows its own file");
