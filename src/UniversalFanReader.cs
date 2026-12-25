@@ -261,6 +261,7 @@ namespace TempPulse
             _lastReadTicks = 0;
             _cpuFailStreak = 0;
             _gpuFailStreak = 0;
+            _lenovoFailures = 0; // counts with the two above, else the last speed stays on screen when Lenovo WMI ends
         }
 
         public bool TryReadFans(out bool hasCpu, out int cpuRpm, out bool hasGpu, out int gpuRpm)
@@ -1364,7 +1365,9 @@ namespace TempPulse
                 return;
             }
             int rank = 1;
-            if (has("CPU") || has("AIO") || has("Pump") || has("#1") || has("Fan 1")) rank = 2;
+            if (has("CPU")) rank = 4;
+            else if (has("AIO") || has("Pump")) rank = 3;
+            else if (has("#1") || has("Fan 1")) rank = 2;
             if (rank > cpuRank || (rank == cpuRank && cpuRpm == 0 && rpm > 0))
             {
                 cpuRank = rank;

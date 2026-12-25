@@ -472,13 +472,22 @@ namespace TempPulse
     internal sealed class CpuPowerStatsGate
     {
         private bool _known, _estimated;
+        private long _estimateSince;
 
         internal void Record(SystemSnapshot s, bool available, bool estimated, float watts, long now, long frequency)
         {
+            // Sleep or one missed HWiNFO read gives a short estimate. The measured statistics wait for it to pass.
+            if (!available) return;
+            if (!estimated) _estimateSince = 0;
+            else if (_known && !_estimated)
+            {
+                if (_estimateSince == 0) _estimateSince = now;
+                if (now - _estimateSince < 5 * frequency) return;
+            }
             if (!_known || estimated != _estimated) s.CpuPowerStats = new RunningStats();
             _known = true;
             _estimated = estimated;
-            if (available) s.CpuPowerStats.Record(watts);
+            s.CpuPowerStats.Record(watts);
         }
     }
 
@@ -1587,8 +1596,11 @@ namespace TempPulse
                 int idx = s.IndexOf(suffixes[i], StringComparison.OrdinalIgnoreCase);
                 if (idx >= 0) s = s.Remove(idx, suffixes[i].Length);
             }
-            int at = s.IndexOf('@');
-            if (at > 0) s = s.Substring(0, at);
+            foreach (string cut in new[] { "@", " w/ ", " with " })
+            {
+                int at = s.IndexOf(cut, StringComparison.OrdinalIgnoreCase);
+                if (at > 0) s = s.Substring(0, at);
+            }
             while (s.Contains("  ")) s = s.Replace("  ", " ");
             s = s.Trim();
             if (s.Length == 0) return "CPU";
@@ -1625,7 +1637,7 @@ namespace TempPulse
             while (s.Contains("  ")) s = s.Replace("  ", " ");
             s = s.Trim();
             if (s.Length == 0) return "GPU";
-            return s.Length > 16 ? s.Substring(0, 16).Trim() : s;
+            return s.Length > 17 ? s.Substring(0, 17).Trim() : s;
         }
 
         private void DetectCpuName()
@@ -4789,6 +4801,7 @@ namespace TempPulse
                 name.IndexOf("Arc Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 (name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0 &&
                  name.IndexOf("RX ", StringComparison.OrdinalIgnoreCase) < 0 &&
+                 name.IndexOf("Radeon PRO ", StringComparison.OrdinalIgnoreCase) < 0 &&
                  (name.IndexOf("M Graphics", StringComparison.OrdinalIgnoreCase) >= 0 ||
                   name.EndsWith("M", StringComparison.OrdinalIgnoreCase))))
             {

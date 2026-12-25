@@ -336,6 +336,7 @@ namespace TempPulse
             _prevEnergyRaw = 0;
             _prevQpc = 0;
             _readFailStreak = 0;
+            _lastWatts = -1f;
         }
 
         public bool TryReadPackageWatts(out float watts)

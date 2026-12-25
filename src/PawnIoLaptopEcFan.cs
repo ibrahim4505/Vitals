@@ -78,6 +78,7 @@ namespace TempPulse
         private int _scanAttempts;
         private long _msiRetryAt;
         private bool _scanComplete;
+        private readonly bool _probeAllowed;
         private bool _disposed;
         private long _lastAttachTicks;
         private long _lastReadTicks;
@@ -109,6 +110,7 @@ namespace TempPulse
             _allowThinkPadHint =
                 combined.IndexOf("ThinkPad", StringComparison.OrdinalIgnoreCase) >= 0;
 
+            _probeAllowed = !skipProbe;
             if (skipProbe)
             {
                 _scanComplete = true;
@@ -361,7 +363,7 @@ namespace TempPulse
 
         public void ResetRateLimit()
         {
-            if (_msiHost && !IsActive)
+            if (_probeAllowed && RetriesScan && !IsActive)
             {
                 _scanComplete = false;
                 _scanAttempts = 0;
@@ -402,7 +404,7 @@ namespace TempPulse
             if (coolingDown || !AcquireEcMutex())
             {
                 if (_msiHost && !coolingDown) _msiRetryAt = now + Stopwatch.Frequency;
-                if (_mode == EcMode.Msi && (_lastReadTicks == 0 || now - _lastReadTicks >= 3 * Stopwatch.Frequency))
+                if (_lastReadTicks == 0 || now - _lastReadTicks >= 3 * Stopwatch.Frequency)
                 {
                     _cachedCpuRpm = cpuRpm = _cachedGpuRpm = gpuRpm = -1;
                     hasCpu = hasGpu = false;

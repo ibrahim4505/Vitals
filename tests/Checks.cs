@@ -1799,9 +1799,13 @@ class Checks
         Action<string, object> set = (n, v) => typeof(Ec).GetField(n, hidden).SetValue(clevo, v);
         set("_scanComplete", false);
         set("_scanAttempts", 3);
+        set("_probeAllowed", true);
         typeof(Ec).GetMethod("EndFailedScan", hidden).Invoke(clevo, null);
         clevo.ResetRateLimit();
         Check(!clevo.ScanCompleted, "Clevo fans that stood still at the start are looked for again after sleep");
+        var noProbe = new Ec(true, "Notebook NH5x_7xDPx", "Notebook");
+        noProbe.ResetRateLimit();
+        Check(noProbe.ScanCompleted, "a PC whose EC must not be probed is not probed after sleep either");
         using (var held = new System.Threading.Mutex(false))
         {
             var taken = new System.Threading.ManualResetEvent(false); var free = new System.Threading.ManualResetEvent(false);
