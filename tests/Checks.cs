@@ -1775,6 +1775,39 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool ChangeWindowMessageFilterEx(IntPtr window, uint message, uint action, uint[] filterStruct);
+
+    // True when Windows lets the message through to this window from a program with fewer rights.
+    static bool PassesFromLowerRights(IntPtr window, uint message)
+    {
+        var info = new uint[] { 8, 0 }; // CHANGEFILTERSTRUCT: cbSize, ExtStatus
+        if (!ChangeWindowMessageFilterEx(window, message, 1 /* MSGFLT_ALLOW */, info)) return false;
+        bool window1 = info[1] == 1; // MSGFLTINFO_ALREADYALLOWED_FORWND
+        info[1] = 0;
+        if (!ChangeWindowMessageFilterEx(window, message, 2 /* MSGFLT_DISALLOW */, info)) return false;
+        return window1 || info[1] == 3; // MSGFLTINFO_ALLOWED_HIGHER: allowed for the whole process
+    }
+
+    // Explorer announces a new taskbar with the registered message "TaskbarCreated"; NotifyIcon then adds its icon again.
+    // Explorer has fewer rights than Vitals started as administrator, so Windows drops the message unless Vitals allows it.
+    static void TrayRestartChecks()
+    {
+        uint created = RegisterWindowMessageW("TaskbarCreated"), other = RegisterWindowMessageW("Vitals_Checks_NotAllowed");
+        var hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        Type slotType = typeof(TempPulseAppContext).GetNestedType("TraySlot", System.Reflection.BindingFlags.NonPublic);
+        using (var menu = new System.Windows.Forms.ContextMenuStrip())
+        using (var slot = (IDisposable)Activator.CreateInstance(slotType, new object[] { menu, null }))
+        {
+            var icon = (System.Windows.Forms.NotifyIcon)slotType.GetField("Icon").GetValue(slot);
+            var window = (System.Windows.Forms.NativeWindow)typeof(System.Windows.Forms.NotifyIcon).GetField("window", hidden).GetValue(icon);
+            if (window.Handle == IntPtr.Zero) window.CreateHandle(new System.Windows.Forms.CreateParams());
+            Check(created != 0 && !PassesFromLowerRights(window.Handle, other), "an unknown message does not pass from lower rights");
+            Check(PassesFromLowerRights(window.Handle, created), "tray icons of an elevated Vitals hear that Explorer has started again");
+        }
+    }
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2025,6 +2058,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        TrayRestartChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
