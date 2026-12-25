@@ -5978,66 +5978,86 @@ namespace TempPulse
             return false;
         }
 
-        private static bool IsGenericDriveVendorWord(string word)
+        // A drive name split into what identifies the model and what does not.
+        private sealed class DriveIdentity
         {
-            switch (word.ToUpperInvariant())
-            {
-                case "SAMSUNG": case "KINGSTON": case "CRUCIAL": case "WESTERN": case "DIGITAL":
-                case "WD": case "WDC": case "SANDISK": case "MICRON": case "INTEL": case "CORSAIR":
-                case "SABRENT": case "SEAGATE": case "TOSHIBA": case "KIOXIA": case "HYNIX":
-                case "SK": case "ADATA": case "LEXAR": case "PATRIOT": case "TRANSCEND":
-                case "TEAM": case "TEAMGROUP": case "GIGABYTE": case "ASUS": case "MSI": case "PNY":
-                case "NVME": case "SATA": case "SSD": case "HDD": case "DRIVE": case "DISK":
-                case "PRO": case "EVO": case "PLUS": case "ULTRA": case "BLACK": case "BLUE":
-                case "GREEN": case "RED": case "GOLD": case "GEN3": case "GEN4": case "GEN5":
-                case "PCIE": case "SOLID": case "STATE":
-                    return true;
-                default:
-                    return false;
-            }
-        }
+            public readonly HashSet<string> Model = new HashSet<string>(StringComparer.Ordinal);
+            public readonly HashSet<string> Vendor = new HashSet<string>(StringComparer.Ordinal);
+            public double CapacityGb;
+            public bool HasCode; // at least one word that is more than a series name like "PRO"
 
-        internal static int MatchHwInfoDiskSensorIndex(string driveModel, string[] sectionNames)
-        {
-            if (string.IsNullOrEmpty(driveModel) || sectionNames == null || sectionNames.Length == 0)
-                return -1;
-
-            string model = driveModel.Trim();
-            string[] words = model.Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
-            string keyToken = "";
-            bool keyHasDigit = false;
-            for (int w = 0; w < words.Length; w++)
+            public DriveIdentity(string name)
             {
-                string tok = words[w];
-                if (tok.Length < 3 || IsGenericDriveVendorWord(tok)) continue;
-                bool hasDigit = false;
-                for (int c = 0; c < tok.Length; c++)
-                    if (char.IsDigit(tok[c])) { hasDigit = true; break; }
-                // Prefer distinctive model identifiers containing digits (e.g., "980", "SN850X", "CT1000E100SSD8")
-                if ((hasDigit && !keyHasDigit) || (hasDigit == keyHasDigit && tok.Length > keyToken.Length))
+                string[] words = name.ToUpperInvariant().Split(new[] { ' ', '-', '_', '/', ',', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                for (int w = 0; w < words.Length; w++)
                 {
-                    keyToken = tok;
-                    keyHasDigit = hasDigit;
+                    string word = words[w];
+                    if (w + 1 < words.Length && (words[w + 1] == "GB" || words[w + 1] == "TB")) word += words[w + 1]; // "500 GB"
+                    double gb;
+                    if (word.Length > 2 && (word.EndsWith("GB", StringComparison.Ordinal) || word.EndsWith("TB", StringComparison.Ordinal)) &&
+                        double.TryParse(word.Substring(0, word.Length - 2), System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out gb))
+                    {
+                        CapacityGb = word[word.Length - 2] == 'T' ? gb * 1000 : gb;
+                        if (word.Length != words[w].Length) w++;
+                        continue;
+                    }
+                    switch (word = words[w])
+                    {
+                        case "NVME": case "SATA": case "ATA": case "SCSI": case "PCIE": case "SSD": case "HDD": case "DRIVE": case "DISK":
+                        case "DEVICE": case "SOLID": case "STATE": case "GEN3": case "GEN4": case "GEN5":
+                            break;
+                        case "WD": case "WDC": case "WESTERN": case "DIGITAL": Vendor.Add("WD"); break;
+                        case "TEAM": case "TEAMGROUP": Vendor.Add("TEAM"); break;
+                        case "SAMSUNG": case "KINGSTON": case "CRUCIAL": case "SANDISK": case "MICRON": case "INTEL": case "CORSAIR":
+                        case "SABRENT": case "SEAGATE": case "TOSHIBA": case "KIOXIA": case "HYNIX": case "SK": case "ADATA": case "LEXAR":
+                        case "PATRIOT": case "TRANSCEND": case "GIGABYTE": case "ASUS": case "MSI": case "PNY":
+                            Vendor.Add(word); break;
+                        case "PRO": case "EVO": case "QVO": case "PLUS": case "ULTRA": case "BLACK": case "BLUE": case "GREEN": case "RED": case "GOLD":
+                            Model.Add(word); break;
+                        default:
+                            Model.Add(word); HasCode = true; break;
+                    }
                 }
             }
 
-            int matchedSensorIdx = -1;
-            int bestScore = 0;
-            for (int s = 0; s < sectionNames.Length; s++)
+            public bool Fits(DriveIdentity other)
             {
-                string sName = sectionNames[s] ?? "";
-                int score = 0;
-                if (sName.IndexOf(model, StringComparison.OrdinalIgnoreCase) >= 0)
-                    score = 2;
-                else if (keyToken.Length >= 3 && sName.IndexOf(keyToken, StringComparison.OrdinalIgnoreCase) >= 0)
-                    score = 1;
-
-                if (score > bestScore) { bestScore = score; matchedSensorIdx = s; }
-                else if (score > 0 && score == bestScore) matchedSensorIdx = -1; // ambiguous disk
+                return HasCode && Model.SetEquals(other.Model) &&
+                    (CapacityGb == 0 || other.CapacityGb == 0 || CapacityGb == other.CapacityGb) &&
+                    (Vendor.Count == 0 || other.Vendor.Count == 0 || Vendor.Overlaps(other.Vendor));
             }
-            return matchedSensorIdx;
         }
 
+        // KI-20: a wrong disk is worse than no temperature. Every word of the model has to agree; -1 when unsure.
+        internal static int MatchHwInfoDiskSensorIndex(string driveModel, string[] sectionNames)
+        {
+            if (string.IsNullOrEmpty(driveModel) || sectionNames == null) return -1;
+            var drive = new DriveIdentity(driveModel);
+            int match = -1;
+            for (int s = 0; s < sectionNames.Length; s++)
+            {
+                // "S.M.A.R.T.: <model> (<serial>)"
+                string name = sectionNames[s] ?? "";
+                int start = name.IndexOf(": ", StringComparison.Ordinal);
+                if (start >= 0) name = name.Substring(start + 2);
+                int serial = name.IndexOf(" (", StringComparison.Ordinal);
+                if (serial >= 0) name = name.Substring(0, serial);
+                if (!drive.Fits(new DriveIdentity(name))) continue;
+                if (match >= 0) return -1;
+                match = s;
+            }
+            return match;
+        }
+
+        // Two installed drives that fit the same section: it belongs to one of them and nobody can tell which.
+        internal static int MatchHwInfoDiskSensorIndex(string driveModel, IList<string> installed, string[] sectionNames)
+        {
+            int match = MatchHwInfoDiskSensorIndex(driveModel, sectionNames), claims = 0;
+            if (match < 0) return -1;
+            foreach (string model in installed)
+                if (MatchHwInfoDiskSensorIndex(model, sectionNames) == match) claims++;
+            return claims > 1 ? -1 : match;
+        }
         internal static int ClassifyHwInfoDiskTempPriority(string label)
         {
             if (IsHwInfoLimitOrNonReadingLabel(label)) return 0;
@@ -6082,7 +6102,9 @@ namespace TempPulse
                         if (slen < 0) slen = 128;
                         sectionNames[s] = Encoding.ASCII.GetString(_hwInfoNameBuf, 0, slen);
                     }
-                    int matchedSensorIdx = MatchHwInfoDiskSensorIndex(driveModel, sectionNames);
+                    var installed = new List<string>();
+                    if (_driveList != null) foreach (DriveInfoInternal d in _driveList) installed.Add(d.Name);
+                    int matchedSensorIdx = MatchHwInfoDiskSensorIndex(driveModel, installed, sectionNames);
                     if (matchedSensorIdx < 0) return false;
 
                     int bestPriority = 0;

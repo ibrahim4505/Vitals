@@ -1775,6 +1775,52 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // KI-20: a HWiNFO temperature goes to the right disk or to none. {model, expected index, sections...}
+    static void DiskIdentityChecks()
+    {
+        string s860 = "Samsung SSD 860 EVO 500GB", s870 = "Samsung SSD 870 EVO 500GB";
+        var cases = new object[][]
+        {
+            // A shared capacity, vendor or series word is no identity.
+            new object[] { s860, -1, s870 }, new object[] { s870, -1, s860 }, new object[] { s860, -1, "Crucial MX500 500GB" },
+            new object[] { "Samsung 860 EVO 500GB", 0, s860, s870 }, new object[] { "Samsung 860 EVO 500GB", 1, s870, s860 },
+            new object[] { s860, 0, s860, s870 }, new object[] { s860, 1, s870, s860 },
+            // Part of a model code is another model.
+            new object[] { "WD SN850", -1, "WD SN850X" }, new object[] { "WD SN850X", -1, "WD SN850" }, new object[] { "WD SN850X", 1, "WD SN850", "WD SN850X" },
+            new object[] { "Samsung 980 PRO", -1, "Other 1980" }, new object[] { "Samsung 980 PRO", -1, "Samsung SSD 980 1TB" }, new object[] { "Samsung SSD 980", -1, "Samsung SSD 980 PRO 1TB" },
+            new object[] { "Samsung SSD 970 EVO 1TB", -1, "Samsung SSD 970 EVO Plus 1TB" }, new object[] { "Samsung SSD 970 EVO 1TB", 1, "Samsung SSD 970 EVO Plus 1TB", "Samsung SSD 970 EVO 1TB" },
+            new object[] { "Kingston 980 PRO", -1, "Samsung SSD 980 PRO 1TB" },
+            // Same model twice, or in another size.
+            new object[] { s860, -1, s860, s860 }, new object[] { s860, -1, "Samsung SSD 860 EVO 1TB" }, new object[] { s860, 1, "Samsung SSD 860 EVO 1TB", s860 },
+            new object[] { "Samsung 860 EVO", -1, "Samsung SSD 860 EVO 1TB", s860 },
+            // No identity at all.
+            new object[] { " ", -1, s860 }, new object[] { "", -1, s860 }, new object[] { null, -1, s860 }, new object[] { s860, -1, "" }, new object[] { s860, -1, null },
+            new object[] { "SATA SSD 500GB", -1, "SATA SSD 500GB" }, new object[] { "SATA SSD 500 GB", -1, "SATA SSD 500 GB" }, new object[] { "Samsung SSD", -1, s860 },
+            // Clear matches: letter case, order of the words, serial number, bus name of Windows, unit.
+            new object[] { "samsung ssd 860 evo 500gb", 0, s860 }, new object[] { s860 + " ATA Device", 0, s860 }, new object[] { s860, 0, s860 + " (S3Z1NB0K123456X)" },
+            new object[] { s860, -1, s870 + " (S860EVO 860 EVO 500GB)" }, new object[] { "NVMe Samsung SSD 980 PRO 1TB", 0, "Samsung SSD 980 PRO 1000GB" },
+            new object[] { "KINGSTON SNV2S1000G", 0, "KINGSTON SNV2S1000G" }, new object[] { "CT1000MX500SSD1", 0, "Crucial CT1000MX500SSD1" },
+            new object[] { "WDC WD10EZEX-08WN4A0", 0, "WDC WD10EZEX-08WN4A0" }, new object[] { "TEAM T253X1240G", 0, "TEAM T253X1240G" },
+            new object[] { "WD Blue SN570 500 GB", 0, "WD Blue SN570 500GB" },
+        };
+        foreach (object[] c in cases)
+        {
+            var names = new string[c.Length - 2];
+            for (int i = 0; i < names.Length; i++) names[i] = c[i + 2] == null ? null : (string)c[i + 2] == "" ? "" : "S.M.A.R.T.: " + c[i + 2];
+            int got = NativeSensorEngine.MatchHwInfoDiskSensorIndex((string)c[0], names);
+            Check(got == (int)c[1], "KI-20: \"" + c[0] + "\" in [" + string.Join(" | ", names) + "] is " + c[1] + ", got " + got);
+        }
+        Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, null) == -1 && NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, new string[0]) == -1, "KI-20: no sections, no match");
+        // Two drives, one section: at most one row may show its temperature.
+        Func<int, string[], string[], int> two = (d, models, secs) => NativeSensorEngine.MatchHwInfoDiskSensorIndex(models[d], models, secs);
+        string[] only860 = { "S.M.A.R.T.: " + s860 }, both = { "S.M.A.R.T.: " + s870, "S.M.A.R.T.: " + s860 };
+        Check(two(0, new[] { s860, s870 }, only860) == 0 && two(1, new[] { s860, s870 }, only860) == -1, "KI-20: one section feeds only its own drive");
+        Check(two(0, new[] { s870, s860 }, only860) == -1 && two(1, new[] { s870, s860 }, only860) == 0, "KI-20: the same with the drives in the other order");
+        Check(two(0, new[] { s860, s870 }, both) == 1 && two(1, new[] { s860, s870 }, both) == 0, "KI-20: each of two drives gets its own section");
+        Check(two(0, new[] { s860, s860 }, only860) == -1 && two(1, new[] { s860, s860 }, only860) == -1, "KI-20: two equal drives and one section stay empty");
+        Check(two(0, new[] { s860, s860, s870 }, both) == -1 && two(2, new[] { s860, s860, s870 }, both) == 0, "KI-20: an unclear pair does not affect the other drive");
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -3047,6 +3093,8 @@ class Checks
                 Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex("Samsung 980 PRO",
                     new[] { "S.M.A.R.T.: Samsung SSD 870 EVO 1TB", "S.M.A.R.T.: Samsung SSD 980 PRO 1TB" }) == 1,
                     "Samsung 980 PRO matches exact 980 PRO section");
+
+                DiskIdentityChecks();
 
                 // Item 16: Primary SSD temperature outranks secondary Drive Temperature 2/3
                 Check(NativeSensorEngine.ClassifyHwInfoDiskTempPriority("Drive Temperature") >
