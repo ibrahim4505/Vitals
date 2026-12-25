@@ -1809,6 +1809,42 @@ class Checks
                 foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
             }
 
+            // KI-16: cut off in the middle, or not our content at all. The good backup must win and survive every later save.
+            foreach (string broken in new[] { "Version=6\r\nDiagnostics=False\r\n", "junk=x\r\n", "Version=6\r\nWarnThresholdC=9", "x", "[a]\r\nb=c" })
+            {
+                var good = new AppSettings { WarnThresholdC = 97, English = true, HudScalePercent = 150 };
+                good.SaveTo(ini);
+                good.SaveTo(ini);
+                System.IO.File.WriteAllText(ini, broken);
+                string label = " (" + broken.Replace("\r\n", "|") + ")";
+                AppSettings.LoadFrom(ini, false, false);
+                Check(System.IO.File.ReadAllText(ini + ".bak").Contains("WarnThresholdC=97"), "loading leaves the backup alone" + label);
+                var back = AppSettings.LoadFrom(ini, false, true);
+                Check(back.WarnThresholdC == 97 && back.HudScalePercent == 150 && back.English, "a cut or foreign settings.ini gives the saved settings" + label);
+                Check(System.IO.File.ReadAllText(ini + ".bak").Contains("WarnThresholdC=97"), "the repair keeps the good backup" + label);
+                System.IO.File.WriteAllText(ini, broken);
+                Check(new AppSettings { WarnThresholdC = 80 }.SaveTo(ini) && System.IO.File.ReadAllText(ini + ".bak").Contains("WarnThresholdC=97"),
+                    "a save over a cut file keeps the good backup" + label);
+                foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
+            }
+
+            // What a user removed or changed by hand stays; only what is missing comes from the backup.
+            new AppSettings { WarnThresholdC = 97, HudScalePercent = 150 }.SaveTo(ini);
+            new AppSettings { WarnThresholdC = 97, HudScalePercent = 150 }.SaveTo(ini);
+            System.IO.File.WriteAllText(ini, "Version=6\r\nWarnThresholdC=91\r\n");
+            var edited = AppSettings.LoadFrom(ini, false, false);
+            Check(edited.WarnThresholdC == 91 && edited.HudScalePercent == 150, "a value set by hand beats the backup");
+            // Complete files and old formats are read as they are, even beside a newer backup.
+            string whole = System.IO.File.ReadAllText(ini + ".bak").Replace("WarnThresholdC=97", "WarnThresholdC=92");
+            System.IO.File.WriteAllText(ini, whole.TrimEnd());
+            Check(AppSettings.LoadFrom(ini, false, false).WarnThresholdC == 92, "a complete file without its last line break is complete");
+            System.IO.File.WriteAllText(ini, "Version=5\r\nWarnThresholdC=88\r\nTrayStyle=1\r\n");
+            Check(AppSettings.LoadFrom(ini, false, false).WarnThresholdC == 88, "an old format is not mixed with a newer backup");
+            foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
+            System.IO.File.WriteAllText(ini, "WarnThresholdC=88\r\nPollIntervalMs=500\r\n");
+            Check(AppSettings.LoadFrom(ini, false, true).WarnThresholdC == 88, "the first format without a version line still loads");
+            foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
+
             // No backup yet: defaults, but in the language of Windows.
             foreach (string lang in new[] { "en-US", "tr-TR" })
             {
