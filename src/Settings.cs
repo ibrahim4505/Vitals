@@ -533,7 +533,8 @@ namespace TempPulse
         {
             string sourcePath = SettingsPath;
             bool migratedFromLegacy = false;
-            if (!File.Exists(sourcePath))
+            // Only the backup is left when Windows stopped between the two renames of a save.
+            if (!File.Exists(sourcePath) && TryReadIntact(sourcePath + ".bak") == null)
             {
                 if (File.Exists(LegacySettingsPath))
                 {
@@ -560,7 +561,7 @@ namespace TempPulse
             int rawTrayStyle = -1;
             try
             {
-                if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
+                if (string.IsNullOrEmpty(sourcePath) || (!File.Exists(sourcePath) && !File.Exists(sourcePath + ".bak")))
                     return s;
 
                 bool fromBackup;
@@ -838,6 +839,7 @@ namespace TempPulse
                     if (IsIntact(lines)) return lines;
                     break;
                 }
+                catch (FileNotFoundException) { break; }
                 catch (Exception ex)
                 {
                     if (attempt < 4) { System.Threading.Thread.Sleep(50); continue; }

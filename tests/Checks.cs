@@ -1804,6 +1804,8 @@ class Checks
                 Check(back.SaveTo(ini) && back.SaveTo(ini), "saving works after a restore");
                 System.IO.File.WriteAllText(ini, broken);
                 Check(AppSettings.LoadFrom(ini, false, false).WarnThresholdC == 95, "a damaged file never becomes the backup");
+                System.IO.File.Delete(ini);
+                Check(AppSettings.LoadFrom(ini, false, true).WarnThresholdC == 95 && System.IO.File.Exists(ini), "a crash between the two renames of a save loses nothing");
                 foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
             }
 
