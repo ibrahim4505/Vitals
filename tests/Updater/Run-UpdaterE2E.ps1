@@ -6,7 +6,8 @@ param([string]$LegacyRef = '163631c98f826ae860d86b0eb1dd71b363e0e92e', [string]$
 $ErrorActionPreference = 'Stop'
 $cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
 $undoSteps = 'restore-copied', 'restored', 'rollback-journal'
-$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked', 'reopened')
+$tamperSteps = 'parent-exited', 'swapped', 'launched'
+$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked', 'reopened') + ($tamperSteps | ForEach-Object { "tampered-$_" })
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
@@ -239,6 +240,21 @@ try {
         $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
         $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
         Test ($ok -and (Is-Version A)) 'manual: opening the backup file restores the old version'
+    }
+
+    foreach ($step in $tamperSteps) {
+        if (Want "tampered-$step") {
+            # KI-15: a program puts its own EXE (C) in the place of Vitals.exe. The helper must not start it.
+            New-Install; $env:E2E_FOREIGN = $builds.C; $env:E2E_TAMPER = $step; $env:E2E_MODE = if ($step -eq 'launched') { 'throw' } else { '' }
+            $null = Start-App '--update'; $ok = Wait-Log 'helper-exit' 90; Wait-Idle
+            Test ($ok -and (Log-Text) -match "tampered $step" -and (Log-Text) -match 'helper-exit \d refused' -and (Log-Text) -notmatch 'C start' -and (Is-Version C) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) "tampered: EXE replaced at '$step' is not started, backup kept"
+            Remove-Item env:E2E_TAMPER; $env:E2E_MODE = ''
+            $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $false
+            [IO.File]::Delete($script:log); $p = [Diagnostics.Process]::Start($psi); $p.WaitForExit(); Wait-Idle
+            Test ((Is-Version C) -and (Log-Text) -match 'refused' -and (Log-Text) -notmatch 'C start') "tampered: opening the backup does not start it either ($step)"
+            [IO.File]::Delete($script:exe); $p = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
+            Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) "tampered: after deleting it the backup restores the old version ($step)"
+        }
     }
 
     $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

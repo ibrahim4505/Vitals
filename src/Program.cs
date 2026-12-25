@@ -55,6 +55,11 @@ namespace TempPulse
             if (UpdateInstaller.TryRunHelper(args, out helperExit))
             {
                 Environment.ExitCode = helperExit;
+                if (UpdateInstaller.TargetRefused)
+                {
+                    Application.EnableVisualStyles();
+                    ShowUpdateFailure("changed"); // no Vitals was started that could say it
+                }
                 return;
             }
 

@@ -41,10 +41,22 @@ static class FakeVitals
         if (cut.Length > 0)
             UpdateInstaller.StepHook = s => { if (s == cut) { Log("cut " + s); Process.GetCurrentProcess().Kill(); Thread.Sleep(Timeout.Infinite); } };
 
+        // KI-15: another program replaces the installed EXE at this step.
+        string tamper = Env("TAMPER");
+        if (tamper.Length > 0)
+            UpdateInstaller.StepHook = s =>
+            {
+                if (s != tamper) return;
+                string target = UpdatePaths.FromBackup(Process.GetCurrentProcess().MainModule.FileName).Target;
+                File.Move(target, Env("LOG") + ".moved"); // works while the EXE is running, too
+                File.Copy(Env("FOREIGN"), target);
+                Log("tampered " + s);
+            };
+
         int code;
         if (UpdateInstaller.TryRunHelper(args, out code))
         {
-            Log("helper-exit " + code);
+            Log("helper-exit " + code + (UpdateInstaller.TargetRefused ? " refused" : ""));
             Environment.ExitCode = code;
             return;
         }

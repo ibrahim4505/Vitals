@@ -128,6 +128,9 @@ namespace TempPulse
         internal const int ExitRolledBack = 5;
         internal const int ExitRollbackFailed = 6;
 
+        /// <summary>The installed EXE is missing or not a known version, so this helper started nothing and has to say so.</summary>
+        internal static bool TargetRefused;
+
         // Tests interrupt the sequence here. Always null in the product.
         internal static Action<string> StepHook = null;
 
@@ -284,22 +287,25 @@ namespace TempPulse
             WriteJournal(p, journal);
             Step("journal");
 
-            if (!host.WaitForParentExit(ParentExitTimeoutMs)) return Abandon(p, null, host, "timeout");
+            if (!host.WaitForParentExit(ParentExitTimeoutMs)) return Abandon(p, oldSha, null, host, "timeout");
             Step("parent-exited");
 
             FileStream held = AcquireLock(p, 40, host.Sleep);
-            if (held == null) return Abandon(p, null, host, "locked");
+            if (held == null) return Abandon(p, oldSha, null, host, "locked");
             try
             {
                 // Without the journal nobody would keep the backup: the old version was opened again and cancelled this.
                 UpdateJournal current = ReadJournal(p);
-                if (current == null || current.NewSha != newSha || !SameSha(p.Target, oldSha)) return Abandon(p, held, host, "io");
+                if (current == null || current.NewSha != newSha || !SameSha(p.Target, oldSha)) return Abandon(p, oldSha, held, host, "io");
                 string failure = Replace(p.Staged, p.Target, newSha, host);
-                if (failure != null) return Abandon(p, held, host, failure);
+                if (failure != null) return Abandon(p, oldSha, held, host, failure);
                 Step("swapped");
 
                 IUpdateChild child;
-                try { child = host.Launch(p.Target, ""); }
+                try
+                {
+                    using (OpenTarget(p, host, newSha)) child = host.Launch(p.Target, "");
+                }
                 catch { return Rollback(p, journal, held, host); }
                 Step("launched");
                 return Watch(p, journal, child, held, host);
@@ -344,29 +350,35 @@ namespace TempPulse
             if (held == null)
             {
                 // Another helper is at work or the folder is not writable. The user asked for Vitals: open it.
-                TryLaunch(host, p.Target, FailedArg + "=rollback");
+                UpdateJournal seen = ReadJournal(p);
+                TryLaunch(p, host, FailedArg + "=rollback", TrySha(p.Backup), seen == null ? null : seen.NewSha);
                 return ExitNotApplied;
             }
             try
             {
                 UpdateJournal journal = ReadJournal(p);
                 bool missing = !File.Exists(p.Target);
+                string known = journal == null ? null : journal.NewSha; // the hash of a file found here proves nothing about it
                 if (journal == null && !missing && File.Exists(p.Journal))
                     journal = new UpdateJournal { OldSha = Sha256Hex(File.ReadAllBytes(p.Backup)), NewSha = Sha256Hex(File.ReadAllBytes(p.Target)) }; // damaged
                 if (!missing && (journal == null || !SameSha(p.Backup, journal.OldSha) || !SameSha(p.Target, journal.NewSha)))
                 {
-                    // Nothing to undo here: open what is installed.
+                    // Nothing to undo here: open what is installed, if it is one of the two versions.
                     held.Dispose();
-                    host.Launch(p.Target, "");
-                    return ExitOk;
+                    return TryLaunch(p, host, "", TrySha(p.Backup), known) ? ExitOk : ExitNotApplied;
                 }
                 if (journal == null) journal = new UpdateJournal { OldSha = Sha256Hex(File.ReadAllBytes(p.Backup)) };
-                return Rollback(p, journal, held, host);
+                return Rollback(p, journal, held, host, known);
             }
             finally { held.Dispose(); }
         }
 
         private static int Rollback(UpdatePaths p, UpdateJournal journal, FileStream held, IUpdateHost host)
+        {
+            return Rollback(p, journal, held, host, journal.NewSha);
+        }
+
+        private static int Rollback(UpdatePaths p, UpdateJournal journal, FileStream held, IUpdateHost host, string knownNew)
         {
             string failure;
             try
@@ -391,15 +403,14 @@ namespace TempPulse
                 // Again, in case an instance that was just opened wrote its own start in between.
                 MarkOwed(p, journal, host);
                 held.Dispose();
-                TryLaunch(host, p.Target, FailedArg + "=rollback");
+                TryLaunch(p, host, FailedArg + "=rollback", journal.OldSha, knownNew);
                 return ExitRollbackFailed;
             }
             Step("restored");
             TryDelete(p.Journal);
             Step("rollback-journal");
             held.Dispose();
-            TryLaunch(host, p.Target, FailedArg + "=launch");
-            return ExitRolledBack;
+            return TryLaunch(p, host, FailedArg + "=launch", journal.OldSha) ? ExitRolledBack : ExitRollbackFailed;
         }
 
         // The next normal start asks for the restore instead of testing the failed version again.
@@ -414,19 +425,43 @@ namespace TempPulse
             }
         }
 
-        private static int Abandon(UpdatePaths p, FileStream held, IUpdateHost host, string reason)
+        private static int Abandon(UpdatePaths p, string oldSha, FileStream held, IUpdateHost host, string reason)
         {
-            // The installed version was not touched.
+            // The installed version was not touched by this helper.
             TryDelete(p.Journal);
             TryDelete(p.Staged);
             if (held != null) held.Dispose();
-            TryLaunch(host, p.Target, FailedArg + "=" + reason);
+            TryLaunch(p, host, FailedArg + "=" + reason, oldSha);
             return ExitNotApplied;
         }
 
-        private static void TryLaunch(IUpdateHost host, string exe, string args)
+        /// <summary>
+        /// KI-15: this helper may be elevated, so a file someone else put in the place of the EXE would get its rights
+        /// without a UAC prompt. False: the EXE is missing or not one of the known versions and was not started.
+        /// </summary>
+        private static bool TryLaunch(UpdatePaths p, IUpdateHost host, string args, params string[] known)
         {
-            try { host.Launch(exe, args); } catch { }
+            FileStream guard;
+            try { guard = OpenTarget(p, host, known); }
+            catch { TargetRefused = true; return false; }
+            using (guard)
+            {
+                try { host.Launch(p.Target, args); } catch { }
+            }
+            return true;
+        }
+
+        // Keep the result open until the process has started: the checked bytes are then the started bytes.
+        private static FileStream OpenTarget(UpdatePaths p, IUpdateHost host, params string[] known)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { return OpenVerified(p.Target, known); }
+                catch (FileNotFoundException) { throw; }
+                catch (IOException) { if (i == 9) throw; } // a scanner may hold it for a moment
+                catch (UnauthorizedAccessException) { if (i == 9) throw; }
+                host.Sleep(250);
+            }
         }
 
         // ---------------------------------------------------------------- app start and health
@@ -492,7 +527,10 @@ namespace TempPulse
                     {
                         // Without the lock the restore has to wait for a later start. No confirmation here either.
                         if (!CanLock(p)) return UpdateStartup.RestoreBlocked;
-                        try { launchHelper(p, RecoverArg); }
+                        try
+                        {
+                            using (OpenVerified(p.Backup, journal.OldSha)) launchHelper(p, RecoverArg);
+                        }
                         catch { return UpdateStartup.RestoreBlocked; }
                         return UpdateStartup.RollbackStarted;
                     }
@@ -607,6 +645,10 @@ namespace TempPulse
                     return en
                         ? "The new version did not start correctly and the previous version could not be restored.\n\nClose Vitals and run the \"update-backup\" file in the Vitals folder to restore it."
                         : "Yeni sürüm düzgün açılmadı ve önceki sürüm geri yüklenemedi.\n\nGeri yüklemek için Vitals’ı kapatıp Vitals klasöründeki \"update-backup\" dosyasını çalıştır.";
+                case "changed": // shown by the helper itself
+                    return en
+                        ? "Vitals.exe is missing or was changed by another program, so it was not started.\n\nIf you replaced it yourself, open it normally. Otherwise delete Vitals.exe if it is there and run the \"update-backup\" file in the Vitals folder to restore the previous version."
+                        : "Vitals.exe eksik veya başka bir program tarafından değiştirilmiş, bu yüzden başlatılmadı.\n\nDosyayı kendin değiştirdiysen normal şekilde aç. Değiştirmediysen Vitals.exe duruyorsa sil ve önceki sürümü geri yüklemek için Vitals klasöründeki \"update-backup\" dosyasını çalıştır.";
                 case "io":
                     return en
                         ? "The update could not be applied because the Vitals files changed or could not be read.\n\nTry updating again."
@@ -710,10 +752,15 @@ namespace TempPulse
             try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
 
-        private static FileStream OpenVerified(string path, string sha)
+        // Nobody can write, delete or rename the file while the result is open.
+        private static FileStream OpenVerified(string path, params string[] known)
         {
             var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (string.Equals(Sha256Hex(fs), sha, StringComparison.OrdinalIgnoreCase)) return fs;
+            string actual;
+            try { actual = Sha256Hex(fs); }
+            catch { fs.Dispose(); throw; }
+            foreach (string sha in known)
+                if (string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase)) return fs;
             fs.Dispose();
             throw new CryptographicException("SHA-256 mismatch.");
         }
