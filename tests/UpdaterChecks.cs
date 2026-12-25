@@ -28,6 +28,7 @@ static class UpdaterChecks
         public Func<string, string, IUpdateChild> OnLaunch;
         public readonly List<string> Launches = new List<string>();
         public long SleptMs;
+        public bool RefuseStart; // Windows starts nothing, whatever the arguments are
         public bool StartedForeign; // neither the old nor the new version was in the file that was started
 
         public bool WaitForParentExit(int timeoutMs) { if (OnParentWait != null) OnParentWait(); return ParentExits; }
@@ -36,6 +37,7 @@ static class UpdaterChecks
         {
             Launches.Add(Path.GetFileName(exe) + "|" + args);
             if (!Is(exe, Old) && !Is(exe, New)) StartedForeign = true;
+            if (RefuseStart) throw new System.ComponentModel.Win32Exception(5);
             // The answer to "--update-failed" is a normal start of the old version.
             return args.Length == 0 && OnLaunch != null ? OnLaunch(exe, args) : new Child();
         }
@@ -424,6 +426,24 @@ static class UpdaterChecks
         UpdateInstaller.Refused = null;
         rc = UpdateInstaller.RunRecover(p, h);
         Check(h.Launches.Count == 1 && UpdateInstaller.Refused == "busy", "KI-15: a known EXE that Windows does not start is reported");
+        Check(rc == UpdateInstaller.ExitNotApplied, "KI-24: a refused start is no success (exit " + rc + ")");
+        Check(Is(p.Target, Old) && Is(p.Backup, Old), "KI-24: the installed EXE and the backup stay");
+        // The next attempt is judged on its own.
+        rc = UpdateInstaller.RunRecover(p, new Host());
+        Check(rc == UpdateInstaller.ExitOk && UpdateInstaller.Refused == null, "KI-24: a later start that works is a success again (exit " + rc + ")");
+
+        // The files were restored, only the start failed: the exit code tells the first, the message the second.
+        p = Staged();
+        h = new Host { RefuseStart = true };
+        UpdateInstaller.Refused = null;
+        rc = Apply(p, h);
+        Check(rc == UpdateInstaller.ExitRolledBack && UpdateInstaller.Refused == "busy" && Is(p.Target, Old) && Is(p.Backup, Old), "KI-24: a restore stays a restore when the old version cannot be started (update, exit " + rc + ")");
+        p = Staged();
+        File.WriteAllBytes(p.Target, New);
+        UpdateInstaller.WriteJournal(p, new UpdateJournal { OldSha = OldSha, NewSha = NewSha });
+        UpdateInstaller.Refused = null;
+        rc = UpdateInstaller.RunRecover(p, new Host { RefuseStart = true });
+        Check(rc == UpdateInstaller.ExitRolledBack && UpdateInstaller.Refused == "busy" && Is(p.Target, Old) && Is(p.Backup, Old), "KI-24: a restore stays a restore when the old version cannot be started (by hand, exit " + rc + ")");
 
         foreach (bool en in new[] { true, false })
             Check(UpdateInstaller.FailureMessage("busy", en) != UpdateInstaller.FailureMessage("locked", en) && !UpdateInstaller.FailureMessage("busy", en).Contains("update-backup"), "KI-15: busy has its own message (" + (en ? "en" : "tr") + ")");

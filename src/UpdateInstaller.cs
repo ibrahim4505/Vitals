@@ -365,7 +365,7 @@ namespace TempPulse
                 {
                     // Nothing to undo here: open what is installed, if it is one of the two versions.
                     held.Dispose();
-                    return TryLaunch(p, host, "", TrySha(p.Backup), known) ? ExitOk : ExitNotApplied;
+                    return TryLaunch(p, host, "", TrySha(p.Backup), known) && Refused == null ? ExitOk : ExitNotApplied;
                 }
                 if (journal == null) journal = new UpdateJournal { OldSha = Sha256Hex(File.ReadAllBytes(p.Backup)) };
                 return Rollback(p, journal, held, host, known);
@@ -438,9 +438,11 @@ namespace TempPulse
         /// <summary>
         /// KI-15: this helper may be elevated, so a file someone else put in the place of the EXE would get its rights
         /// without a UAC prompt. False: the EXE is missing, cannot be read or is not one of the known versions.
+        /// True says only that the file is a known version: Refused tells whether Windows started it (KI-24).
         /// </summary>
         private static bool TryLaunch(UpdatePaths p, IUpdateHost host, string args, params string[] known)
         {
+            Refused = null;
             FileStream guard;
             try { guard = OpenTarget(p, host, known); }
             catch (Exception ex)
