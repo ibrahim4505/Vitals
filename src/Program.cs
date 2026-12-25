@@ -268,6 +268,20 @@ namespace TempPulse
             public readonly NotifyIcon Icon;
             public readonly TrayIconRenderer Renderer;
 
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            private static extern uint RegisterWindowMessage(string name);
+
+            [DllImport("user32.dll")]
+            private static extern bool ChangeWindowMessageFilter(uint message, uint action);
+
+            // Explorer announces a new taskbar with this message, and NotifyIcon then adds its icon again. Windows keeps
+            // it from a program started as administrator unless allowed. NotifyIcon hides its window, so allow it process-wide.
+            static TraySlot()
+            {
+                try { ChangeWindowMessageFilter(RegisterWindowMessage("TaskbarCreated"), 1 /* MSGFLT_ADD */); }
+                catch { }
+            }
+
             public TraySlot(ContextMenuStrip menu, Action onLeftClick)
             {
                 Renderer = new TrayIconRenderer();
