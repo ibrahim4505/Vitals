@@ -279,11 +279,15 @@ namespace TempPulse
         private bool IsOccludedByForegroundWindow()
         {
             if (!IsHandleCreated) return false;
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == Handle || IsIconic(fg)) return false;
+            return WindowHidesPanel(GetForegroundWindow(), Handle);
+        }
+
+        internal static bool WindowHidesPanel(IntPtr fg, IntPtr panel)
+        {
+            if (fg == IntPtr.Zero || fg == panel || IsIconic(fg)) return false;
 
             WIN_RECT pRect, fgRect;
-            if (!GetWindowRect(Handle, out pRect) || !GetWindowRect(fg, out fgRect))
+            if (!GetWindowRect(panel, out pRect) || !GetWindowRect(fg, out fgRect))
                 return false;
 
             return IsRectFullyCoveredBy(

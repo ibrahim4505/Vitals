@@ -1775,6 +1775,73 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WindowClass
+    {
+        public uint Style; public IntPtr Proc; public int ClassExtra, WindowExtra;
+        public IntPtr Instance, Icon, Cursor, Background; public string Menu, Name;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern ushort RegisterClassW(ref WindowClass windowClass);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowExW(uint exStyle, string className, string title, uint style, int x, int y, int w, int h,
+        IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll")]
+    static extern bool DestroyWindow(IntPtr window);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi)]
+    static extern IntPtr GetProcAddress(IntPtr module, string name);
+
+    // An invisible window of this class at 0,0 with 3000 x 2000 pixels.
+    static IntPtr BigWindow(string className)
+    {
+        var c = new WindowClass
+        {
+            Proc = GetProcAddress(GetModuleHandleW("user32.dll"), "DefWindowProcW"),
+            Instance = GetModuleHandleW(null),
+            Name = className
+        };
+        RegisterClassW(ref c);
+        return CreateWindowExW(0, className, "", 0x80000000 /* WS_POPUP */, 0, 0, 3000, 2000, IntPtr.Zero, IntPtr.Zero, c.Instance, IntPtr.Zero);
+    }
+
+    // Numbers must not stand still while they are visible.
+    static void FrozenDisplayChecks()
+    {
+        using (var panel = new System.Windows.Forms.Form())
+        {
+            panel.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+            panel.Bounds = new Rectangle(100, 100, 500, 400);
+            foreach (string name in new[] { "VitalsChecksGame", "Progman", "WorkerW" })
+            {
+                IntPtr big = BigWindow(name);
+                Check(big != IntPtr.Zero, "test window " + name);
+                try
+                {
+                    bool desktop = name != "VitalsChecksGame";
+                    Check(MiniPanelForm.WindowHidesPanel(big, panel.Handle) == !desktop,
+                        desktop ? "the desktop lies below the panel, so the panel keeps repainting (" + name + ")"
+                                : "a program over the whole panel still pauses its repainting");
+                }
+                finally { DestroyWindow(big); }
+            }
+        }
+
+        // Alt+F4 while the HUD is being moved sends SC_CLOSE to it. A destroyed HUD made every later refresh fail,
+        // and with it the tray, the taskbar widget, the panel and the overheat alert.
+        var hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var hudSettings = new AppSettings { OverlayEnabled = false };
+        var hud = new OverlayForm(null, hudSettings);
+        try
+        {
+            var close = System.Windows.Forms.Message.Create(hud.Handle, 0x0112, new IntPtr(0xF060), IntPtr.Zero);
+            typeof(OverlayForm).GetMethod("WndProc", hidden).Invoke(hud, new object[] { close });
+            Check(!hud.IsDisposed && hud.IsHandleCreated, "Alt+F4 does not destroy the HUD");
+        }
+        finally { hud.Dispose(); }
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2025,6 +2092,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        FrozenDisplayChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
