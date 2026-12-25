@@ -792,13 +792,26 @@ static class NvidiaHelperChecks
     // Without any request the watch must go on by itself, ping after ping, on many clients at once.
     static void KeepsWatching()
     {
+        KeepsWatching(0);
+        KeepsWatching(400); // started one after the other
+    }
+
+    static void KeepsWatching(int apartMs)
+    {
         var clients = Enumerable.Range(0, 6).Select(i => new NvidiaHelperClient(Info("ok"))).ToArray();
         try
         {
-            foreach (NvidiaHelperClient c in clients) { if (!Ready(c)) { Check(false, "watch: never ready"); return; } typeof(NvidiaHelperClient).GetMethod("Watch").Invoke(c, null); }
+            foreach (NvidiaHelperClient c in clients) { if (!Ready(c)) { Check(false, "watch: never ready"); return; } typeof(NvidiaHelperClient).GetMethod("Watch").Invoke(c, null); Thread.Sleep(apartMs); }
+            // The same 8 s for all: what the first ones sent while the others were still starting does not count.
+            uint[] before = clients.Select(Seq).ToArray();
+            var clock = Stopwatch.StartNew();
             Thread.Sleep(8000);
-            string counts = string.Join(" ", clients.Select(c => Seq(c).ToString()));
-            Check(clients.All(c => Seq(c) >= 20 && Seq(c) <= 30), "watch: a message about every 300 ms (" + counts + " in 8 s)");
+            uint[] after = clients.Select(Seq).ToArray();
+            long ms = clock.ElapsedMilliseconds;
+            uint[] sent = after.Zip(before, (x, y) => x - y).ToArray();
+            string counts = string.Join(" ", sent) + " in " + ms + " ms, " + string.Join(" ", after) + " since their start, " + apartMs + " ms apart";
+            Console.WriteLine("watch: " + counts);
+            Check(sent.All(n => n >= 20 && n <= 30), "watch: a message about every 300 ms (" + counts + ")");
         }
         finally { foreach (NvidiaHelperClient c in clients) c.Dispose(); }
     }
