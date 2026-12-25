@@ -8,14 +8,18 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run unit & virtual hardware regression checks
         shell: pwsh
@@ -24,6 +28,10 @@ jobs:
       - name: Run independent Windows audit
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Independent\Run-Audit.ps1 -Repo .
+
+      - name: Run release workflow checks
+        shell: pwsh
+        run: .\tests\Release\Run-ReleaseChecks.ps1
 
       - name: Build Vitals.exe (release)
         shell: pwsh
