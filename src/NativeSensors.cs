@@ -468,6 +468,20 @@ namespace TempPulse
         }
     }
 
+    // Keeps measured and estimated CPU power out of the same statistics.
+    internal sealed class CpuPowerStatsGate
+    {
+        private bool _known, _estimated;
+
+        internal void Record(SystemSnapshot s, bool available, bool estimated, float watts, long now, long frequency)
+        {
+            if (!_known || estimated != _estimated) s.CpuPowerStats = new RunningStats();
+            _known = true;
+            _estimated = estimated;
+            if (available) s.CpuPowerStats.Record(watts);
+        }
+    }
+
     public sealed class SensorMetric
     {
         private readonly object _sync = new object();
@@ -1083,6 +1097,8 @@ namespace TempPulse
             ReadCpuLoadPercent();
         }
 
+        private readonly CpuPowerStatsGate _cpuPowerStatsGate = new CpuPowerStatsGate();
+
         public void Poll()
         {
             if (_disposed) return;
@@ -1131,12 +1147,9 @@ namespace TempPulse
                 PollFanSpeeds();
 
                 // 3. CPU Clock & Power (RAPL -> HWiNFO -> Afterburner -> estimate)
-                bool wasEstimated = Snapshot.CpuPowerEstimated;
                 ReadCpuClockAndPower();
-                if (wasEstimated != Snapshot.CpuPowerEstimated)
-                    Snapshot.CpuPowerStats = new RunningStats();
-                if (Snapshot.CpuPowerAvailable)
-                    Snapshot.CpuPowerStats.Record(Snapshot.CpuPowerWatts);
+                _cpuPowerStatsGate.Record(Snapshot, Snapshot.CpuPowerAvailable, Snapshot.CpuPowerEstimated, Snapshot.CpuPowerWatts,
+                    Stopwatch.GetTimestamp(), Stopwatch.Frequency);
 
                 // 4. CPU Temperature
                 float cpuTemp;

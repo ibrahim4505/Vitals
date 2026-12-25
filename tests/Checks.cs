@@ -1775,6 +1775,86 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    static int PickCpuFan(params object[] nameAndRpm)
+    {
+        int rank = 0, cpu = -1, gpu = -1;
+        for (int i = 0; i < nameAndRpm.Length; i += 2)
+            Fan.PickSensorFan((string)nameAndRpm[i], "/lpc/nct6798d", (int)nameAndRpm[i + 1], ref rank, ref cpu, ref gpu);
+        return cpu;
+    }
+
+    static void FanNamePowerChecks()
+    {
+        Check(PickCpuFan("Chassis Fan #1", 900, "CPU Fan", 1400) == 1400, "CPU Fan beats Chassis Fan #1");
+        Check(PickCpuFan("CPU Fan", 0, "Chassis Fan #1", 900, "Pump", 2500) == 0, "a stopped CPU fan is not replaced by another fan");
+        Check(PickCpuFan("Chassis Fan #1", 900, "AIO Pump", 2500) == 2500 && PickCpuFan("Fan #1", 900, "Fan #2", 700) == 900 &&
+              PickCpuFan("Fan #2", 700, "Fan #1", 900) == 900, "without a CPU fan: pump, then the first header");
+        Check(PickCpuFan("Rear", 0, "Front", 600) == 600 && PickCpuFan() == -1, "unnamed fans: the first that turns, or none");
+        int r = 0, c = -1, g = -1;
+        Fan.PickSensorFan("GPU Fan", "/gpu-nvidia/0", 1500, ref r, ref c, ref g);
+        Check(c == -1 && g == 1500, "a GPU fan is never the CPU fan");
+
+        var hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var clevo = new Ec(true, "Notebook NH5x_7xDPx", "Notebook");
+        Action<string, object> set = (n, v) => typeof(Ec).GetField(n, hidden).SetValue(clevo, v);
+        set("_scanComplete", false);
+        set("_scanAttempts", 3);
+        typeof(Ec).GetMethod("EndFailedScan", hidden).Invoke(clevo, null);
+        clevo.ResetRateLimit();
+        Check(!clevo.ScanCompleted, "Clevo fans that stood still at the start are looked for again after sleep");
+        using (var held = new System.Threading.Mutex(false))
+        {
+            var taken = new System.Threading.ManualResetEvent(false); var free = new System.Threading.ManualResetEvent(false);
+            var owner = new System.Threading.Thread(() => { held.WaitOne(); taken.Set(); free.WaitOne(); held.ReleaseMutex(); });
+            owner.Start();
+            taken.WaitOne();
+            try
+            {
+                set("_scanComplete", true);
+                set("_mode", Enum.Parse(typeof(Ec).GetField("_mode", hidden).FieldType, "Clevo"));
+                set("_handle", new IntPtr(1));
+                set("_ecMutex", held);
+                set("_cachedCpuRpm", 3000);
+                set("_lastReadTicks", Stopwatch.GetTimestamp() - 60 * Stopwatch.Frequency);
+                bool hasC, hasG; int rpmC, rpmG;
+                clevo.TryReadFans(out hasC, out rpmC, out hasG, out rpmG);
+                Check(!hasC && rpmC == -1, "a fan speed that cannot be read any more is not shown as live");
+            }
+            finally { set("_handle", new IntPtr(-1)); set("_ecMutex", null); free.Set(); owner.Join(); }
+        }
+
+        Check(!NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon PRO W6600M", 8) && !NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon Pro 5500M", 4) &&
+              NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon 780M Graphics", 0.5f) && NativeSensorEngine.IsLikelyIntegratedGpu("AMD Radeon 890M", 0.5f),
+            "Radeon PRO mobile cards are discrete");
+        Check(NativeSensorEngine.FormatShortCpuName("AMD Ryzen 7 8700G w/ Radeon 780M Graphics") == "Ryzen 7 8700G", "short CPU name ends before w/ Radeon");
+        Check(NativeSensorEngine.FormatShortCpuName("AMD Ryzen 5 3400G with Radeon Vega Graphics") == "Ryzen 5 3400G", "short CPU name ends before with Radeon");
+        Check(NativeSensorEngine.FormatShortGpuName("NVIDIA GeForce RTX 4070 Ti SUPER") == "RTX 4070 Ti SUPER", "short GPU name keeps SUPER");
+
+        // Sleep, or one missed HWiNFO read, means one estimated value between measured ones.
+        long f = Stopwatch.Frequency, t = 1000 * f;
+        var snap = new SystemSnapshot { CpuPowerStats = new RunningStats() };
+        var gate = new CpuPowerStatsGate();
+        gate.Record(snap, true, false, 50f, t, f);
+        gate.Record(snap, true, false, 20f, t + f, f);
+        gate.Record(snap, true, true, 90f, t + 2 * f, f);
+        gate.Record(snap, true, false, 30f, t + 3 * f, f);
+        Check(snap.CpuPowerStats.Min == 20f && snap.CpuPowerStats.Max == 50f, "a short estimate does not wipe the measured CPU power statistics");
+        gate.Record(snap, true, true, 90f, t + 4 * f, f);
+        gate.Record(snap, true, true, 80f, t + 10 * f, f);
+        Check(snap.CpuPowerStats.Max == 80f && snap.CpuPowerStats.Min == 80f, "a lasting estimate starts its own statistics");
+        gate.Record(snap, true, false, 25f, t + 11 * f, f);
+        Check(snap.CpuPowerStats.Max == 25f, "measured values never mix with estimated ones");
+        var rapl = (PawnIoRapl)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(PawnIoRapl));
+        typeof(PawnIoRapl).GetField("_lastWatts", hidden).SetValue(rapl, 77f);
+        rapl.ResetEnergyBaseline();
+        Check((float)typeof(PawnIoRapl).GetField("_lastWatts", hidden).GetValue(rapl) < 0f, "watts from before the sleep are not live afterwards");
+
+        var lenovo = (Fan)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Fan));
+        typeof(Fan).GetField("_lenovoFailures", hidden).SetValue(lenovo, 2);
+        lenovo.ResetRateLimit();
+        Check((int)typeof(Fan).GetField("_lenovoFailures", hidden).GetValue(lenovo) == 0, "both Lenovo failure counters start again together");
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2025,6 +2105,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        FanNamePowerChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();

@@ -1354,6 +1354,24 @@ namespace TempPulse
             return NativeSensorEngine.ValidFanRpm(rpm) ? (int)Math.Round(rpm) : -1;
         }
 
+        // One row of the sensor list. The better name wins, whatever the order and even at 0 RPM.
+        internal static void PickSensorFan(string name, string parent, int rpm, ref int cpuRank, ref int cpuRpm, ref int gpuRpm)
+        {
+            Func<string, bool> has = part => name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
+            if (parent.IndexOf("gpu", StringComparison.OrdinalIgnoreCase) >= 0 || has("GPU") || has("VGA"))
+            {
+                if (rpm > gpuRpm) gpuRpm = rpm;
+                return;
+            }
+            int rank = 1;
+            if (has("CPU") || has("AIO") || has("Pump") || has("#1") || has("Fan 1")) rank = 2;
+            if (rank > cpuRank || (rank == cpuRank && cpuRpm == 0 && rpm > 0))
+            {
+                cpuRank = rank;
+                cpuRpm = rpm;
+            }
+        }
+
         private static bool TryReadSensorNamespace(string ns, out int cpuRpm, out int gpuRpm)
         {
             cpuRpm = -1;
@@ -1363,7 +1381,7 @@ namespace TempPulse
                 using (var searcher = new ManagementObjectSearcher(ns, "SELECT Name, Value, Parent FROM Sensor WHERE SensorType='Fan'"))
                 using (var results = searcher.Get())
                 {
-                    int firstFallback = -1;
+                    int cpuRank = 0;
                     foreach (ManagementObject obj in results)
                     {
                         using (obj)
@@ -1375,33 +1393,9 @@ namespace TempPulse
                             catch (ManagementException) { continue; }
                             if (rpm < 0) continue;
 
-                            bool isGpu = parent.IndexOf("gpu", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                         name.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                         name.IndexOf("VGA", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                            if (isGpu)
-                            {
-                                if (rpm > gpuRpm) gpuRpm = rpm;
-                            }
-                            else
-                            {
-                                if (firstFallback < 0 || (firstFallback == 0 && rpm > 0))
-                                    firstFallback = rpm;
-
-                                if (name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("AIO", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("Pump", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("#1", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                    name.IndexOf("Fan 1", StringComparison.OrdinalIgnoreCase) >= 0)
-                                {
-                                    if (cpuRpm < 0 || (cpuRpm == 0 && rpm > 0))
-                                        cpuRpm = rpm;
-                                }
-                            }
+                            PickSensorFan(name, parent, rpm, ref cpuRank, ref cpuRpm, ref gpuRpm);
                         }
                     }
-                    if (cpuRpm < 0 && firstFallback >= 0)
-                        cpuRpm = firstFallback;
                 }
             }
             catch { }
