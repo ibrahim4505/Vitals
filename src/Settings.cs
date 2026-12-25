@@ -1324,6 +1324,11 @@ namespace TempPulse
             return SaveAll(list);
         }
 
+        internal static string SuggestName(string prefix, List<HudProfile> list)
+        {
+            return prefix + ((list != null ? list.Count : 0) + 1);
+        }
+
         public static bool TryDelete(string name, out List<HudProfile> list)
         {
             if (!TryLoad(out list)) return false;

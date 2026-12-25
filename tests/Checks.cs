@@ -1775,6 +1775,65 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    // Settings and HUD profiles must not get lost without a word.
+    static void SettingsLossChecks()
+    {
+        var two = new System.Collections.Generic.List<HudProfile> { new HudProfile { Name = "Profil 2" }, new HudProfile { Name = "PROFIL 3" } };
+        Check(HudProfileStore.SuggestName("Profil ", two) == "Profil 1", "the suggested profile name is not in use");
+        two.Add(new HudProfile { Name = "Profil 1" });
+        Check(HudProfileStore.SuggestName("Profil ", two) == "Profil 4", "the suggestion goes on after the last used number");
+        Check(HudProfileStore.SuggestName("Profil ", null) == "Profil 1", "the first suggested profile name");
+
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VitalsLoss-" + Guid.NewGuid().ToString("N"));
+        string ini = System.IO.Path.Combine(dir, "settings.ini");
+        var culture = System.Threading.Thread.CurrentThread.CurrentUICulture;
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            // Emptied or filled with zeros by a power cut, one save after a good state.
+            foreach (string broken in new[] { "", new string('\0', 300), "\r\n\r\n" })
+            {
+                var good = new AppSettings { WarnThresholdC = 95, English = true };
+                good.SaveTo(ini);
+                good.WarnThresholdC = 96;
+                good.SaveTo(ini);
+                System.IO.File.WriteAllText(ini, broken);
+                var back = AppSettings.LoadFrom(ini, false, true);
+                Check(back.WarnThresholdC == 95 && back.English, "a damaged settings.ini is replaced by the state before the last change");
+                Check(AppSettings.LoadFrom(ini, false, false).WarnThresholdC == 95, "the restored settings are written back");
+                Check(back.SaveTo(ini) && back.SaveTo(ini), "saving works after a restore");
+                System.IO.File.WriteAllText(ini, broken);
+                Check(AppSettings.LoadFrom(ini, false, false).WarnThresholdC == 95, "a damaged file never becomes the backup");
+                foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
+            }
+
+            // No backup yet: defaults, but in the language of Windows.
+            foreach (string lang in new[] { "en-US", "tr-TR" })
+            {
+                System.Threading.Thread.CurrentThread.CurrentUICulture = new System.Globalization.CultureInfo(lang);
+                System.IO.File.WriteAllText(ini, "");
+                Check(AppSettings.LoadFrom(ini, false, false).English == (lang == "en-US"), "an empty settings.ini keeps the language of Windows (" + lang + ")");
+            }
+
+            // Held by another program while Vitals starts.
+            new AppSettings { WarnThresholdC = 97 }.SaveTo(ini);
+            foreach (string f in System.IO.Directory.GetFiles(dir)) if (f != ini) System.IO.File.Delete(f);
+            AppSettings locked;
+            using (new System.IO.FileStream(ini, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                locked = AppSettings.LoadFrom(ini, false, true);
+            Check(locked.WarnThresholdC == new AppSettings().WarnThresholdC, "an unreadable settings.ini without a backup gives defaults");
+            Check(locked.SaveTo(ini) && locked.SaveTo(ini) && locked.SaveTo(ini), "saving works after the lock is gone");
+            bool kept = false;
+            foreach (string f in System.IO.Directory.GetFiles(dir)) kept |= System.IO.File.ReadAllText(f).Contains("WarnThresholdC=97");
+            Check(kept, "settings that could not be read are kept beside the new ones");
+        }
+        finally
+        {
+            System.Threading.Thread.CurrentThread.CurrentUICulture = culture;
+            System.IO.Directory.Delete(dir, true);
+        }
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2025,6 +2084,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        SettingsLossChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();

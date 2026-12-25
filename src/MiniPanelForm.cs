@@ -2525,7 +2525,7 @@ namespace TempPulse
         private void PromptAndSaveHudProfile()
         {
             UiThemePalette th = T;
-            string initial = !string.IsNullOrEmpty(_settings.ActiveHudProfile) ? _settings.ActiveHudProfile : UiText.Get("Profil ") + ((_hudProfiles != null ? _hudProfiles.Count : 0) + 1);
+            string initial = !string.IsNullOrEmpty(_settings.ActiveHudProfile) ? _settings.ActiveHudProfile : HudProfileStore.SuggestName(UiText.Get("Profil "), _hudProfiles);
             using (var dlg = new Form())
             {
                 dlg.Text = UiText.Get("HUD Profilini Kaydet");
