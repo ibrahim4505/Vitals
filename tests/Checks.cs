@@ -1805,6 +1805,11 @@ class Checks
             Check(answer != IntPtr.Zero && exits == 0, "being asked whether Windows may shut down does not close Vitals");
             SendMessageW(panel.Handle, 0x0016 /* WM_ENDSESSION */, IntPtr.Zero, IntPtr.Zero);
             Check(exits == 0 && !panel.IsDisposed, "a cancelled shutdown does not close Vitals");
+            SendMessageW(panel.Handle, 0x0010 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero);
+            Check(exits == 1, "a close request after a cancelled shutdown ends Vitals, not only its panel");
+            exits = 0;
+            panel.Dispose();
+            panel = new MiniPanelForm(null, new AppSettings(), null, null, null, null, () => exits++);
             SendMessageW(panel.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
             SendMessageW(panel.Handle, 0x0016, new IntPtr(1), IntPtr.Zero);
             Check(exits == 1, "a real shutdown closes Vitals");

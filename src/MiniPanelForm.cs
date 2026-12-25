@@ -378,6 +378,8 @@ namespace TempPulse
         private readonly PanelClickGate _clickGate = new PanelClickGate();
         private int _activationTick;
 
+        private bool _askedToShutDown;
+
         protected override void WndProc(ref Message m)
         {
             // Mark the left press in the client area that only brings the panel to the front; guarded buttons ignore it.
@@ -386,7 +388,9 @@ namespace TempPulse
             // Now the shutdown is final. Before this the user can still cancel it.
             if (m.Msg == 0x0016 /* WM_ENDSESSION */ && m.WParam != IntPtr.Zero && !_allowRealClose && _onExitRequested != null)
                 _onExitRequested();
-            base.WndProc(ref m);
+            _askedToShutDown = m.Msg == 0x0011 /* WM_QUERYENDSESSION */;
+            try { base.WndProc(ref m); }
+            finally { _askedToShutDown = false; }
         }
 
         private HitButton FindButton(Point p)
@@ -538,8 +542,10 @@ namespace TempPulse
                     HandleCloseButton();
                     return;
                 }
-                // WindowsShutDown is only the question whether Windows may shut down; see WM_ENDSESSION.
-                if (e.CloseReason == CloseReason.TaskManagerClosing)
+                // While Windows only asks whether it may shut down, nothing ends; see WM_ENDSESSION.
+                // WinForms keeps the reason WindowsShutDown for later close requests when the user cancels.
+                if (e.CloseReason == CloseReason.TaskManagerClosing ||
+                    (e.CloseReason == CloseReason.WindowsShutDown && !_askedToShutDown))
                 {
                     if (_onExitRequested != null) _onExitRequested();
                 }
