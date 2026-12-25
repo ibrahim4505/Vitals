@@ -56,7 +56,7 @@ static class FakeVitals
         int code;
         if (UpdateInstaller.TryRunHelper(args, out code))
         {
-            Log("helper-exit " + code + (UpdateInstaller.TargetRefused ? " refused" : ""));
+            Log("helper-exit " + code + (UpdateInstaller.Refused == "changed" ? " refused" : ""));
             Environment.ExitCode = code;
             return;
         }

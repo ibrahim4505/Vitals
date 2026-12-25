@@ -128,8 +128,8 @@ namespace TempPulse
         internal const int ExitRolledBack = 5;
         internal const int ExitRollbackFailed = 6;
 
-        /// <summary>The installed EXE is missing or not a known version, so this helper started nothing and has to say so.</summary>
-        internal static bool TargetRefused;
+        /// <summary>Not null: this helper opened no Vitals and has to say why. "changed" = missing or not a known version, "busy" = held or blocked.</summary>
+        internal static string Refused;
 
         // Tests interrupt the sequence here. Always null in the product.
         internal static Action<string> StepHook = null;
@@ -437,16 +437,20 @@ namespace TempPulse
 
         /// <summary>
         /// KI-15: this helper may be elevated, so a file someone else put in the place of the EXE would get its rights
-        /// without a UAC prompt. False: the EXE is missing or not one of the known versions and was not started.
+        /// without a UAC prompt. False: the EXE is missing, cannot be read or is not one of the known versions.
         /// </summary>
         private static bool TryLaunch(UpdatePaths p, IUpdateHost host, string args, params string[] known)
         {
             FileStream guard;
             try { guard = OpenTarget(p, host, known); }
-            catch { TargetRefused = true; return false; }
+            catch (Exception ex)
+            {
+                Refused = (ex is IOException && File.Exists(p.Target)) || ex is UnauthorizedAccessException ? "busy" : "changed";
+                return false;
+            }
             using (guard)
             {
-                try { host.Launch(p.Target, args); } catch { }
+                try { host.Launch(p.Target, args); } catch { Refused = "busy"; }
             }
             return true;
         }
@@ -645,10 +649,14 @@ namespace TempPulse
                     return en
                         ? "The new version did not start correctly and the previous version could not be restored.\n\nClose Vitals and run the \"update-backup\" file in the Vitals folder to restore it."
                         : "Yeni sürüm düzgün açılmadı ve önceki sürüm geri yüklenemedi.\n\nGeri yüklemek için Vitals’ı kapatıp Vitals klasöründeki \"update-backup\" dosyasını çalıştır.";
-                case "changed": // shown by the helper itself
+                case "busy": // this and the next one are shown by the helper itself
                     return en
-                        ? "Vitals.exe is missing or was changed by another program, so it was not started.\n\nIf you replaced it yourself, open it normally. Otherwise delete Vitals.exe if it is there and run the \"update-backup\" file in the Vitals folder to restore the previous version."
-                        : "Vitals.exe eksik veya başka bir program tarafından değiştirilmiş, bu yüzden başlatılmadı.\n\nDosyayı kendin değiştirdiysen normal şekilde aç. Değiştirmediysen Vitals.exe duruyorsa sil ve önceki sürümü geri yüklemek için Vitals klasöründeki \"update-backup\" dosyasını çalıştır.";
+                        ? "Vitals could not be opened because another program is holding or blocking Vitals.exe.\n\nWait a moment and open Vitals again."
+                        : "Başka bir program Vitals.exe dosyasını kullandığı veya engellediği için Vitals açılamadı.\n\nBiraz bekleyip Vitals’ı tekrar aç.";
+                case "changed":
+                    return en
+                        ? "Vitals.exe is missing or is not a version this update knows, so it was not started.\n\nIf you installed it yourself, open it normally. Otherwise delete Vitals.exe if it is there and run the \"update-backup\" file in the Vitals folder to restore the previous version."
+                        : "Vitals.exe eksik veya bu güncellemenin tanıdığı bir sürüm değil, bu yüzden başlatılmadı.\n\nDosyayı kendin kurduysan normal şekilde aç. Kurmadıysan Vitals.exe duruyorsa sil ve önceki sürümü geri yüklemek için Vitals klasöründeki \"update-backup\" dosyasını çalıştır.";
                 case "io":
                     return en
                         ? "The update could not be applied because the Vitals files changed or could not be read.\n\nTry updating again."

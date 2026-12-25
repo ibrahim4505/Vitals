@@ -315,9 +315,9 @@ static class UpdaterChecks
 
         UpdatePaths p = Staged();
         var h = new Host { OnParentWait = () => File.WriteAllBytes(p.Target, foreign) };
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         int rc = Apply(p, h);
-        Check(!h.StartedForeign && h.Launches.Count == 0 && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitNotApplied, "KI-15: an EXE changed while the app closes is not started");
+        Check(!h.StartedForeign && h.Launches.Count == 0 && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitNotApplied, "KI-15: an EXE changed while the app closes is not started");
         Check(Is(p.Target, foreign) && Is(p.Backup, Old), "KI-15: it is not overwritten and the backup stays (closing)");
         File.Delete(p.Target);
         Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "KI-15: deleting it and opening the backup restores the old version (closing)");
@@ -325,10 +325,10 @@ static class UpdaterChecks
         p = Staged();
         h = new Host();
         UpdateInstaller.StepHook = s => { if (s == "swapped") File.WriteAllBytes(p.Target, foreign); };
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         rc = Apply(p, h);
         UpdateInstaller.StepHook = null;
-        Check(!h.StartedForeign && h.Launches.Count == 0 && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitRollbackFailed, "KI-15: an EXE changed right after the swap is not started");
+        Check(!h.StartedForeign && h.Launches.Count == 0 && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitRollbackFailed, "KI-15: an EXE changed right after the swap is not started");
         Check(Is(p.Target, foreign) && Is(p.Backup, Old) && File.Exists(p.Journal), "KI-15: backup and journal stay (swapped)");
         File.Delete(p.Target);
         Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "KI-15: deleting it and opening the backup restores the old version (swapped)");
@@ -336,19 +336,19 @@ static class UpdaterChecks
         p = Staged();
         h = new Host { OnLaunch = (e, a) => crash() };
         UpdateInstaller.StepHook = s => { if (s == "launched") File.WriteAllBytes(p.Target, foreign); };
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         rc = Apply(p, h);
         UpdateInstaller.StepHook = null;
-        Check(!h.StartedForeign && h.Launches.Count == 1 && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitRollbackFailed, "KI-15: an EXE changed after the new version crashed is not started");
+        Check(!h.StartedForeign && h.Launches.Count == 1 && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitRollbackFailed, "KI-15: an EXE changed after the new version crashed is not started");
         Check(Is(p.Target, foreign) && Is(p.Backup, Old) && File.Exists(p.Journal), "KI-15: backup and journal stay (crashed)");
 
         p = Staged();
         h = new Host { OnLaunch = (e, a) => crash() };
         UpdateInstaller.StepHook = s => { if (s == "restored") File.WriteAllBytes(p.Target, foreign); };
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         rc = Apply(p, h);
         UpdateInstaller.StepHook = null;
-        Check(!h.StartedForeign && h.Launches.Count == 1 && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitRollbackFailed && Is(p.Backup, Old), "KI-15: an EXE changed right after the restore is not started");
+        Check(!h.StartedForeign && h.Launches.Count == 1 && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitRollbackFailed && Is(p.Backup, Old), "KI-15: an EXE changed right after the restore is not started");
 
         foreach (string journal in new[] { "valid", "damaged", "none" })
         {
@@ -357,11 +357,11 @@ static class UpdaterChecks
             if (journal == "valid") UpdateInstaller.WriteJournal(p, new UpdateJournal { OldSha = OldSha, NewSha = NewSha });
             if (journal == "damaged") File.WriteAllText(p.Journal, "damaged");
             h = new Host();
-            UpdateInstaller.TargetRefused = false;
+            UpdateInstaller.Refused = null;
             rc = UpdateInstaller.RunRecover(p, h);
             Check(!h.StartedForeign && Is(p.Backup, Old), "KI-15: opening the backup never starts an unknown EXE (journal " + journal + ")");
             if (journal == "damaged") Check(rc == UpdateInstaller.ExitRolledBack && Is(p.Target, Old), "KI-15: with a damaged journal it still restores");
-            else Check(UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitNotApplied && h.Launches.Count == 0 && Is(p.Target, foreign), "KI-15: it reports the unknown EXE (journal " + journal + ")");
+            else Check(UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitNotApplied && h.Launches.Count == 0 && Is(p.Target, foreign), "KI-15: it reports the unknown EXE (journal " + journal + ")");
         }
 
         // Restore blocked with a damaged journal: what is installed cannot be identified by its own hash.
@@ -369,17 +369,17 @@ static class UpdaterChecks
         File.WriteAllBytes(p.Target, foreign);
         File.WriteAllText(p.Journal, "damaged");
         h = new Host();
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         using (new FileStream(p.Target, FileMode.Open, FileAccess.Read, FileShare.Read)) rc = UpdateInstaller.RunRecover(p, h);
-        Check(!h.StartedForeign && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitRollbackFailed && Is(p.Backup, Old), "KI-15: a blocked restore with a damaged journal does not start an unknown EXE");
+        Check(!h.StartedForeign && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitRollbackFailed && Is(p.Backup, Old), "KI-15: a blocked restore with a damaged journal does not start an unknown EXE");
 
         p = Staged();
         File.WriteAllBytes(p.Target, foreign);
         UpdateInstaller.WriteJournal(p, new UpdateJournal { OldSha = OldSha, NewSha = NewSha });
         h = new Host();
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         using (UpdateInstaller.AcquireLock(p, 1, null)) rc = UpdateInstaller.RunRecover(p, h);
-        Check(!h.StartedForeign && UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitNotApplied, "KI-15: without the update lock an unknown EXE is not started either");
+        Check(!h.StartedForeign && UpdateInstaller.Refused == "changed" && rc == UpdateInstaller.ExitNotApplied, "KI-15: without the update lock an unknown EXE is not started either");
 
         // The checked bytes are the started bytes: nobody can write in between.
         p = Staged();
@@ -399,18 +399,34 @@ static class UpdaterChecks
         h = new Host();
         h.OnSleep = () => { if (scan != null) { scan.Dispose(); scan = null; } };
         UpdateInstaller.StepHook = s => { if (s == "swapped") scan = new FileStream(p.Target, FileMode.Open, FileAccess.Read, FileShare.None); };
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         rc = Apply(p, h);
         UpdateInstaller.StepHook = null;
-        Check(!UpdateInstaller.TargetRefused && rc == UpdateInstaller.ExitOk && h.Launches.Count == 1 && Is(p.Target, New), "KI-15: a short scanner lock does not stop the new version");
+        Check(UpdateInstaller.Refused == null && rc == UpdateInstaller.ExitOk && h.Launches.Count == 1 && Is(p.Target, New), "KI-15: a short scanner lock does not stop the new version");
         p = Staged();
         UpdateInstaller.StepHook = s => { if (s == "swapped") File.Delete(p.Target); };
         h = new Host();
-        UpdateInstaller.TargetRefused = false;
+        UpdateInstaller.Refused = null;
         rc = Apply(p, h);
         UpdateInstaller.StepHook = null;
         Check(rc == UpdateInstaller.ExitRolledBack && Is(p.Target, Old) && h.Launches.Single() == "Vitals.exe|--update-failed=launch", "KI-15: a new version removed before its start is replaced by the old one");
 
+        // An unchanged EXE that something holds, or that Windows refuses to start: no word about a changed file.
+        p = Staged();
+        h = new Host { ParentExits = false };
+        h.OnParentWait = () => scan = new FileStream(p.Target, FileMode.Open, FileAccess.Read, FileShare.None);
+        UpdateInstaller.Refused = null;
+        rc = Apply(p, h);
+        scan.Dispose();
+        Check(rc == UpdateInstaller.ExitNotApplied && h.Launches.Count == 0 && UpdateInstaller.Refused == "busy" && Is(p.Target, Old), "KI-15: an EXE held by another program is reported as busy, not as changed");
+        p = Staged();
+        h = new Host { OnLaunch = (e, a) => { throw new System.ComponentModel.Win32Exception(5); } };
+        UpdateInstaller.Refused = null;
+        rc = UpdateInstaller.RunRecover(p, h);
+        Check(h.Launches.Count == 1 && UpdateInstaller.Refused == "busy", "KI-15: a known EXE that Windows does not start is reported");
+
+        foreach (bool en in new[] { true, false })
+            Check(UpdateInstaller.FailureMessage("busy", en) != UpdateInstaller.FailureMessage("locked", en) && !UpdateInstaller.FailureMessage("busy", en).Contains("update-backup"), "KI-15: busy has its own message (" + (en ? "en" : "tr") + ")");
         foreach (bool en in new[] { true, false })
             Check(UpdateInstaller.FailureMessage("changed", en).Contains("update-backup") && UpdateInstaller.FailureMessage("changed", en) != UpdateInstaller.FailureMessage("rollback", en),
                 "KI-15: the helper has its own message (" + (en ? "en" : "tr") + ")");
