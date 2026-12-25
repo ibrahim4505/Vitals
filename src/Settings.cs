@@ -563,7 +563,16 @@ namespace TempPulse
                 if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath))
                     return s;
 
-                foreach (string rawLine in File.ReadAllLines(sourcePath))
+                bool fromBackup;
+                string[] lines = ReadSettings(sourcePath, out fromBackup, out s._unreadPath);
+                if (lines == null)
+                {
+                    s.English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "tr";
+                    s.StartWithWindows = IsStartupEnabled();
+                    return s;
+                }
+
+                foreach (string rawLine in lines)
                 {
                     string line = rawLine.Trim();
                     if (line.Length == 0 || line.StartsWith("#")) continue;
@@ -756,7 +765,7 @@ namespace TempPulse
                 s.EnsureAtLeastOneTrayIcon();
 
                 // Upgrade to v4/v5: preserve user HUD & tray preferences on v4->v5 while activating Vitals Studio
-                bool needsSave = migratedFromLegacy;
+                bool needsSave = migratedFromLegacy || (fromBackup && s._unreadPath == null);
                 if (version < 4)
                 {
                     if (version < 3) s.PollIntervalMs = 100;
@@ -789,6 +798,57 @@ namespace TempPulse
             }
             s.StartWithWindows = IsStartupEnabled();
             return s;
+        }
+
+        // Set when settings.ini exists but could not be read: its content must survive the next save.
+        private string _unreadPath;
+
+        // One key=value line is enough. After a power cut the file can be empty or full of zeros.
+        private static bool IsIntact(string[] lines)
+        {
+            bool any = false;
+            foreach (string line in lines)
+            {
+                if (line.IndexOf('\0') >= 0) return false;
+                any |= line.IndexOf('=') > 0;
+            }
+            return any;
+        }
+
+        private static string[] TryReadIntact(string path)
+        {
+            try
+            {
+                string[] lines = File.ReadAllLines(path);
+                return IsIntact(lines) ? lines : null;
+            }
+            catch { return null; }
+        }
+
+        // The settings, else the state before the last change, else null.
+        private static string[] ReadSettings(string path, out bool fromBackup, out string unread)
+        {
+            fromBackup = false;
+            unread = null;
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    string[] lines = File.ReadAllLines(path);
+                    if (IsIntact(lines)) return lines;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt < 4) { System.Threading.Thread.Sleep(50); continue; }
+                    LogError("Settings.Load", ex);
+                    unread = path;
+                    break;
+                }
+            }
+            string[] backup = TryReadIntact(path + ".bak");
+            fromBackup = backup != null;
+            return backup;
         }
 
         public bool Save()
@@ -867,11 +927,22 @@ namespace TempPulse
                     "ShowDeviceName=" + ShowDeviceName + Environment.NewLine +
                     "HudOrder=" + FormatHudOrder() + Environment.NewLine;
 
+                if (_unreadPath == settingsPath && File.Exists(settingsPath))
+                    File.Copy(settingsPath, settingsPath + ".old", true);
+                _unreadPath = null;
+
                 string tmpPath = settingsPath + ".tmp";
-                File.WriteAllText(tmpPath, content);
+                using (var file = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] data = new UTF8Encoding(false).GetBytes(content);
+                    file.Write(data, 0, data.Length);
+                    file.Flush(true); // on the disk before it takes the place of the good file
+                }
                 if (File.Exists(settingsPath))
                 {
-                    try { File.Replace(tmpPath, settingsPath, null); }
+                    // A damaged file must not push out a good backup.
+                    string backup = TryReadIntact(settingsPath) != null ? settingsPath + ".bak" : null;
+                    try { File.Replace(tmpPath, settingsPath, backup); }
                     catch { File.Copy(tmpPath, settingsPath, true); try { File.Delete(tmpPath); } catch { } }
                 }
                 else
@@ -1326,7 +1397,12 @@ namespace TempPulse
 
         internal static string SuggestName(string prefix, List<HudProfile> list)
         {
-            return prefix + ((list != null ? list.Count : 0) + 1);
+            // The first free number: with the count, a deleted profile made the name of an existing one the suggestion.
+            for (int n = 1; ; n++)
+            {
+                string name = prefix + n;
+                if (list == null || !list.Exists(p => p != null && string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))) return name;
+            }
         }
 
         public static bool TryDelete(string name, out List<HudProfile> list)

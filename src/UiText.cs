@@ -101,6 +101,7 @@ namespace TempPulse
             { "Ölçüm yok", "No reading" },
             { "Geçerli bir profil adı girin.", "Enter a valid profile name." },
             { "Profil silinemedi.", "Could not delete the profile." },
+            { "\"{0}\" adlı profil zaten var. Üzerine yazılsın mı?", "A profile named \"{0}\" already exists. Replace it?" },
             { "Profil kaydedilemedi.", "Could not save the profile." },
             { "En fazla 12 profil kaydedebilirsiniz.", "You can save up to 12 profiles." },
             { "Ana Sayfa", "Home" },

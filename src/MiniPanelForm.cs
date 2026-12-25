@@ -2594,6 +2594,12 @@ namespace TempPulse
                         MessageBox.Show(this, UiText.Get("Geçerli bir profil adı girin."), "Vitals PC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
+                    // Saving the active profile again is the normal way to change it. Any other existing name is asked first.
+                    if (!string.Equals(clean, _settings.ActiveHudProfile, StringComparison.OrdinalIgnoreCase) &&
+                        HudProfileStore.LoadAll().Exists(q => string.Equals(q.Name, clean, StringComparison.OrdinalIgnoreCase)) &&
+                        MessageBox.Show(this, string.Format(UiText.Get("\"{0}\" adlı profil zaten var. Üzerine yazılsın mı?"), clean), "Vitals PC",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                        return;
                     HudProfile p = HudProfile.CaptureFrom(clean, _settings);
                     List<HudProfile> updated;
                     bool full;
