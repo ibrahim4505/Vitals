@@ -831,7 +831,7 @@ namespace TempPulse
             {
                 Lines = text.Replace("\r", "").Split('\n');
                 if (text.IndexOf('\0') >= 0) return;
-                bool order = false;
+                int sections = 0;
                 foreach (string line in Lines)
                 {
                     int eq = line.IndexOf('=');
@@ -840,10 +840,11 @@ namespace TempPulse
                     if (!IsKnownKey(key)) continue;
                     Usable = true;
                     if (key == "Version") int.TryParse(line.Substring(eq + 1).Trim(), out Version);
-                    if (key == "HudOrder") order = true;
+                    if (key == "HudOrder") sections = line.Split(',').Length;
                     if (key == "AllowDdr5Mr11Reset") OldFormat = true; // v0.8.5 only
                 }
-                Complete = order && Version > 0;
+                // Version 6 always writes all of them: fewer means a cut inside the last line.
+                Complete = Version > 0 && (Version >= 6 ? sections == DefaultHudOrder.Length : sections > 0);
             }
         }
 
@@ -886,6 +887,12 @@ namespace TempPulse
             {
                 fromBackup = backup != null;
                 return backup != null ? backup.Lines : null;
+            }
+            // Cut off in the first saves after an upgrade: the numbering of the older format does not mix, so all of it counts.
+            if (backup != null && backup.Complete && !file.OldFormat && backup.Version < file.Version)
+            {
+                fromBackup = true;
+                return backup.Lines;
             }
             // An older format may never have had the last line.
             if (backup == null || !backup.Complete || backup.Version != file.Version || file.OldFormat) return file.Lines;

@@ -1828,6 +1828,28 @@ class Checks
                 foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
             }
 
+            // The first save after an upgrade leaves the old format as the backup.
+            new AppSettings { WarnThresholdC = 97 }.SaveTo(ini);
+            string v5 = System.IO.File.ReadAllText(ini).Replace("Version=6", "Version=5");
+            foreach (string cut in new[] { "Version=6\r\nDiagnostics=False\r\n", "junk=x" })
+            {
+                System.IO.File.WriteAllText(ini + ".bak", v5);
+                System.IO.File.WriteAllText(ini, cut);
+                var up = AppSettings.LoadFrom(ini, false, true);
+                Check(up.WarnThresholdC == 97 && up.SaveTo(ini) && up.SaveTo(ini) && System.IO.File.ReadAllText(ini + ".bak").Contains("WarnThresholdC=97"),
+                    "a cut file beside an older backup gives the older settings");
+            }
+            // Cut inside the last line.
+            var order = new AppSettings();
+            order.MoveSection(HudSection.Gpu, -1);
+            order.SaveTo(ini);
+            order.SaveTo(ini);
+            string full = System.IO.File.ReadAllText(ini), wanted = string.Join(",", order.HudOrder);
+            System.IO.File.WriteAllText(ini, full.Substring(0, full.LastIndexOf("HudOrder=") + 10));
+            var cutOrder = AppSettings.LoadFrom(ini, false, true);
+            Check(string.Join(",", cutOrder.HudOrder) == wanted && System.IO.File.ReadAllText(ini + ".bak") == full, "a cut inside the last line keeps the HUD order and the backup");
+            foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f);
+
             // What a user removed or changed by hand stays; only what is missing comes from the backup.
             new AppSettings { WarnThresholdC = 97, HudScalePercent = 150 }.SaveTo(ini);
             new AppSettings { WarnThresholdC = 97, HudScalePercent = 150 }.SaveTo(ini);
