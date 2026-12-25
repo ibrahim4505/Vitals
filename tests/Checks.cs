@@ -1786,7 +1786,9 @@ class Checks
     static void FanNamePowerChecks()
     {
         Check(PickCpuFan("Chassis Fan #1", 900, "CPU Fan", 1400) == 1400, "CPU Fan beats Chassis Fan #1");
-        Check(PickCpuFan("CPU Fan", 0, "Chassis Fan #1", 900, "Pump", 2500) == 0, "a stopped CPU fan is not replaced by another fan");
+        Check(PickCpuFan("CPU Fan", 0, "Chassis Fan #1", 900) == 0, "a stopped CPU fan is not replaced by a case fan");
+        Check(PickCpuFan("CPU Fan", 0, "AIO Pump", 2500) == 2500 && PickCpuFan("AIO Pump", 2500, "CPU Fan", 0) == 2500 &&
+              PickCpuFan("AIO Pump", 2500, "CPU Fan", 1200) == 1200, "water cooling: an empty CPU fan header does not hide the pump");
         Check(PickCpuFan("Chassis Fan #1", 900, "AIO Pump", 2500) == 2500 && PickCpuFan("Fan #1", 900, "Fan #2", 700) == 900 &&
               PickCpuFan("Fan #2", 700, "Fan #1", 900) == 900, "without a CPU fan: pump, then the first header");
         Check(PickCpuFan("Rear", 0, "Front", 600) == 600 && PickCpuFan() == -1, "unnamed fans: the first that turns, or none");

@@ -1368,7 +1368,10 @@ namespace TempPulse
             if (has("CPU")) rank = 4;
             else if (has("AIO") || has("Pump")) rank = 3;
             else if (has("#1") || has("Fan 1")) rank = 2;
-            if (rank > cpuRank || (rank == cpuRank && cpuRpm == 0 && rpm > 0))
+            // With water cooling the CPU fan header is often empty (0 RPM) while the pump turns.
+            bool pumpTurns = rank == 3 && cpuRank == 4 && cpuRpm == 0 && rpm > 0;
+            bool emptyHeader = rank == 4 && cpuRank == 3 && cpuRpm > 0 && rpm == 0;
+            if (pumpTurns || (rank > cpuRank && !emptyHeader) || (rank == cpuRank && cpuRpm == 0 && rpm > 0))
             {
                 cpuRank = rank;
                 cpuRpm = rpm;
