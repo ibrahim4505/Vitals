@@ -6003,8 +6003,8 @@ namespace TempPulse
                     }
                     switch (word = words[w])
                     {
-                        case "NVME": case "SATA": case "ATA": case "SCSI": case "PCIE": case "SSD": case "HDD": case "DRIVE": case "DISK":
-                        case "DEVICE": case "SOLID": case "STATE": case "GEN3": case "GEN4": case "GEN5":
+                        case "NVME": case "SATA": case "ATA": case "SCSI": case "USB": case "PCIE": case "SSD": case "HDD": case "DRIVE": case "DISK":
+                        case "DEVICE": case "SOLID": case "STATE":
                             break;
                         case "WD": case "WDC": case "WESTERN": case "DIGITAL": Vendor.Add("WD"); break;
                         case "TEAM": case "TEAMGROUP": Vendor.Add("TEAM"); break;
@@ -6013,6 +6013,7 @@ namespace TempPulse
                         case "PATRIOT": case "TRANSCEND": case "GIGABYTE": case "ASUS": case "MSI": case "PNY":
                             Vendor.Add(word); break;
                         case "PRO": case "EVO": case "QVO": case "PLUS": case "ULTRA": case "BLACK": case "BLUE": case "GREEN": case "RED": case "GOLD":
+                        case "GEN3": case "GEN4": case "GEN5":
                             Model.Add(word); break;
                         default:
                             Model.Add(word); HasCode = true; break;
@@ -6022,7 +6023,8 @@ namespace TempPulse
 
             public bool Fits(DriveIdentity other)
             {
-                return HasCode && Model.SetEquals(other.Model) &&
+                // "SanDisk SSD PLUS" has no code: then both names have to give the vendor.
+                return (HasCode || (Model.Count > 0 && Vendor.Count > 0 && other.Vendor.Count > 0)) && Model.SetEquals(other.Model) &&
                     (CapacityGb == 0 || other.CapacityGb == 0 || CapacityGb == other.CapacityGb) &&
                     (Vendor.Count == 0 || other.Vendor.Count == 0 || Vendor.Overlaps(other.Vendor));
             }
@@ -6032,8 +6034,12 @@ namespace TempPulse
         internal static int MatchHwInfoDiskSensorIndex(string driveModel, string[] sectionNames)
         {
             if (string.IsNullOrEmpty(driveModel) || sectionNames == null) return -1;
-            var drive = new DriveIdentity(driveModel);
-            int match = -1;
+            return MatchHwInfoDisk(new DriveIdentity(driveModel), HwInfoDisks(sectionNames), sectionNames);
+        }
+
+        private static DriveIdentity[] HwInfoDisks(string[] sectionNames)
+        {
+            var disks = new DriveIdentity[sectionNames.Length];
             for (int s = 0; s < sectionNames.Length; s++)
             {
                 // "S.M.A.R.T.: <model> (<serial>)"
@@ -6042,20 +6048,33 @@ namespace TempPulse
                 if (start >= 0) name = name.Substring(start + 2);
                 int serial = name.IndexOf(" (", StringComparison.Ordinal);
                 if (serial >= 0) name = name.Substring(0, serial);
-                if (!drive.Fits(new DriveIdentity(name))) continue;
-                if (match >= 0) return -1;
-                match = s;
+                disks[s] = new DriveIdentity(name);
             }
-            return match;
+            return disks;
+        }
+
+        private static int MatchHwInfoDisk(DriveIdentity drive, DriveIdentity[] disks, string[] sectionNames)
+        {
+            int smart = -1, other = -1, smarts = 0, others = 0;
+            for (int s = 0; s < disks.Length; s++)
+            {
+                if (!drive.Fits(disks[s])) continue;
+                // One disk can also have a "Drive: " section, so that one counts only without a S.M.A.R.T. section.
+                if (sectionNames[s].StartsWith("S.M.A.R.T.", StringComparison.OrdinalIgnoreCase)) { smart = s; smarts++; }
+                else { other = s; others++; }
+            }
+            return smarts == 1 ? smart : smarts == 0 && others == 1 ? other : -1;
         }
 
         // Two installed drives that fit the same section: it belongs to one of them and nobody can tell which.
         internal static int MatchHwInfoDiskSensorIndex(string driveModel, IList<string> installed, string[] sectionNames)
         {
-            int match = MatchHwInfoDiskSensorIndex(driveModel, sectionNames), claims = 0;
+            if (string.IsNullOrEmpty(driveModel) || sectionNames == null) return -1;
+            DriveIdentity[] disks = HwInfoDisks(sectionNames);
+            int match = MatchHwInfoDisk(new DriveIdentity(driveModel), disks, sectionNames), claims = 0;
             if (match < 0) return -1;
             foreach (string model in installed)
-                if (MatchHwInfoDiskSensorIndex(model, sectionNames) == match) claims++;
+                if (MatchHwInfoDisk(new DriveIdentity(model ?? ""), disks, sectionNames) == match) claims++;
             return claims > 1 ? -1 : match;
         }
         internal static int ClassifyHwInfoDiskTempPriority(string label)

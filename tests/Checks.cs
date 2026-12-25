@@ -1802,6 +1802,10 @@ class Checks
             new object[] { "KINGSTON SNV2S1000G", 0, "KINGSTON SNV2S1000G" }, new object[] { "CT1000MX500SSD1", 0, "Crucial CT1000MX500SSD1" },
             new object[] { "WDC WD10EZEX-08WN4A0", 0, "WDC WD10EZEX-08WN4A0" }, new object[] { "TEAM T253X1240G", 0, "TEAM T253X1240G" },
             new object[] { "WD Blue SN570 500 GB", 0, "WD Blue SN570 500GB" },
+            // A series word is enough when the vendor agrees, too. USB is a bus. The generation is part of the name.
+            new object[] { "SanDisk SSD PLUS 240GB", 0, "SanDisk SSD PLUS 240GB (1234567890)" }, new object[] { "SanDisk SSD PLUS 240GB", -1, "SanDisk SSD PLUS 480GB" },
+            new object[] { "SSD PLUS 240GB", -1, "SanDisk SSD PLUS 240GB" }, new object[] { s860 + " USB Device", 0, s860 }, new object[] { "USB Device", -1, "USB" },
+            new object[] { "AORUS Gen4 SSD 1TB", -1, "AORUS Gen5 SSD 1TB" },
         };
         foreach (object[] c in cases)
         {
@@ -1811,6 +1815,10 @@ class Checks
             Check(got == (int)c[1], "KI-20: \"" + c[0] + "\" in [" + string.Join(" | ", names) + "] is " + c[1] + ", got " + got);
         }
         Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, null) == -1 && NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, new string[0]) == -1, "KI-20: no sections, no match");
+        // HWiNFO can list one disk twice, as "S.M.A.R.T.: " and as "Drive: ".
+        string[] mixed = { "CPU [#0]: Intel Core i5-11400H", "Drive: " + s860 + " (S1)", "S.M.A.R.T.: " + s860 + " (S1)", "GPU [#0]: NVIDIA GeForce RTX 3060", null };
+        Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, mixed) == 2 && NativeSensorEngine.MatchHwInfoDiskSensorIndex(s870, mixed) == -1, "KI-20: the S.M.A.R.T. section wins over the Drive section of the same disk");
+        Check(NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, new[] { "Drive: " + s860 }) == 0 && NativeSensorEngine.MatchHwInfoDiskSensorIndex(s860, new[] { "Drive: " + s860, "Drive: " + s860 }) == -1, "KI-20: a Drive section alone still counts");
         // Two drives, one section: at most one row may show its temperature.
         Func<int, string[], string[], int> two = (d, models, secs) => NativeSensorEngine.MatchHwInfoDiskSensorIndex(models[d], models, secs);
         string[] only860 = { "S.M.A.R.T.: " + s860 }, both = { "S.M.A.R.T.: " + s870, "S.M.A.R.T.: " + s860 };
