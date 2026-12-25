@@ -1896,10 +1896,13 @@ class Checks
                 };
                 Func<ReportState> report = () => (ReportState)get(engine, "_report");
 
+                // No shared GPU values, so HWiNFO is only asked for the CPU fan. It may really be running on this PC.
+                snap.GpuProblemCode = 43;
+                Func<bool> live = () => report().CpuFanSource == "HWiNFO";
                 poll();
-                Check(!snap.CpuFanAvailable && snap.CpuFanRpm == -1 && report().CpuFanSource == null, "a target speed is not a measured fan" + where);
+                Check(live() || (!snap.CpuFanAvailable && snap.CpuFanRpm == -1 && report().CpuFanSource == null), "a target speed is not a measured fan" + where);
                 Check(report().CpuFanTargetRpm == 3200, "the target speed is known to the report" + where);
-                Check((long)get(engine, "_lastHwInfoFanProbeTicks") != 0L, "HWiNFO is asked although a target is known" + where);
+                Check(live() || (long)get(engine, "_lastHwInfoFanProbeTicks") != 0L, "HWiNFO is asked although a target is known" + where);
                 target = 0;
                 poll();
                 Check(report().CpuFanTargetRpm == 0, "a target of 0 clears the old one" + where);
@@ -1907,7 +1910,7 @@ class Checks
                 poll();
                 target = -1;
                 poll();
-                Check(report().CpuFanTargetRpm == 0 && !snap.CpuFanAvailable, "a missing target clears the old one" + where);
+                Check(report().CpuFanTargetRpm == 0 && (live() || !snap.CpuFanAvailable), "a missing target clears the old one" + where);
                 target = 3200;
                 poll();
 
@@ -1942,7 +1945,7 @@ class Checks
                 set(engine, "_laptopEcFan", null);
                 set(engine, "_superIoFan", null);
                 poll();
-                Check(!snap.CpuFanAvailable, "when the measurement ends the target does not take its place" + where);
+                Check(live() || !snap.CpuFanAvailable, "when the measurement ends the target does not take its place" + where);
             }
 
             bool english = UiText.English;
