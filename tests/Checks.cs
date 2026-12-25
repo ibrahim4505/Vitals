@@ -1861,6 +1861,105 @@ class Checks
         Check((int)typeof(Fan).GetField("_lenovoFailures", hidden).GetValue(lenovo) == 0, "both Lenovo failure counters start again together");
     }
 
+    // KI-18: Win32_Fan.DesiredSpeed says how fast the fan should turn. Only the hardware report may show it, as a target.
+    static void FanTargetChecks()
+    {
+        var hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        Action<object, string, object> set = (o, n, v) => o.GetType().GetField(n, hidden).SetValue(o, v);
+        Func<object, string, object> get = (o, n) => o.GetType().GetField(n, hidden).GetValue(o);
+        Func<Type, object> blank = t => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(t);
+        int target = 3200;
+        Fan.Win32FanHook = () => target;
+        try
+        {
+            foreach (bool desktop in new[] { false, true })
+            {
+                string where = desktop ? " (desktop)" : " (laptop)";
+                var fan = (Fan)blank(typeof(Fan));
+                set(fan, "_deviceName", "Other");
+                set(fan, "_backend", Enum.Parse(typeof(Fan).GetField("_backend", hidden).FieldType, "Win32Fan"));
+                set(fan, "_cachedCpuRpm", -1);
+                set(fan, "_cachedGpuRpm", -1);
+                var engine = (NativeSensorEngine)blank(typeof(NativeSensorEngine));
+                var snap = new SystemSnapshot();
+                typeof(NativeSensorEngine).GetField("<Snapshot>k__BackingField", hidden).SetValue(engine, snap);
+                set(engine, "_gpuPoll", Activator.CreateInstance(typeof(NativeSensorEngine).GetField("_gpuPoll", hidden).FieldType));
+                set(engine, "_isDesktop", desktop);
+                set(engine, "_universalFan", fan);
+                foreach (string name in new[] { "_adlFanRpm", "_igclFanRpm", "_adlFanPercent", "_nvmlFanPercent" }) set(engine, name, -1);
+                Action poll = () =>
+                {
+                    set(engine, "_lastFanPollTicks", 0L);
+                    set(fan, "_lastReadTicks", 0L);
+                    set(engine, "_lastHwInfoFanProbeTicks", 0L);
+                    typeof(NativeSensorEngine).GetMethod("PollFanSpeeds", hidden).Invoke(engine, null);
+                };
+                Func<ReportState> report = () => (ReportState)get(engine, "_report");
+
+                poll();
+                Check(!snap.CpuFanAvailable && snap.CpuFanRpm == -1 && report().CpuFanSource == null, "a target speed is not a measured fan" + where);
+                Check(report().CpuFanTargetRpm == 3200, "the target speed is known to the report" + where);
+                Check((long)get(engine, "_lastHwInfoFanProbeTicks") != 0L, "HWiNFO is asked although a target is known" + where);
+                target = 0;
+                poll();
+                Check(report().CpuFanTargetRpm == 0, "a target of 0 clears the old one" + where);
+                target = 3200;
+                poll();
+                target = -1;
+                poll();
+                Check(report().CpuFanTargetRpm == 0 && !snap.CpuFanAvailable, "a missing target clears the old one" + where);
+                target = 3200;
+                poll();
+
+                foreach (int real in new[] { 1450, 0 })
+                {
+                    if (desktop)
+                    {
+                        // The board chip comes first there; a cached fresh value stands for it.
+                        var io = (PawnIoSuperIoFan)blank(typeof(PawnIoSuperIoFan));
+                        set(io, "_scanComplete", true);
+                        set(io, "_handle", new IntPtr(1));
+                        set(io, "_chipKind", Enum.Parse(typeof(PawnIoSuperIoFan).GetField("_chipKind", hidden).FieldType, "Ite"));
+                        set(io, "_preferredOrder", new[] { 0 });
+                        set(io, "_cachedRpm", real);
+                        set(io, "_lastReadTicks", Stopwatch.GetTimestamp());
+                        set(engine, "_superIoFan", io);
+                    }
+                    else
+                    {
+                        var ec = (Ec)blank(typeof(Ec));
+                        set(ec, "_scanComplete", true);
+                        set(ec, "_mode", Enum.Parse(typeof(Ec).GetField("_mode", hidden).FieldType, "Clevo"));
+                        set(ec, "_handle", new IntPtr(1));
+                        set(ec, "_cachedCpuRpm", real);
+                        set(ec, "_cachedGpuRpm", -1);
+                        set(ec, "_lastReadTicks", Stopwatch.GetTimestamp());
+                        set(engine, "_laptopEcFan", ec);
+                    }
+                    poll();
+                    Check(snap.CpuFanAvailable && snap.CpuFanRpm == real && report().CpuFanSource != "Win32_Fan", "the measured " + real + " RPM beats the target 3200" + where);
+                }
+                set(engine, "_laptopEcFan", null);
+                set(engine, "_superIoFan", null);
+                poll();
+                Check(!snap.CpuFanAvailable, "when the measurement ends the target does not take its place" + where);
+            }
+
+            bool english = UiText.English;
+            try
+            {
+                UiText.English = false;
+                string tr = HardwareReport.Format(new SystemSnapshot(), new ReportState { CpuFanTargetRpm = 3200 }, "--");
+                UiText.English = true;
+                string en = HardwareReport.Format(new SystemSnapshot(), new ReportState { CpuFanTargetRpm = 3200 }, "--");
+                Check(tr.Contains("Fan hedefi (Win32_Fan)") && tr.Contains("3200 RPM") && en.Contains("Fan target (Win32_Fan)"), "the report names it a target");
+                Check(!HardwareReport.Format(new SystemSnapshot(), new ReportState(), "--").Contains("Fan target"), "no target, no line");
+            }
+            finally { UiText.English = english; }
+        }
+        finally { Fan.Win32FanHook = null; }
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2111,6 +2210,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        FanTargetChecks();
         FanNamePowerChecks();
         CpuTempSourceChecks();
         UpdateChecks();

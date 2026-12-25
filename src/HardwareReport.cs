@@ -17,6 +17,7 @@ namespace TempPulse
         public int Modules, Slots, PowerState;
         public bool Asus;
         public PawnService Service;
+        public int CpuFanTargetRpm; // 0 = none
         public string CpuFanSource, GpuFanSource, LenovoStatus, MsiStatus, RaplStatus, GpuDiag, SmbusDetail, SuperIoChip;
         public ReportGpu Sources;
     }

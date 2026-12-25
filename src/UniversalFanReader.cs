@@ -1409,11 +1409,22 @@ namespace TempPulse
             return cpuRpm >= 0 || gpuRpm >= 0;
         }
 
+        // Set by tests only: DesiredSpeed, or -1 when Windows gives none.
+        internal static Func<int> Win32FanHook = null;
+
+        // Target speed from Win32_Fan, -1 when unknown. Not a measurement.
+        internal int TargetCpuRpm { get; private set; }
+
         private static bool TryReadWin32Fan(out int cpuRpm)
         {
             cpuRpm = -1;
             try
             {
+                if (Win32FanHook != null)
+                {
+                    cpuRpm = Win32FanHook();
+                    return cpuRpm >= 0;
+                }
                 using (var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT Name, DesiredSpeed FROM Win32_Fan"))
                 using (var results = searcher.Get())
                 {
