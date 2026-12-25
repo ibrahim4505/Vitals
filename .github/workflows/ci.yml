@@ -31,7 +31,7 @@ jobs:
 
       - name: Run release workflow checks
         shell: pwsh
-        run: .\tests\Release\Run-ReleaseChecks.ps1
+        run: .\tests\Packaging\Run-PackagingChecks.ps1
 
       - name: Build Vitals.exe (release)
         shell: pwsh
