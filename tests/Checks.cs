@@ -1775,6 +1775,42 @@ class Checks
               NativeSensorEngine.ShouldRecheckAfterRemoval(T0 + 10000, T0, T0 + 5000, F), "rechecks at most every 5 s");
     }
 
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+
+    static void StartAndExitChecks()
+    {
+        Func<string, bool> exists = p => p == @"C:\Here\Vitals.exe";
+        Check(AppSettings.StartupTargetMissing("\"C:\\Gone\\Vitals.exe\"", exists), "a moved EXE leaves a dead autostart entry");
+        Check(AppSettings.StartupTargetMissing(@"C:\Gone\Vitals.exe", exists), "the same without quotes");
+        Check(!AppSettings.StartupTargetMissing("\"C:\\Here\\Vitals.exe\"", exists), "a working autostart entry stays as it is");
+        Check(!AppSettings.StartupTargetMissing("\"C:\\Here\\Vitals.exe\" --minimized", exists), "arguments do not make an entry dead");
+        Check(!AppSettings.StartupTargetMissing("", exists) && !AppSettings.StartupTargetMissing(null, exists), "autostart that is off stays off");
+        Check(System.IO.File.Exists(AppSettings.ExePath) &&
+              string.Equals(AppSettings.ExePath, System.Reflection.Assembly.GetExecutingAssembly().Location, StringComparison.OrdinalIgnoreCase),
+            "the program knows its own file");
+        string src = System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src");
+        foreach (string file in new[] { "Program.cs", "MiniPanelForm.cs" })
+            foreach (string line in System.IO.File.ReadAllLines(System.IO.Path.Combine(src, file)))
+                Check(!line.Contains("Application.ExecutablePath") || line.Contains("ExtractAssociatedIcon"),
+                    "Application.ExecutablePath turns %20 in a folder name into a space (" + file + ")");
+
+        // Windows asks every program before it shuts down, and the user can still cancel then.
+        int exits = 0;
+        var panel = new MiniPanelForm(new NativeSensorEngine(), new AppSettings(), null, null, null, null, () => exits++);
+        try
+        {
+            IntPtr answer = SendMessageW(panel.Handle, 0x0011 /* WM_QUERYENDSESSION */, IntPtr.Zero, IntPtr.Zero);
+            Check(answer != IntPtr.Zero && exits == 0, "being asked whether Windows may shut down does not close Vitals");
+            SendMessageW(panel.Handle, 0x0016 /* WM_ENDSESSION */, IntPtr.Zero, IntPtr.Zero);
+            Check(exits == 0 && !panel.IsDisposed, "a cancelled shutdown does not close Vitals");
+            SendMessageW(panel.Handle, 0x0011, IntPtr.Zero, IntPtr.Zero);
+            SendMessageW(panel.Handle, 0x0016, new IntPtr(1), IntPtr.Zero);
+            Check(exits == 1, "a real shutdown closes Vitals");
+        }
+        finally { panel.Dispose(); }
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2025,6 +2061,7 @@ class Checks
     static void Main()
     {
         AdminRestartChecks();
+        StartAndExitChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();

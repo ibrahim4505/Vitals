@@ -919,6 +919,16 @@ namespace TempPulse
             }
         }
 
+        internal static string ExePath
+        {
+            get { return System.Windows.Forms.Application.ExecutablePath; }
+        }
+
+        internal static bool StartupTargetMissing(string runValue, Func<string, bool> exists)
+        {
+            return false;
+        }
+
         public static void MigrateLegacyStartup(string exePath)
         {
             if (string.IsNullOrEmpty(exePath)) return;
