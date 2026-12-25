@@ -270,6 +270,26 @@ namespace TempPulse
             }
         }
 
+        private bool _allowRealClose;
+
+        // Alt+F4 while the HUD is being moved only ends the move. Without its window every later refresh would fail.
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (!_allowRealClose && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                SetMoveMode(false);
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        public void ForceClose()
+        {
+            _allowRealClose = true;
+            Close();
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);

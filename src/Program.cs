@@ -1414,7 +1414,7 @@ namespace TempPulse
             _trayRam.Icon.Visible = false;
             _trayFps.Icon.Visible = false;
             _taskbarWidget.Close();
-            _overlay.Close();
+            _overlay.ForceClose();
             _panel.ForceClose();
             ExitThread();
         }

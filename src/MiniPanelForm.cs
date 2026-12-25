@@ -166,6 +166,9 @@ namespace TempPulse
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out WIN_RECT lpRect);
 
@@ -285,6 +288,12 @@ namespace TempPulse
         internal static bool WindowHidesPanel(IntPtr fg, IntPtr panel)
         {
             if (fg == IntPtr.Zero || fg == panel || IsIconic(fg)) return false;
+
+            // After a click on the wallpaper the desktop is the foreground window: as big as the screen, but below the panel.
+            var name = new System.Text.StringBuilder(32);
+            GetClassName(fg, name, name.Capacity);
+            string cls = name.ToString();
+            if (cls == "Progman" || cls == "WorkerW") return false;
 
             WIN_RECT pRect, fgRect;
             if (!GetWindowRect(panel, out pRect) || !GetWindowRect(fg, out fgRect))
