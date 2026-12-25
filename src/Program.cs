@@ -329,7 +329,7 @@ namespace TempPulse
             _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _settings = AppSettings.Load();
             UiText.English = _settings.English;
-            AppSettings.MigrateLegacyStartup(Application.ExecutablePath);
+            AppSettings.MigrateLegacyStartup(AppSettings.ExePath);
             _engine = new NativeSensorEngine(_settings.Ddr5RamWakeMode, _settings.Ddr5RamWakeHostId);
             _fpsTracker = new FpsTracker();
             _sessionTracker = new GameSessionTracker();
@@ -654,7 +654,7 @@ namespace TempPulse
             stWin.Click += (s, e) =>
             {
                 bool next = !_settings.StartWithWindows;
-                if (AppSettings.SetStartupEnabled(next, Application.ExecutablePath))
+                if (AppSettings.SetStartupEnabled(next, AppSettings.ExePath))
                     _settings.StartWithWindows = next;
                 OnSettingsChanged();
             };
@@ -1371,7 +1371,7 @@ namespace TempPulse
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = Application.ExecutablePath,
+                    FileName = AppSettings.ExePath,
                     Arguments = "--restart",
                     UseShellExecute = true,
                     Verb = "runas"

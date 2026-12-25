@@ -383,6 +383,9 @@ namespace TempPulse
             // Mark the left press in the client area that only brings the panel to the front; guarded buttons ignore it.
             if (m.Msg == WM_MOUSEACTIVATE && Form.ActiveForm != this && PanelClickGate.IsLeftClientActivation(m.LParam))
                 _activationTick = PanelClickGate.MarkTick(Environment.TickCount);
+            // Now the shutdown is final. Before this the user can still cancel it.
+            if (m.Msg == 0x0016 /* WM_ENDSESSION */ && m.WParam != IntPtr.Zero && !_allowRealClose && _onExitRequested != null)
+                _onExitRequested();
             base.WndProc(ref m);
         }
 
@@ -535,8 +538,8 @@ namespace TempPulse
                     HandleCloseButton();
                     return;
                 }
-                if (e.CloseReason == CloseReason.WindowsShutDown ||
-                    e.CloseReason == CloseReason.TaskManagerClosing)
+                // WindowsShutDown is only the question whether Windows may shut down; see WM_ENDSESSION.
+                if (e.CloseReason == CloseReason.TaskManagerClosing)
                 {
                     if (_onExitRequested != null) _onExitRequested();
                 }
@@ -2118,7 +2121,7 @@ namespace TempPulse
             DrawToggleRow(g, "set_startup", ix, iw, UiText.Get("Windows ile otomatik başlat"), _settings.StartWithWindows, iy, () =>
             {
                 bool next = !_settings.StartWithWindows;
-                if (AppSettings.SetStartupEnabled(next, Application.ExecutablePath))
+                if (AppSettings.SetStartupEnabled(next, AppSettings.ExePath))
                 {
                     _settings.StartWithWindows = next;
                     _settings.Save();

@@ -1791,13 +1791,14 @@ class Checks
             "the program knows its own file");
         string src = System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT") ?? ".", "src");
         foreach (string file in new[] { "Program.cs", "MiniPanelForm.cs" })
-            foreach (string line in System.IO.File.ReadAllLines(System.IO.Path.Combine(src, file)))
-                Check(!line.Contains("Application.ExecutablePath") || line.Contains("ExtractAssociatedIcon"),
-                    "Application.ExecutablePath turns %20 in a folder name into a space (" + file + ")");
+        {
+            string code = System.IO.File.ReadAllText(System.IO.Path.Combine(src, file)).Replace("ExtractAssociatedIcon(Application.ExecutablePath)", "");
+            Check(!code.Contains("Application.ExecutablePath"), "Application.ExecutablePath turns %20 in a folder name into a space (" + file + ")");
+        }
 
         // Windows asks every program before it shuts down, and the user can still cancel then.
         int exits = 0;
-        var panel = new MiniPanelForm(new NativeSensorEngine(), new AppSettings(), null, null, null, null, () => exits++);
+        var panel = new MiniPanelForm(null, new AppSettings(), null, null, null, null, () => exits++);
         try
         {
             IntPtr answer = SendMessageW(panel.Handle, 0x0011 /* WM_QUERYENDSESSION */, IntPtr.Zero, IntPtr.Zero);

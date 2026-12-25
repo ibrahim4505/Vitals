@@ -921,12 +921,21 @@ namespace TempPulse
 
         internal static string ExePath
         {
-            get { return System.Windows.Forms.Application.ExecutablePath; }
+            // Application.ExecutablePath turns "%20" in a folder name into a space.
+            get
+            {
+                try { using (var self = System.Diagnostics.Process.GetCurrentProcess()) return self.MainModule.FileName; }
+                catch { return System.Windows.Forms.Application.ExecutablePath; }
+            }
         }
 
         internal static bool StartupTargetMissing(string runValue, Func<string, bool> exists)
         {
-            return false;
+            if (string.IsNullOrEmpty(runValue)) return false;
+            string path = runValue.Trim();
+            int end = path.StartsWith("\"") ? path.IndexOf('"', 1) : -1;
+            if (end > 0) path = path.Substring(1, end - 1);
+            return !exists(path);
         }
 
         public static void MigrateLegacyStartup(string exePath)
@@ -939,10 +948,16 @@ namespace TempPulse
                     if (key == null) return;
                     object cur = key.GetValue(AppName);
                     if (cur != null && !string.IsNullOrEmpty(cur.ToString()))
-                        return;
-                    object leg = key.GetValue(LegacyAppName);
-                    if (leg == null || string.IsNullOrEmpty(leg.ToString()))
-                        return;
+                    {
+                        // The EXE was moved or renamed: Windows would start nothing while the switch shows ON.
+                        if (!StartupTargetMissing(cur.ToString(), File.Exists)) return;
+                    }
+                    else
+                    {
+                        object leg = key.GetValue(LegacyAppName);
+                        if (leg == null || string.IsNullOrEmpty(leg.ToString()))
+                            return;
+                    }
                 }
                 SetStartupEnabled(true, exePath);
             }
