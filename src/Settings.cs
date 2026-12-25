@@ -929,25 +929,44 @@ namespace TempPulse
             }
         }
 
-        internal static bool StartupTargetMissing(string runValue, Func<string, bool> exists)
-        {
-            if (string.IsNullOrEmpty(runValue)) return false;
-            string path = runValue.Trim();
-            int end = path.StartsWith("\"") ? path.IndexOf('"', 1) : -1;
-            if (end > 0) path = path.Substring(1, end - 1);
-            return !exists(path);
-        }
-
+        // The repaired Run value, or null when the entry works, is unclear or may only be out of reach for now.
         internal static string RepairStartup(string runValue, string exePath, Func<string, bool> exists, Func<string, bool> rootExists)
         {
-            return StartupTargetMissing(runValue, exists) ? "\"" + exePath + "\"" : null;
+            string value = (runValue ?? "").Trim();
+            string target, rest;
+            if (value.StartsWith("\""))
+            {
+                int end = value.IndexOf('"', 1);
+                if (end < 0) return null;
+                target = value.Substring(1, end - 1);
+                rest = value.Substring(end + 1);
+            }
+            else
+            {
+                // Without quotes Windows tries every part that ends at a space, with and without ".exe".
+                for (int at = value.IndexOf(' '); ; at = value.IndexOf(' ', at + 1))
+                {
+                    string part = at < 0 ? value : value.Substring(0, at);
+                    if (part.Length > 0 && (exists(part) || exists(part + ".exe"))) return null;
+                    if (at < 0) break;
+                }
+                int exe = value.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                if (exe < 0 || (exe + 4 < value.Length && value[exe + 4] != ' ')) return null;
+                target = value.Substring(0, exe + 4);
+                rest = value.Substring(exe + 4);
+            }
+            // Only a full path to an EXE on a drive that is there can be missing for certain.
+            if (!target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || target.Length < 4 || !char.IsLetter(target[0]) ||
+                target[1] != ':' || target[2] != '\\' || target.IndexOf(':', 2) >= 0 ||
+                !rootExists(target.Substring(0, 3)) || exists(target)) return null;
+            return "\"" + exePath + "\"" + rest;
         }
-
         public static void MigrateLegacyStartup(string exePath)
         {
             if (string.IsNullOrEmpty(exePath)) return;
             try
             {
+                string repaired = null;
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegKey, false))
                 {
                     if (key == null) return;
@@ -955,7 +974,8 @@ namespace TempPulse
                     if (cur != null && !string.IsNullOrEmpty(cur.ToString()))
                     {
                         // The EXE was moved or renamed: Windows would start nothing while the switch shows ON.
-                        if (!StartupTargetMissing(cur.ToString(), File.Exists)) return;
+                        repaired = RepairStartup(cur.ToString(), exePath, File.Exists, Directory.Exists);
+                        if (repaired == null) return;
                     }
                     else
                     {
@@ -964,7 +984,10 @@ namespace TempPulse
                             return;
                     }
                 }
-                SetStartupEnabled(true, exePath);
+                if (repaired == null) SetStartupEnabled(true, exePath);
+                else
+                    using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunRegKey, true))
+                        if (key != null) key.SetValue(AppName, repaired);
             }
             catch
             {
