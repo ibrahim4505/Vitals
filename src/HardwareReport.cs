@@ -323,6 +323,8 @@ namespace TempPulse
             // Only reader-controlled labels. No exception messages or WMI payloads.
             row(en ? "Fan source" : "Fan kaynağı", "CPU=" + (cpuFanOk ? info.CpuFanSource ?? "--" : "--") +
                 "  GPU=" + (gpuFanOk ? info.GpuFanSource ?? "--" : "--"));
+            if (info.CpuFanTargetRpm > 0)
+                row(en ? "Fan target (Win32_Fan)" : "Fan hedefi (Win32_Fan)", info.CpuFanTargetRpm + (en ? " RPM, not a measurement" : " RPM, ölçüm değil"));
             if (info.LenovoStatus != null) row("Lenovo WMI", info.LenovoStatus);
             if (info.MsiStatus != null) row("MSI EC", info.MsiStatus);
             if (!string.IsNullOrEmpty(info.SuperIoChip)) row("Super I/O", info.SuperIoChip);

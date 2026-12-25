@@ -252,7 +252,7 @@ namespace TempPulse
                 _deviceName.IndexOf("Cyborg", StringComparison.OrdinalIgnoreCase) < 0 && TryReadWin32Fan(out c))
             {
                 _backend = BackendKind.Win32Fan;
-                _cachedCpuRpm = c;
+                TargetCpuRpm = c;
             }
         }
 
@@ -380,7 +380,8 @@ namespace TempPulse
                     }
                     break;
                 case BackendKind.Win32Fan:
-                    ok = TryReadWin32Fan(out nc);
+                    int target;
+                    TargetCpuRpm = TryReadWin32Fan(out target) ? target : 0;
                     break;
                 case BackendKind.UniwillWmi:
                     ok = TryReadUniwillWmi(out nc, out ng, false);
@@ -1412,7 +1413,7 @@ namespace TempPulse
         // Set by tests only: DesiredSpeed, or -1 when Windows gives none.
         internal static Func<int> Win32FanHook = null;
 
-        // Target speed from Win32_Fan, -1 when unknown. Not a measurement.
+        // How fast Win32_Fan says the CPU fan should turn, 0 when unknown. Not a measurement.
         internal int TargetCpuRpm { get; private set; }
 
         private static bool TryReadWin32Fan(out int cpuRpm)
@@ -1423,7 +1424,7 @@ namespace TempPulse
                 if (Win32FanHook != null)
                 {
                     cpuRpm = Win32FanHook();
-                    return cpuRpm >= 0;
+                    return cpuRpm > 0;
                 }
                 using (var searcher = new ManagementObjectSearcher(@"root\CIMV2", "SELECT Name, DesiredSpeed FROM Win32_Fan"))
                 using (var results = searcher.Get())

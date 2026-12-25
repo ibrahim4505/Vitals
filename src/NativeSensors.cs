@@ -5264,6 +5264,7 @@ namespace TempPulse
             int gpuRpm = -1;
             int gpuPct = -1;
             string cpuSource = null, rpmSource = null, pctSource = null;
+            _report.CpuFanTargetRpm = 0;
 
             // Priority 1: Direct ASUS ATKACPI DSTS fan RPM (ASUS laptops, zero WMI/admin overhead)
             if (_asusFanReader != null && _asusFanReader.IsAvailable)
@@ -5289,6 +5290,7 @@ namespace TempPulse
                         if (cpuRpm < 0 && uniHasCpu && ValidFanRpm(uniCpuRpm)) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
                         if (gpuRpm < 0 && uniHasGpu && ValidFanRpm(uniGpuRpm)) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                     }
+                    _report.CpuFanTargetRpm = _universalFan.TargetCpuRpm;
                 }
 
                 if ((cpuRpm < 0 || gpuRpm < 0) && _laptopEcFan != null && _laptopEcFan.IsActive)
@@ -5340,6 +5342,7 @@ namespace TempPulse
                     if (cpuRpm < 0 && uniHasCpu && ValidFanRpm(uniCpuRpm)) { cpuRpm = uniCpuRpm; cpuSource = _universalFan.SourceLabel; }
                     if (gpuRpm < 0 && uniHasGpu && ValidFanRpm(uniGpuRpm)) { gpuRpm = uniGpuRpm; rpmSource = _universalFan.SourceLabel; }
                 }
+                _report.CpuFanTargetRpm = _universalFan.TargetCpuRpm;
             }
 
             // Priority 4 (GPU %): NVIDIA NVML fan % fallback
