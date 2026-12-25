@@ -534,7 +534,7 @@ namespace TempPulse
             string sourcePath = SettingsPath;
             bool migratedFromLegacy = false;
             // Only the backup is left when Windows stopped between the two renames of a save.
-            if (!File.Exists(sourcePath) && TryReadIntact(sourcePath + ".bak") == null)
+            if (!File.Exists(sourcePath) && TryReadUsable(sourcePath + ".bak") == null)
             {
                 if (File.Exists(LegacySettingsPath))
                 {
@@ -804,24 +804,55 @@ namespace TempPulse
         // Set when settings.ini exists but could not be read: its content must survive the next save.
         private string _unreadPath;
 
-        // One key=value line is enough. After a power cut the file can be empty or full of zeros.
-        private static bool IsIntact(string[] lines)
+        private static HashSet<string> _knownKeys;
+
+        private static bool IsKnownKey(string key)
         {
-            bool any = false;
-            foreach (string line in lines)
+            if (_knownKeys == null)
             {
-                if (line.IndexOf('\0') >= 0) return false;
-                any |= line.IndexOf('=') > 0;
+                var keys = new HashSet<string> { "HudCustomX", "HudCustomY", "AllowDdr5Mr11Reset" };
+                foreach (string line in new AppSettings().BuildContent().Split('\n'))
+                    if (line.IndexOf('=') > 0) keys.Add(line.Substring(0, line.IndexOf('=')));
+                _knownKeys = keys;
             }
-            return any;
+            return _knownKeys.Contains(key);
         }
 
-        private static string[] TryReadIntact(string path)
+        // A settings file as text. After a power cut it can be empty, full of zeros or end in the middle.
+        private sealed class FileState
+        {
+            internal string[] Lines;
+            internal int Version;      // 0 without a version line: the first format, or not ours
+            internal bool OldFormat;
+            internal bool Usable;      // at least one setting of ours
+            internal bool Complete;    // HudOrder is the last line every version since v0.5.3 writes
+
+            internal FileState(string text)
+            {
+                Lines = text.Replace("\r", "").Split('\n');
+                if (text.IndexOf('\0') >= 0) return;
+                bool order = false;
+                foreach (string line in Lines)
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0 || eq == line.Length - 1) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    if (!IsKnownKey(key)) continue;
+                    Usable = true;
+                    if (key == "Version") int.TryParse(line.Substring(eq + 1).Trim(), out Version);
+                    if (key == "HudOrder") order = true;
+                    if (key == "AllowDdr5Mr11Reset") OldFormat = true; // v0.8.5 only
+                }
+                Complete = order && Version > 0;
+            }
+        }
+
+        private static FileState TryReadUsable(string path)
         {
             try
             {
-                string[] lines = File.ReadAllLines(path);
-                return IsIntact(lines) ? lines : null;
+                var file = new FileState(File.ReadAllText(path));
+                return file.Usable ? file : null;
             }
             catch { return null; }
         }
@@ -831,12 +862,12 @@ namespace TempPulse
         {
             fromBackup = false;
             unread = null;
+            FileState file = null;
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    string[] lines = File.ReadAllLines(path);
-                    if (IsIntact(lines)) return lines;
+                    file = new FileState(File.ReadAllText(path));
                     break;
                 }
                 catch (FileNotFoundException) { break; }
@@ -848,27 +879,32 @@ namespace TempPulse
                     break;
                 }
             }
-            string[] backup = TryReadIntact(path + ".bak");
-            fromBackup = backup != null;
-            return backup;
-        }
+            if (file != null && file.Complete) return file.Lines;
 
+            FileState backup = TryReadUsable(path + ".bak");
+            if (file == null || !file.Usable)
+            {
+                fromBackup = backup != null;
+                return backup != null ? backup.Lines : null;
+            }
+            // An older format may never have had the last line.
+            if (backup == null || !backup.Complete || backup.Version != file.Version || file.OldFormat) return file.Lines;
+
+            // Cut off, or lines removed by hand: what is there counts, the backup fills the gaps.
+            // The last line has no line break, so it may be half a value.
+            fromBackup = true;
+            var merged = new List<string>(backup.Lines);
+            for (int i = 0; i < file.Lines.Length - 1; i++) merged.Add(file.Lines[i]);
+            return merged.ToArray();
+        }
         public bool Save()
         {
             return SaveTo(SettingsPath);
         }
 
-        internal bool SaveTo(string settingsPath)
+        private string BuildContent()
         {
-            try
-            {
-                EnsureAtLeastOneHudMetric();
-                EnsureAtLeastOneTrayIcon();
-                string dir = Path.GetDirectoryName(settingsPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
-
-                string content =
+            return
                     "Version=6" + Environment.NewLine +
                     "Diagnostics=" + DiagnosticsEnabled + Environment.NewLine +
                     "Language=" + (English ? "en" : "tr") + Environment.NewLine +
@@ -928,11 +964,23 @@ namespace TempPulse
                     "ShowCpuName=" + ShowCpuName + Environment.NewLine +
                     "ShowDeviceName=" + ShowDeviceName + Environment.NewLine +
                     "HudOrder=" + FormatHudOrder() + Environment.NewLine;
+        }
+
+        internal bool SaveTo(string settingsPath)
+        {
+            try
+            {
+                EnsureAtLeastOneHudMetric();
+                EnsureAtLeastOneTrayIcon();
+                string dir = Path.GetDirectoryName(settingsPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                    Directory.CreateDirectory(dir);
+
+                string content = BuildContent();
 
                 if (_unreadPath == settingsPath && File.Exists(settingsPath))
                     File.Copy(settingsPath, settingsPath + ".old", true);
                 _unreadPath = null;
-
                 string tmpPath = settingsPath + ".tmp";
                 using (var file = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
@@ -942,8 +990,10 @@ namespace TempPulse
                 }
                 if (File.Exists(settingsPath))
                 {
-                    // A damaged file must not push out a good backup.
-                    string backup = TryReadIntact(settingsPath) != null ? settingsPath + ".bak" : null;
+                    // A damaged or cut file must not push out a good backup.
+                    FileState current = TryReadUsable(settingsPath), kept = TryReadUsable(settingsPath + ".bak");
+                    bool worthKeeping = current != null && (current.Complete || kept == null || !kept.Complete);
+                    string backup = worthKeeping ? settingsPath + ".bak" : null;
                     try { File.Replace(tmpPath, settingsPath, backup); }
                     catch { File.Copy(tmpPath, settingsPath, true); try { File.Delete(tmpPath); } catch { } }
                 }
