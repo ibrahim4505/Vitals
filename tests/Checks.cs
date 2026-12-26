@@ -1984,9 +1984,12 @@ class Checks
                 Check(AddProfile(ini, new HudProfile { Name = "C" }) && System.IO.File.Exists(old) && System.IO.File.ReadAllText(old) == oldBad, "an older file with a damaged section line is kept: " + line);
             }
             System.Collections.Generic.List<HudProfile> rest;
-            clear();
-            System.IO.File.WriteAllText(ini, text.Replace(section, "[" + b + "!"));
-            Check(HudProfileStore.TryLoadFrom(ini, out rest) && rest.Count == 1 && rest[0].HudScalePercent == 150, "the values under a damaged section line do not go to the profile before it");
+            foreach (string line in new[] { "[" + b + "!", "!" + b + "]", "[]" })
+            {
+                clear();
+                System.IO.File.WriteAllText(ini, text.Replace(section, line));
+                Check(HudProfileStore.TryLoadFrom(ini, out rest) && rest.Count == 1 && rest[0].HudScalePercent == 150, "the values under a damaged section line do not go to the profile before it: " + line);
+            }
             // What people write by hand is no damage.
             saveBoth();
             System.IO.File.WriteAllText(ini, text.Replace(section, "; note [x\r\n# other]\r\n\r\n  " + section + "  \r\nUnknownKey=[1]\r\n").Replace("HudScalePercent=150", "HudScalePercent = 120"));
