@@ -143,6 +143,7 @@ namespace TempPulse
         }
 
         private static PendingStart _pending;
+        private static PendingStart _failed;     // this process runs a version whose restore failed
         private static long _healthySince;
         private static FileStream _appLock;      // held until this process ends once an update has been handed over
 
@@ -491,7 +492,7 @@ namespace TempPulse
 
         internal static UpdateStartup OnStartup(string exePath, bool allowRollback, Action<UpdatePaths, string> launchHelper)
         {
-            _pending = null;
+            _pending = _failed = null;
             _healthySince = 0;
             try
             {
@@ -518,17 +519,23 @@ namespace TempPulse
                 }
                 // Opened with a failure message while the update is still pending: the restore was blocked. This version has
                 // failed, so neither closing it nor a working UI may confirm it (KI-10).
-                if (!allowRollback) return UpdateStartup.Normal;
                 var pending = new PendingStart { Paths = p, OwnSha = own, Seen = journal };
+                if (!allowRollback)
+                {
+                    if (journal != null && own == journal.NewSha) NoteFailed(_failed = pending);
+                    return UpdateStartup.Normal;
+                }
                 if (journal == null || own != journal.NewSha)
                 {
                     _pending = pending; // damaged journal or a version copied here by hand: ends when healthy
                     return UpdateStartup.Normal;
                 }
-                if (journal.Starts >= MaxUnconfirmedStarts)
+                if (journal.Starts >= MaxUnconfirmedStarts || RestoreBegun(p, journal))
                 {
                     string backup = File.Exists(p.Backup) ? TrySha(p.Backup) : "";
                     if (backup == null) return UpdateStartup.RestoreBlocked;
+                    // Below the limit only the copy tells it, so the copy must have been read.
+                    if (journal.Starts < MaxUnconfirmedStarts && !SameSha(p.Restore, journal.OldSha)) return UpdateStartup.RestoreBlocked;
                     if (backup == journal.OldSha)
                     {
                         // Without the lock the restore has to wait for a later start. No confirmation here either.
@@ -548,6 +555,31 @@ namespace TempPulse
             }
             catch { }
             return UpdateStartup.Normal;
+        }
+
+        /// <summary>
+        /// KI-12: the restore failed and the journal could not be written either. Only a restore makes the copy, and staging an
+        /// update removes an older one, so the old version there beside its backup says the same. A file that cannot be read now counts.
+        /// </summary>
+        private static bool RestoreBegun(UpdatePaths p, UpdateJournal journal)
+        {
+            foreach (string file in new[] { p.Restore, p.Backup })
+            {
+                if (!File.Exists(file)) return false;
+                string sha = TrySha(file);
+                if (sha != null && sha != journal.OldSha) return false;
+            }
+            return true;
+        }
+
+        // The helper said that the restore failed. It may have been unable to write that down, also without a copy.
+        private static void NoteFailed(PendingStart start)
+        {
+            UpdateJournal now;
+            if (!TryReadJournal(start.Paths, out now) || now == null || now.Starts >= RestoreOwed ||
+                now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) return;
+            now.Starts = RestoreOwed;
+            try { WriteJournal(start.Paths, now); } catch { }
         }
 
         private static bool CanLock(UpdatePaths p)
@@ -602,6 +634,7 @@ namespace TempPulse
             PendingStart start = _pending;
             _pending = null;
             if (start != null) Confirm(start); // the files go at the next start
+            if (_failed != null) NoteFailed(_failed);
         }
 
         internal static bool ConfirmPending()
@@ -620,7 +653,7 @@ namespace TempPulse
             bool mine;
             if (now == null || start.Seen == null) mine = now == null && start.Seen == null; // damaged then and now
             else if (now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) mine = false; // a later update
-            else mine = start.OwnSha != now.NewSha || now.Starts <= MaxUnconfirmedStarts; // copied by hand, or not failed
+            else mine = start.OwnSha != now.NewSha || (now.Starts <= MaxUnconfirmedStarts && !RestoreBegun(p, now)); // copied by hand, or not failed
             if (!mine) return false;
             TryDelete(p.Journal);
             return !File.Exists(p.Journal);

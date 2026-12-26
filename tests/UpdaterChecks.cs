@@ -132,6 +132,7 @@ static class UpdaterChecks
             RollbackInterruptions();
             StartCounter();
             BlockedRollback();
+            UnwrittenRollback();
             OtherFiles();
             Messages();
         }
@@ -718,6 +719,128 @@ static class UpdaterChecks
         UpdateInstaller.OnCleanExit();
         Start(q, true, null);
         Check(Eventually(() => Directory.GetFiles(Path.GetDirectoryName(q.Target)).Length == 1) && Is(q.Target, FakePe(9)), "and ends the failed update");
+    }
+
+    static FileStream Hold(string path) { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
+
+    /// <summary>The new version is installed and started once, then a restore fails: the EXE is held, and the first writes of the journal too.</summary>
+    static UpdatePaths FailedRestore(int refusedWrites, bool copy, string at)
+    {
+        UpdatePaths p = Staged();
+        Apply(p, new Host { OnLaunch = (e, a) => new Child() });
+        Start(p, true, null);
+        if (!copy) Directory.CreateDirectory(p.Restore); // no copy can be written
+        // 10 writes with 9 waits, 11 waits for the EXE, 10 writes with 9 waits: 29 waits come before the 20th write.
+        int waits = 0, until = refusedWrites == 20 ? int.MaxValue : copy ? 29 : 18;
+        FileStream journal = Hold(p.Journal);
+        var h = new Host();
+        h.OnSleep = () => { if (++waits == until) journal.Dispose(); };
+        int rc;
+        using (Hold(p.Target)) rc = UpdateInstaller.RunRecover(p, h);
+        journal.Dispose();
+        if (!copy) Directory.Delete(p.Restore);
+        Check(rc == UpdateInstaller.ExitRollbackFailed && waits == (copy ? 29 : 18) && h.Launches.Single() == "Vitals.exe|--update-failed=rollback" &&
+            UpdateInstaller.ReadJournal(p).Starts == (refusedWrites == 20 ? 1 : UpdateInstaller.RestoreOwed) && Is(p.Target, New) && Is(p.Backup, Old) && (copy ? Is(p.Restore, Old) : !File.Exists(p.Restore)),
+            "KI-12 setup: the restore failed and " + refusedWrites + " writes of the journal were refused" + at);
+        return p;
+    }
+
+    static void StayOpen()
+    {
+        UpdateInstaller.OnUiRefreshed();
+        Thread.Sleep(UpdateInstaller.HealthyAfterMs + 100);
+        UpdateInstaller.OnUiRefreshed();
+        Thread.Sleep(700); // the confirmation runs in the background
+    }
+
+    // KI-12: the restore failed and the journal could not say so. The failed version must not confirm itself.
+    static void UnwrittenRollback()
+    {
+        foreach (int refused in new[] { 19, 20 })
+            foreach (bool copy in new[] { true, false })
+                foreach (string use in new[] { "message closed", "journal held all the time", "no message", "by hand" })
+                {
+                    if (!copy && refused == 20 && use != "message closed" && use != "by hand") continue; // nothing on the disk tells it
+                    string at = " (" + refused + " refused, " + (copy ? "copy" : "no copy") + ", " + use + ")";
+                    UpdatePaths p = FailedRestore(refused, copy, at);
+                    if (use == "message closed") { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
+                    if (use == "journal held all the time") using (Hold(p.Journal)) { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
+                    UpdateInstaller.CleanLeftovers(p);
+                    Check(File.Exists(p.Journal) && Is(p.Backup, Old), "KI-12: journal and backup stay" + at);
+                    if (use == "by hand") Check(UpdateInstaller.RunRecover(p, new Host()) == UpdateInstaller.ExitRolledBack, "KI-12: the backup opened by hand restores" + at);
+                    else Check(Start(p, true, new Host()) == UpdateStartup.RollbackStarted, "KI-12: the next normal start asks for the restore" + at);
+                    UpdateInstaller.OnCleanExit();
+                    UpdateInstaller.CleanLeftovers(p);
+                    Check(Is(p.Target, Old), "KI-12: the old version is back" + at);
+                    Start(p, false, null);
+                    Check(OnlyTarget(p), "KI-12: nothing is left after the restore" + at);
+                }
+
+        // The journal becomes free only while the version with the message is open.
+        UpdatePaths q = FailedRestore(20, false, " (free at the end)");
+        using (Hold(q.Journal)) Start(q, false, null);
+        UpdateInstaller.OnCleanExit();
+        Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "KI-12: closing the version with the message still notes the failed restore");
+
+        // Restored by hand meanwhile: the version with the message must not bring the journal back.
+        q = FailedRestore(20, true, " (restored meanwhile)");
+        using (Hold(q.Journal)) Start(q, false, null);
+        UpdateInstaller.RunRecover(q, new Host());
+        UpdateInstaller.OnCleanExit();
+        Check(Is(q.Target, Old) && !File.Exists(q.Journal), "KI-12: a finished restore is not noted as failed");
+
+        // An instance that was already open when the restore failed: neither closing it nor its working UI confirms.
+        foreach (bool closed in new[] { true, false })
+        {
+            q = Staged();
+            Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+            Start(q, true, null);
+            File.WriteAllBytes(q.Restore, Old);
+            if (closed) UpdateInstaller.OnCleanExit(); else StayOpen();
+            UpdateInstaller.CleanLeftovers(q);
+            Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-12: an open instance does not confirm after a failed restore (" + (closed ? "closed" : "used for more than 10 s") + ")");
+        }
+
+        // Only a copy that is the old version of this update, beside a good backup, asks for a restore.
+        foreach (string file in new[] { "foreign copy", "cut copy", "empty copy", "copy of the new version", "foreign backup", "no backup" })
+        {
+            q = Staged();
+            Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+            File.WriteAllBytes(q.Restore, file == "foreign copy" ? FakePe(9) : file == "cut copy" ? Old.Take(1000).ToArray() : file == "empty copy" ? new byte[0] : file == "copy of the new version" ? New : Old);
+            if (file == "foreign backup") File.WriteAllBytes(q.Backup, FakePe(9));
+            if (file == "no backup") File.Delete(q.Backup);
+            Check(Start(q, true, null) == UpdateStartup.Normal && UpdateInstaller.ReadJournal(q).Starts == 1 && Is(q.Target, New), "KI-12: no restore because of a " + file);
+            UpdateInstaller.OnCleanExit();
+            Check(!File.Exists(q.Journal), "KI-12: the new version can still confirm itself with a " + file);
+        }
+
+        // Held for a moment: decide nothing, and start no restore because of a file that was not read.
+        foreach (bool good in new[] { true, false })
+        {
+            q = Staged();
+            Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+            Start(q, true, null);
+            File.WriteAllBytes(q.Restore, good ? Old : FakePe(9));
+            using (new FileStream(q.Restore, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                UpdateInstaller.OnCleanExit();
+                Check(File.Exists(q.Journal), "KI-12: an unreadable copy confirms nothing");
+                Check(Start(q, true, null) == UpdateStartup.RestoreBlocked, "KI-12: an unreadable copy starts no restore");
+                UpdateInstaller.OnCleanExit();
+            }
+            Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-12: journal and backup stay while the copy is unreadable");
+            if (good) Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "KI-12: the restore follows once the copy is readable");
+            else Check(Start(q, true, null) == UpdateStartup.Normal && Is(q.Target, New), "KI-12: a foreign copy that is readable again does not matter");
+        }
+
+        // Held from the beginning is another case: nothing is written and nothing is tried.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        Start(q, true, null);
+        var never = new Host();
+        using (new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check(UpdateInstaller.RunRecover(q, never) == UpdateInstaller.ExitNotApplied && never.Launches.Count == 0, "KI-12: an EXE that cannot be read stops the restore before it begins");
+        Check(UpdateInstaller.ReadJournal(q).Starts == 1 && !File.Exists(q.JournalTemp) && !File.Exists(q.Restore) && Is(q.Backup, Old), "KI-12: and leaves the files as they were");
     }
 
     static void OtherFiles()
