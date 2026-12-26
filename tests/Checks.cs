@@ -2208,6 +2208,7 @@ class Checks
         Check(UpdateChecker.VerifySha256(sampleBytes, sampleHash), "verify sha256 match");
         Check(!UpdateChecker.VerifySha256(System.Text.Encoding.ASCII.GetBytes("tampered"), sampleHash), "verify sha256 mismatch");
         UpdaterChecks.Run(Check);
+        SignedReleaseChecks.Run(Check);
         Check(!UpdateChecker.IsNewerVersion("0.6.0", "git-abc", "not-a-version"), "invalid version tag rejected");
         Version dummyVer;
         Check(!UpdateChecker.TryParseLooseVersion("not-a-version", out dummyVer) && UpdateChecker.TryParseLooseVersion("v0.6.1", out dummyVer), "version tag parser strict");
