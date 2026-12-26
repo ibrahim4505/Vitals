@@ -304,6 +304,59 @@ class Checks
         }
     }
 
+    // KI-21: the temperature needs a complete page with a correct checksum, with or without a known wear profile.
+    static void AtaTemperatureChecks()
+    {
+        foreach (int start in new[] { 16, 48 })
+            foreach (string model in new[] { "CT500MX500SSD1", "Generic Unknown SATA SSD" })
+            {
+                SataWearProfile profile = DiskHealth.DetectSataProfile(model);
+                bool known = profile != SataWearProfile.None;
+                string at = " (" + start + ", " + profile + ")";
+                var page = new byte[start + 512];
+                int wear = start + 2, temp = wear + 12 * 29; // the last of the 30 attributes
+                page[wear] = 202; page[wear + 3] = 97; page[wear + 5] = 3;
+                page[temp] = 194; page[temp + 5] = 37;
+                Action seal = () => { int sum = 0; page[start + 511] = 0; for (int i = start; i < page.Length; i++) sum += page[i]; page[start + 511] = (byte)(256 - (sum & 255)); };
+                Func<uint, string> read = count =>
+                {
+                    float c;
+                    var h = new DiskHealth();
+                    bool ok = NativeSensorEngine.DecodeAta(page, start, count, profile, ref h, out c);
+                    return ok + " " + c + " " + h.Available;
+                };
+                uint all = (uint)page.Length;
+                seal();
+                Check(read(all) == "True 37 " + known, "ATA 194" + at);
+                foreach (uint count in new[] { 0u, (uint)start, (uint)start + 361, (uint)start + 362, (uint)start + 364, all - 1, all + 1 })
+                    Check(read(count) == "False 0 False", "ATA page of " + count + " bytes gives nothing" + at);
+                page[temp + 5] = 87;
+                Check(read(all) == "False 0 False", "ATA wrong checksum gives no temperature" + at);
+                var kept = new DiskHealth(12, 0, DiskHealthSource.SataSmart202);
+                float none;
+                Check(!NativeSensorEngine.DecodeAta(page, start, all, profile, ref kept, out none) && kept.Remaining == 88, "ATA wrong checksum leaves the health alone" + at);
+                page[temp + 5] = 37;
+                Check(NativeSensorEngine.DecodeAta(page, start, all, profile, ref kept, out none) && kept.Remaining == 88, "ATA health that is known already is not replaced" + at);
+                page[start + 500] ^= 1;
+                Check(read(all) == "False 0 False", "ATA one wrong bit outside the attributes" + at);
+                page[start + 500] ^= 1;
+                page[temp] = 190; seal();
+                Check(read(all) == "True 37 " + known, "ATA 190 alone" + at);
+                page[temp] = 194; page[wear + 12] = 190; page[wear + 17] = 60; seal();
+                Check(read(all) == "True 37 " + known, "ATA 194 before 190" + at);
+                foreach (byte odd in new byte[] { 0, 120, 255 })
+                {
+                    page[temp + 5] = odd; page[wear + 12] = 0; seal();
+                    Check(read(all) == "False 0 " + known, "ATA temperature " + odd + " is none, the health stays" + at);
+                }
+                Array.Clear(page, 0, page.Length);
+                Check(read(all) == "False 0 False", "ATA empty page" + at);
+            }
+        // No second way to read an ATA temperature without the check above.
+        string src = System.IO.File.ReadAllText(System.IO.Path.Combine(Environment.GetEnvironmentVariable("VITALS_REPO_ROOT"), "src", "NativeSensors.cs"));
+        Check(src.Split(new[] { "0xC2)" }, StringSplitOptions.None).Length == 2 && src.Split(new[] { "return DecodeAta(" }, StringSplitOptions.None).Length == 3, "both ATA ways use the same check");
+    }
+
     static void FallbackChecks()
     {
         var samples = new RamSamples();
@@ -2083,6 +2136,7 @@ class Checks
         UpdateChecks();
         StudioChecks();
         DiskHealthChecks();
+        AtaTemperatureChecks();
         SensorGuardChecks();
         ClevoDetectionChecks();
         CpuPowerProfileChecks();

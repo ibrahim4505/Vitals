@@ -303,13 +303,18 @@ namespace TempPulse
             return Ata(data, start, returned, SataWearProfile.CrucialMx500_202);
         }
 
-        internal static DiskHealth Ata(byte[] data, int start, uint returned, SataWearProfile profile)
+        // All 512 bytes arrived and their sum is 0.
+        internal static bool IsAtaPage(byte[] data, int start, uint returned)
         {
-            if (profile == SataWearProfile.None || data == null || start < 0 || returned > data.Length || (long)start + 512 > returned)
-                return new DiskHealth();
+            if (data == null || start < 0 || returned > data.Length || (long)start + 512 > returned) return false;
             int sum = 0;
             for (int i = 0; i < 512; i++) sum += data[start + i];
-            if ((sum & 255) != 0) return new DiskHealth();
+            return (sum & 255) == 0;
+        }
+
+        internal static DiskHealth Ata(byte[] data, int start, uint returned, SataWearProfile profile)
+        {
+            if (profile == SataWearProfile.None || !IsAtaPage(data, start, returned)) return new DiskHealth();
 
             byte targetId = profile == SataWearProfile.CrucialMx500_202 ? (byte)202
                 : profile == SataWearProfile.Samsung_177 ? (byte)177
@@ -5890,34 +5895,7 @@ namespace TempPulse
             uint returned;
             if (!DeviceIoControlBytes(hDevice, SMART_RCV_DRIVE_DATA, inBuf, (uint)inBuf.Length, outBuf, (uint)outBuf.Length, out returned, IntPtr.Zero))
                 return false;
-            if (returned < 380)
-                return false;
-
-            if (sataProfile != SataWearProfile.None && !health.Available) health = DiskHealth.Ata(outBuf, 16, returned, sataProfile);
-            int fallbackTemp = -1;
-            // 30 SMART attributes starting at offset 18 (16B header + 2B version), 12 bytes per attribute
-            for (int i = 0; i < 30; i++)
-            {
-                int off = 18 + i * 12;
-                if (off + 7 > (int)returned) break;
-                byte id = outBuf[off];
-                byte rawTemp = outBuf[off + 5];
-                if (id == 0xC2 && rawTemp > 0 && rawTemp < 120) // 194 = Temperature
-                {
-                    tempC = rawTemp;
-                    return true;
-                }
-                if (id == 0xBE && rawTemp > 0 && rawTemp < 120 && fallbackTemp < 0) // 190 = Airflow Temperature
-                {
-                    fallbackTemp = rawTemp;
-                }
-            }
-            if (fallbackTemp > 0)
-            {
-                tempC = fallbackTemp;
-                return true;
-            }
-            return false;
+            return DecodeAta(outBuf, 16, returned, sataProfile, ref health, out tempC); // 16 bytes of driver header first
         }
 
         private static bool TryReadAtaPassThroughTemp(IntPtr hDevice, out float tempC, SataWearProfile sataProfile, ref DiskHealth health)
@@ -5948,34 +5926,28 @@ namespace TempPulse
             uint returned;
             if (!DeviceIoControlBytes(hDevice, IOCTL_ATA_PASS_THROUGH, buf, (uint)buf.Length, buf, (uint)buf.Length, out returned, IntPtr.Zero))
                 return false;
-            if (returned < (uint)(headerLen + 362))
-                return false;
+            return DecodeAta(buf, headerLen, returned, sataProfile, ref health, out tempC);
+        }
 
-            if (sataProfile != SataWearProfile.None && !health.Available) health = DiskHealth.Ata(buf, headerLen, returned, sataProfile);
-            int fallbackTemp = -1;
-            // 30 SMART attributes start at offset headerLen + 2, 12 bytes per attribute
-            for (int i = 0; i < 30; i++)
+        // Both ATA ways end here. A page that is cut off or has a wrong checksum gives nothing (KI-21): the next source is asked.
+        internal static bool DecodeAta(byte[] data, int start, uint returned, SataWearProfile sataProfile, ref DiskHealth health, out float tempC)
+        {
+            tempC = 0f;
+            if (!DiskHealth.IsAtaPage(data, start, returned)) return false;
+            if (!health.Available) health = DiskHealth.Ata(data, start, returned, sataProfile);
+            // 30 SMART attributes after a 2B version, 12 bytes per attribute
+            for (int off = start + 2; off < start + 362; off += 12)
             {
-                int off = headerLen + 2 + i * 12;
-                if (off + 7 > (int)returned) break;
-                byte id = buf[off];
-                byte rawTemp = buf[off + 5];
-                if (id == 0xC2 && rawTemp > 0 && rawTemp < 120)
+                byte rawTemp = data[off + 5];
+                if (rawTemp == 0 || rawTemp >= 120) continue;
+                if (data[off] == 0xC2) // 194 = Temperature
                 {
                     tempC = rawTemp;
                     return true;
                 }
-                if (id == 0xBE && rawTemp > 0 && rawTemp < 120 && fallbackTemp < 0) // 190 = Airflow Temperature
-                {
-                    fallbackTemp = rawTemp;
-                }
+                if (data[off] == 0xBE && tempC == 0f) tempC = rawTemp; // 190 = Airflow Temperature
             }
-            if (fallbackTemp > 0)
-            {
-                tempC = fallbackTemp;
-                return true;
-            }
-            return false;
+            return tempC > 0f;
         }
 
         // A drive name split into what identifies the model and what does not.
