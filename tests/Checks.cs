@@ -1961,6 +1961,37 @@ class Checks
                 Check(ProfileNames(ini) == a + "," + b + ",C", "damaged again after the restore: " + d.Key);
             }
 
+            // T-53: a damaged section line between a good first and last line. Its profile must not disappear from the backup too.
+            string section = "[" + b + "]";
+            foreach (string line in new[] { "[" + b + "!", "!" + b + "]", "{" + b + "}", "[" + b, b, "[]", "[" + b + "=", "[" + b + "]x=1" })
+            {
+                string bad = text.Replace(section, line);
+                saveBoth();
+                System.IO.File.WriteAllBytes(bak, good);
+                System.IO.File.WriteAllText(ini, bad);
+                Check(ProfileNames(ini) == a + "," + b, "a damaged section line gives the backup: " + line);
+                Check(AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == a + "," + b + ",C" && System.IO.File.ReadAllText(bak).Contains(section) &&
+                    System.IO.File.Exists(old) && System.IO.File.ReadAllText(old) == bad, "saving after a damaged section line keeps all profiles: " + line);
+                // The same damage in the backup and in a file of an older version, where nothing can restore it.
+                clear();
+                System.IO.File.WriteAllText(ini, bad);
+                System.IO.File.WriteAllText(bak, bad);
+                Check(AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == a + ",C" && System.IO.File.Exists(old) && System.IO.File.ReadAllText(old) == bad &&
+                    System.IO.File.Exists(bak + ".old"), "both with a damaged section line: the good profile stays and both files are kept: " + line);
+                clear();
+                string oldBad = bad.Substring(bad.IndexOf('[')).Replace("# end\r\n", "");
+                System.IO.File.WriteAllText(ini, oldBad);
+                Check(AddProfile(ini, new HudProfile { Name = "C" }) && System.IO.File.Exists(old) && System.IO.File.ReadAllText(old) == oldBad, "an older file with a damaged section line is kept: " + line);
+            }
+            System.Collections.Generic.List<HudProfile> rest;
+            clear();
+            System.IO.File.WriteAllText(ini, text.Replace(section, "[" + b + "!"));
+            Check(HudProfileStore.TryLoadFrom(ini, out rest) && rest.Count == 1 && rest[0].HudScalePercent == 150, "the values under a damaged section line do not go to the profile before it");
+            // What people write by hand is no damage.
+            saveBoth();
+            System.IO.File.WriteAllText(ini, text.Replace(section, "; note [x\r\n# other]\r\n\r\n  " + section + "  \r\nUnknownKey=[1]\r\n").Replace("HudScalePercent=150", "HudScalePercent = 120"));
+            Check(HudProfileStore.TryLoadFrom(ini, out rest) && rest.Count == 2 && rest[0].HudScalePercent == 120, "comments, spaces and unknown keys by hand are no damage");
+
             // Every possible cut, not only the chosen ones.
             saveBoth();
             int wrong = 0, cuts = 0;

@@ -1284,10 +1284,26 @@ namespace TempPulse
             string[] lines = text.TrimEnd().Split('\n');
             string last = lines[lines.Length - 1];
             bool flag;
-            if (text.IndexOf('\0') >= 0) return text;
+            if (text.IndexOf('\0') >= 0 || Array.Exists(lines, IsDamaged)) return text;
             if (lines[0].Trim() == FirstLine) whole = Array.Exists(lines, l => l.Trim() == LastLine);
             else whole = last.StartsWith("ShowDeviceName=") && bool.TryParse(last.Substring(15), out flag); // v0.5.0 to v0.9.1
             return text;
+        }
+
+        // Neither blank, a comment, "[name]" nor "key=value": a damaged section line would take its whole profile with it.
+        private static bool IsDamaged(string raw)
+        {
+            string line = raw.Trim(), name;
+            if (line.Length == 0 || line[0] == '#' || line[0] == ';') return false;
+            return IsSection(line, out name) ? name.Length == 0 : line.IndexOf('=') <= 0;
+        }
+
+        // An empty name: a section line that cannot be used.
+        private static bool IsSection(string line, out string name)
+        {
+            bool open = line.StartsWith("["), close = line.EndsWith("]") && (open || line.IndexOf('=') < 0);
+            name = open && close ? SanitizeName(line) : "";
+            return open || close;
         }
 
         // The file when it is whole, else the backup, else what is left of either.
@@ -1314,9 +1330,9 @@ namespace TempPulse
                     if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";"))
                         continue;
 
-                    if (line.StartsWith("[") && line.EndsWith("]"))
+                    string name;
+                    if (IsSection(line, out name))
                     {
-                        string name = SanitizeName(line.Substring(1, line.Length - 2));
                         if (name.Length > 0)
                         {
                             cur = new HudProfile { Name = name };
