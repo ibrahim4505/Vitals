@@ -1894,6 +1894,191 @@ class Checks
         }
     }
 
+    // KI-25: the profiles the user saved survive a damaged file, and a deleted one does not come back.
+    static string ProfileNames(string ini)
+    {
+        System.Collections.Generic.List<HudProfile> list;
+        return HudProfileStore.TryLoadFrom(ini, out list) ? string.Join(",", list.ConvertAll(p => p.Name)) : "refused";
+    }
+
+    static bool AddProfile(string ini, HudProfile profile)
+    {
+        System.Collections.Generic.List<HudProfile> list;
+        if (!HudProfileStore.TryLoadFrom(ini, out list)) return false;
+        list.Add(profile);
+        return HudProfileStore.SaveAllTo(ini, list);
+    }
+
+    static void HudProfileLossChecks()
+    {
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "VitalsProfiles-" + Guid.NewGuid().ToString("N"));
+        string ini = System.IO.Path.Combine(dir, "hud_profiles.ini"), bak = ini + ".bak", old = ini + ".old";
+        const string a = "İğne Şarjı 🎮", b = "Çöğüş";
+        var none = new System.Collections.Generic.List<HudProfile>();
+        Action clear = () => { foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.Delete(f); };
+        Action saveBoth = () =>
+        {
+            clear();
+            var s = new AppSettings { HudScalePercent = 150, HudBgOpacityPercent = 40, ShowGpuHotSpot = true, HudCustomX = -1200, HudCustomY = 35 };
+            s.MoveSection(HudSection.Gpu, -1);
+            AddProfile(ini, HudProfile.CaptureFrom(a, s));
+            AddProfile(ini, HudProfile.CaptureFrom(b, new AppSettings()));
+        };
+        try
+        {
+            Check(ProfileNames(ini) == "", "first start: no profiles and no error");
+            System.IO.Directory.CreateDirectory(dir);
+            Check(ProfileNames(ini) == "" && System.IO.Directory.GetFiles(dir).Length == 0, "looking for profiles writes nothing");
+            Check(AddProfile(ini, new HudProfile { Name = a }) && System.IO.File.Exists(bak), "the first profile has a backup at once");
+
+            saveBoth();
+            byte[] good = System.IO.File.ReadAllBytes(ini);
+            string text = System.IO.File.ReadAllText(ini);
+            Check(ProfileNames(ini) == a + "," + b, "both profiles are saved");
+            var damaged = new System.Collections.Generic.Dictionary<string, byte[]>();
+            var utf8 = new System.Text.UTF8Encoding(true);
+            damaged["empty"] = new byte[0];
+            damaged["only a byte order mark"] = utf8.GetPreamble();
+            damaged["zeros"] = new byte[good.Length];
+            damaged["junk"] = utf8.GetBytes("junk=x");
+            damaged["not UTF-8"] = new byte[] { (byte)'[', (byte)'A', (byte)']', 10, 0xFF, 0xFE, 0xFD };
+            damaged["only a name"] = utf8.GetBytes("[" + a + "]\r\n");
+            damaged["cut before the second profile"] = utf8.GetBytes(text.Substring(0, text.IndexOf("[" + b + "]")));
+            damaged["cut in the second name"] = utf8.GetBytes(text.Substring(0, text.IndexOf("[" + b + "]") + 3));
+            damaged["cut in the last value"] = utf8.GetBytes(text.Substring(0, text.LastIndexOf("ShowDeviceName=") + 17));
+            byte[] hole = (byte[])good.Clone();
+            Array.Clear(hole, good.Length / 2, 64);
+            damaged["zeros in the middle"] = hole;
+            foreach (var d in damaged)
+            {
+                saveBoth();
+                System.IO.File.WriteAllBytes(bak, good); // the same start for a version without a backup
+                System.IO.File.WriteAllBytes(ini, d.Value);
+                Check(ProfileNames(ini) == a + "," + b, "a damaged profile file gives the saved profiles: " + d.Key);
+                Check(System.Linq.Enumerable.SequenceEqual(System.IO.File.ReadAllBytes(bak), good), "loading leaves the backup alone: " + d.Key);
+                Check(AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == a + "," + b + ",C", "saving after a restore keeps all profiles: " + d.Key);
+                System.IO.File.WriteAllBytes(ini, d.Value);
+                Check(ProfileNames(ini) == a + "," + b + ",C", "damaged again after the restore: " + d.Key);
+            }
+
+            // Every possible cut, not only the chosen ones.
+            saveBoth();
+            int wrong = 0, cuts = 0;
+            for (int n = 0; n < good.Length; n += 7)
+            {
+                System.IO.File.WriteAllBytes(bak, good);
+                byte[] part = new byte[n];
+                Array.Copy(good, part, n);
+                System.IO.File.WriteAllBytes(ini, part);
+                cuts++;
+                if (ProfileNames(ini) != a + "," + b) wrong++;
+            }
+            Check(wrong == 0, "a file cut anywhere gives both profiles: " + wrong + " of " + cuts + " wrong");
+
+            // The restored profile is whole, and the active one is still found by its name.
+            System.IO.File.WriteAllBytes(bak, good);
+            System.IO.File.WriteAllText(ini, "");
+            System.Collections.Generic.List<HudProfile> list;
+            HudProfileStore.TryLoadFrom(ini, out list);
+            var target = new AppSettings();
+            var wanted = new AppSettings();
+            wanted.MoveSection(HudSection.Gpu, -1);
+            if (list.Count > 0) list[0].ApplyTo(target);
+            Check(target.ActiveHudProfile == a && target.HudScalePercent == 150 && target.HudBgOpacityPercent == 40 && target.ShowGpuHotSpot && target.HudCustomX == -1200 &&
+                string.Join(",", target.HudOrder) == string.Join(",", wanted.HudOrder), "a restored profile keeps its name, order and values");
+
+            // Deleted on purpose.
+            saveBoth();
+            HudProfileStore.TryLoadFrom(ini, out list);
+            list.RemoveAt(1);
+            Check(HudProfileStore.SaveAllTo(ini, list) && ProfileNames(ini) == a, "a deleted profile stays deleted");
+            System.IO.File.WriteAllText(ini, "");
+            Check(ProfileNames(ini) == a, "a restore does not bring a deleted profile back");
+            HudProfileStore.SaveAllTo(ini, none);
+            Check(ProfileNames(ini) == "", "the last profile can be deleted");
+            System.IO.File.WriteAllText(ini, "");
+            Check(ProfileNames(ini) == "" && AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == "C", "nothing comes back after the last profile was deleted");
+
+            // Files of v0.5.0 to v0.9.1: no first and last line.
+            saveBoth();
+            string legacy = text.Substring(text.IndexOf('[')).Replace("# end\r\n", "");
+            string legacyA = legacy.Substring(0, legacy.IndexOf("[" + b + "]"));
+            clear();
+            System.IO.File.WriteAllText(ini, legacy, System.Text.Encoding.UTF8);
+            Check(ProfileNames(ini) == a + "," + b, "a file of an older version loads");
+            Check(AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == a + "," + b + ",C" && !System.IO.File.Exists(old), "a file of an older version is taken over without a copy");
+            System.IO.File.WriteAllText(ini, legacyA, System.Text.Encoding.UTF8);
+            Check(ProfileNames(ini) == a, "a profile deleted with an older version stays deleted");
+            clear();
+            System.IO.File.WriteAllText(ini, "", System.Text.Encoding.UTF8);
+            Check(ProfileNames(ini) == "" && AddProfile(ini, new HudProfile { Name = "C" }) && !System.IO.File.Exists(old), "an older version's empty list is an empty list");
+            saveBoth();
+            string byHand = System.IO.File.ReadAllText(ini).Replace("HudScalePercent=150", "HudScalePercent=120") + "[D]\r\nShowFps=True\r\n";
+            System.IO.File.WriteAllText(ini, byHand);
+            HudProfileStore.TryLoadFrom(ini, out list);
+            Check(list.Count == 3 && list[0].HudScalePercent == 120, "changes made by hand count");
+
+            // Only the backup is left when Windows stops between the two renames of a save.
+            saveBoth();
+            System.IO.File.WriteAllBytes(bak, good);
+            System.IO.File.Delete(ini);
+            Check(ProfileNames(ini) == a + "," + b, "a missing file with a backup gives the backup");
+
+            // Not readable now is not the same as empty.
+            foreach (bool main in new[] { true, false })
+            {
+                saveBoth();
+                System.IO.File.WriteAllBytes(bak, good);
+                if (!main) System.IO.File.WriteAllText(ini, "");
+                string held = main ? ini : bak;
+                using (new System.IO.FileStream(held, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                {
+                    Check(ProfileNames(ini) == "refused" && !AddProfile(ini, new HudProfile { Name = "C" }), "a locked file is not an empty list: " + (main ? "file" : "backup"));
+                    Check(!HudProfileStore.SaveAllTo(ini, none), "nothing is written over profiles that cannot be read: " + (main ? "file" : "backup"));
+                }
+                Check(ProfileNames(ini) == a + "," + b, "all profiles are there after the lock: " + (main ? "file" : "backup"));
+            }
+            saveBoth();
+            System.IO.File.SetAttributes(ini, System.IO.FileAttributes.ReadOnly);
+            bool saved = HudProfileStore.SaveAllTo(ini, none);
+            System.IO.File.SetAttributes(ini, System.IO.FileAttributes.Normal);
+            Check(!saved && ProfileNames(ini) == a + "," + b, "a write-protected file stays as it is");
+            saveBoth();
+            System.IO.File.WriteAllBytes(bak, good);
+            System.IO.File.SetAttributes(bak, System.IO.FileAttributes.ReadOnly);
+            saved = AddProfile(ini, new HudProfile { Name = "C" });
+            System.IO.File.SetAttributes(bak, System.IO.FileAttributes.Normal);
+            Check(saved && ProfileNames(ini) == a + "," + b + ",C", "a backup that cannot be written does not stop the save");
+
+            // Both damaged: what can be read is used, and what was there is kept beside the new file.
+            saveBoth();
+            string half = text.Substring(0, text.IndexOf("[" + b + "]") + 3);
+            System.IO.File.WriteAllText(ini, half);
+            System.IO.File.WriteAllText(bak, "junk=2");
+            Check(ProfileNames(ini).StartsWith(a), "both damaged: the readable profile is used");
+            Check(AddProfile(ini, new HudProfile { Name = "C" }) && System.IO.File.Exists(old) && System.IO.File.ReadAllText(old) == half &&
+                System.IO.File.Exists(bak + ".old") && System.IO.File.ReadAllText(bak + ".old") == "junk=2", "both damaged: the old files are kept");
+            saveBoth();
+            System.IO.File.WriteAllBytes(ini, damaged["not UTF-8"]);
+            System.IO.File.WriteAllText(bak, half);
+            Check(ProfileNames(ini).StartsWith(a), "both damaged: the backup still has a readable profile");
+            saveBoth();
+            System.IO.File.WriteAllBytes(ini, damaged["not UTF-8"]);
+            System.IO.File.WriteAllBytes(bak, damaged["zeros"]);
+            Check(ProfileNames(ini) == "" && AddProfile(ini, new HudProfile { Name = "C" }) && ProfileNames(ini) == "C" &&
+                System.IO.File.Exists(old) && System.Linq.Enumerable.SequenceEqual(System.IO.File.ReadAllBytes(old), damaged["not UTF-8"]), "both unreadable: new profiles can be saved and the old file is kept");
+            Check(System.IO.Directory.GetFiles(dir, "*.tmp").Length == 0, "no temporary files are left");
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(dir))
+            {
+                foreach (string f in System.IO.Directory.GetFiles(dir)) System.IO.File.SetAttributes(f, System.IO.FileAttributes.Normal);
+                System.IO.Directory.Delete(dir, true);
+            }
+        }
+    }
+
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.
     static void AdminRestartChecks()
     {
@@ -2145,6 +2330,7 @@ class Checks
     {
         AdminRestartChecks();
         SettingsLossChecks();
+        HudProfileLossChecks();
         CpuTempSourceChecks();
         UpdateChecks();
         StudioChecks();
@@ -4429,7 +4615,7 @@ class Checks
             }
             finally
             {
-                try { if (System.IO.File.Exists(tmpProfPath)) System.IO.File.Delete(tmpProfPath); } catch { }
+                try { System.IO.File.Delete(tmpProfPath); System.IO.File.Delete(tmpProfPath + ".bak"); } catch { }
             }
         }
         DiagnosticsLogRotationChecks();

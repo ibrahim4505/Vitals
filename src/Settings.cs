@@ -1268,12 +1268,45 @@ namespace TempPulse
             return TryLoadFrom(ProfilesPath, out list);
         }
 
+        // Comments, so versions before v0.9.2 read the file too. With the first line and without the last, a file is cut off.
+        private const string FirstLine = "# Vitals HUD profiles 2";
+        private const string LastLine = "# end";
+
+        // Null when there is no such file. A file that cannot be read now throws: that is not an empty list.
+        private static string ReadFile(string path, out bool whole)
+        {
+            whole = false;
+            string text;
+            try { text = File.ReadAllText(path, new UTF8Encoding(false, true)); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (DecoderFallbackException) { return "?"; } // damaged, nothing of it is used
+            string[] lines = text.TrimEnd().Split('\n');
+            string last = lines[lines.Length - 1];
+            bool flag;
+            if (text.IndexOf('\0') >= 0) return text;
+            if (lines[0].Trim() == FirstLine) whole = Array.Exists(lines, l => l.Trim() == LastLine);
+            else whole = last.StartsWith("ShowDeviceName=") && bool.TryParse(last.Substring(15), out flag); // v0.5.0 to v0.9.1
+            return text;
+        }
+
+        // The file when it is whole, else the backup, else what is left of either.
+        private static string ReadBest(string path)
+        {
+            bool whole;
+            string text = ReadFile(path, out whole);
+            if (whole) return text;
+            string backup = ReadFile(path + ".bak", out whole);
+            bool hasProfile = text != null && text.IndexOf('[') >= 0;
+            return (whole || !hasProfile ? backup : null) ?? text ?? "";
+        }
+
         internal static bool TryLoadFrom(string path, out List<HudProfile> list)
         {
             list = new List<HudProfile>();
             try
             {
-                string[] lines = File.ReadAllLines(path, new UTF8Encoding(false, true));
+                string[] lines = ReadBest(path).Split('\n');
                 HudProfile cur = null;
                 for (int i = 0; i < lines.Length; i++)
                 {
@@ -1344,8 +1377,6 @@ namespace TempPulse
                     else if (key == "ShowDeviceName" && bool.TryParse(val, out boolVal)) cur.ShowDeviceName = boolVal;
                 }
             }
-            catch (FileNotFoundException) { return true; }
-            catch (DirectoryNotFoundException) { return true; }
             catch (Exception ex)
             {
                 AppSettings.LogError("Profiles.Load", ex);
@@ -1368,6 +1399,7 @@ namespace TempPulse
                     Directory.CreateDirectory(dir);
 
                 var sb = new StringBuilder();
+                sb.AppendLine(FirstLine);
                 if (profiles != null)
                 {
                     for (int i = 0; i < profiles.Count; i++)
@@ -1411,23 +1443,52 @@ namespace TempPulse
                         sb.AppendLine();
                     }
                 }
-                string tmpPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
+                sb.AppendLine(LastLine);
+
+                bool whole, backupWhole;
+                string text = ReadFile(path, out whole);
+                if (!whole)
                 {
-                    File.WriteAllText(tmpPath, sb.ToString(), Encoding.UTF8);
-                    if (File.Exists(path)) File.Replace(tmpPath, path, null);
-                    else File.Move(tmpPath, path);
-                    return true;
+                    string backup = ReadFile(path + ".bak", out backupWhole);
+                    KeepDamaged(path, text);
+                    if (!backupWhole) KeepDamaged(path + ".bak", backup);
                 }
-                finally
-                {
-                    try { File.Delete(tmpPath); } catch { }
-                }
+                WriteFile(path, sb.ToString());
+                // The same list again, never a copy of the file: a damaged file cannot get into the backup, and a deleted profile is in neither.
+                try { WriteFile(path + ".bak", sb.ToString()); }
+                catch (Exception ex) { AppSettings.LogError("Profiles.Backup", ex); }
+                return true;
             }
             catch (Exception ex)
             {
                 AppSettings.LogError("Profiles.Save", ex);
                 return false;
+            }
+        }
+
+        private static void KeepDamaged(string path, string text)
+        {
+            if (!string.IsNullOrEmpty(text)) File.Copy(path, path + ".old", true);
+        }
+
+        private static void WriteFile(string path, string content)
+        {
+            string tmpPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var file = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(file, Encoding.UTF8))
+                {
+                    writer.Write(content);
+                    writer.Flush();
+                    file.Flush(true); // on the disk before it takes the place of the good file
+                }
+                if (File.Exists(path)) File.Replace(tmpPath, path, null);
+                else File.Move(tmpPath, path);
+            }
+            finally
+            {
+                try { File.Delete(tmpPath); } catch { }
             }
         }
 
