@@ -782,6 +782,11 @@ static class UpdaterChecks
         UpdateInstaller.OnCleanExit();
         Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "KI-12: closing the version with the message still notes the failed restore");
 
+        // Ended by a sign-out or a crash instead of being closed.
+        q = FailedRestore(20, false, " (never closed)");
+        Start(q, false, null);
+        Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old), "KI-12: opening the version with the message already notes the failed restore");
+
         // Restored by hand meanwhile: the version with the message must not bring the journal back.
         q = FailedRestore(20, true, " (restored meanwhile)");
         using (Hold(q.Journal)) Start(q, false, null);
