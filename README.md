@@ -97,7 +97,13 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 ---
 
+## Contributing
+
+Have hardware we haven't tested yet? Start with the [hardware report guide](CONTRIBUTING.md#share-a-hardware-report). We also welcome regression tests, translations and fixes.
+
+[Contributor guide](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Report a security issue](SECURITY.md)
+
 ## Privacy & License
 
 - **Privacy:** Vitals never collects analytics, never uploads logs, and never reads personal files. Hardware reports explicitly exclude usernames, machine names, serial numbers, IP/MAC addresses, and file paths.
-- **License:** Source-Available, All Rights Reserved — see [LICENSE](LICENSE).
+- **License:** The original Vitals PC code and documentation are available under the [MIT License](LICENSE). The embedded PawnIO modules retain their own license. See [third-party notices](THIRD_PARTY_NOTICES.md) before distributing a build.
