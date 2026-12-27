@@ -1880,6 +1880,24 @@ class Checks
         Check(two(0, new[] { s860, s870 }, both) == 1 && two(1, new[] { s860, s870 }, both) == 0, "KI-20: each of two drives gets its own section");
         Check(two(0, new[] { s860, s860 }, only860) == -1 && two(1, new[] { s860, s860 }, only860) == -1, "KI-20: two equal drives and one section stay empty");
         Check(two(0, new[] { s860, s860, s870 }, both) == -1 && two(2, new[] { s860, s860, s870 }, both) == 0, "KI-20: an unclear pair does not affect the other drive");
+
+        // One drive can fit two sections, so counting only each drive's final choice misses the ambiguity.
+        const string large = "Samsung SSD 860 EVO 1TB", vague = "S.M.A.R.T.: Samsung SSD 860 EVO";
+        foreach (bool reverseDrives in new[] { false, true })
+            foreach (bool reverseSections in new[] { false, true })
+            {
+                var models = new[] { s860, large };
+                var sections = new[] { vague, "S.M.A.R.T.: " + large };
+                if (reverseDrives) Array.Reverse(models);
+                if (reverseSections) Array.Reverse(sections);
+                int a = reverseDrives ? 1 : 0, b = 1 - a;
+                Check(two(a, models, sections) == -1, "KI-20: the smaller disk cannot claim an ambiguous section");
+                Check(two(b, models, sections) == (reverseSections ? 0 : 1), "KI-20: the larger disk keeps its unique section");
+                Check(two(a, models, new[] { vague }) == -1 && two(b, models, new[] { vague }) == -1, "KI-20: an ambiguous section alone identifies neither disk");
+                Check(two(b, models, new[] { vague, "Drive: " + large }) == 1, "KI-20: ambiguous SMART cannot hide a unique Drive section");
+            }
+        Check(two(0, new[] { s860, s870 }, new[] { vague }) == 0, "KI-20: missing size alone is not ambiguity");
+        Check(two(0, new[] { large, large }, new[] { vague, "Drive: " + large }) == -1, "KI-20: no fallback for identical disks");
     }
 
     // UI-1/UI-2/UI-3: a stray click or Enter must not restart Vitals elevated, and the restart must survive a slow exit.

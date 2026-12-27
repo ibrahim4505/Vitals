@@ -6025,12 +6025,20 @@ namespace TempPulse
             return disks;
         }
 
-        private static int MatchHwInfoDisk(DriveIdentity drive, DriveIdentity[] disks, string[] sectionNames)
+        private static int MatchHwInfoDisk(DriveIdentity drive, DriveIdentity[] disks, string[] sectionNames, DriveIdentity[] installed = null)
         {
             int smart = -1, other = -1, smarts = 0, others = 0;
             for (int s = 0; s < disks.Length; s++)
             {
-                if (!drive.Fits(disks[s])) continue;
+                if (sectionNames[s] == null || !drive.Fits(disks[s])) continue;
+                // Reject a shared section before ranking. Another drive can fit it even if it has a better section too.
+                if (installed != null)
+                {
+                    int claims = 0;
+                    foreach (DriveIdentity model in installed)
+                        if (model.Fits(disks[s]) && ++claims > 1) break;
+                    if (claims > 1) continue;
+                }
                 // One disk can also have a "Drive: " section, so that one counts only without a S.M.A.R.T. section.
                 if (sectionNames[s].StartsWith("S.M.A.R.T.", StringComparison.OrdinalIgnoreCase)) { smart = s; smarts++; }
                 else { other = s; others++; }
@@ -6042,12 +6050,10 @@ namespace TempPulse
         internal static int MatchHwInfoDiskSensorIndex(string driveModel, IList<string> installed, string[] sectionNames)
         {
             if (string.IsNullOrEmpty(driveModel) || sectionNames == null) return -1;
-            DriveIdentity[] disks = HwInfoDisks(sectionNames);
-            int match = MatchHwInfoDisk(new DriveIdentity(driveModel), disks, sectionNames), claims = 0;
-            if (match < 0) return -1;
-            foreach (string model in installed)
-                if (MatchHwInfoDisk(new DriveIdentity(model ?? ""), disks, sectionNames) == match) claims++;
-            return claims > 1 ? -1 : match;
+            if (installed == null || installed.Count < 2) return MatchHwInfoDiskSensorIndex(driveModel, sectionNames);
+            var models = new DriveIdentity[installed.Count];
+            for (int i = 0; i < models.Length; i++) models[i] = new DriveIdentity(installed[i] ?? "");
+            return MatchHwInfoDisk(new DriveIdentity(driveModel), HwInfoDisks(sectionNames), sectionNames, models);
         }
         internal static int ClassifyHwInfoDiskTempPriority(string label)
         {
