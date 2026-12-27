@@ -133,6 +133,7 @@ static class UpdaterChecks
             StartCounter();
             BlockedRollback();
             UnwrittenRollback();
+            UnreadableJournal();
             OtherFiles();
             Messages();
         }
@@ -751,6 +752,53 @@ static class UpdaterChecks
         Thread.Sleep(UpdateInstaller.HealthyAfterMs + 100);
         UpdateInstaller.OnUiRefreshed();
         Thread.Sleep(700); // the confirmation runs in the background
+    }
+
+    // KI-12 K2b: the helper could write the temporary record, but a scanner kept it from replacing the journal.
+    static void UnreadableJournal()
+    {
+        byte[] foreign = FakePe(33);
+        foreach (string change in new[] { "none", "deleted", "different old", "different new", "new update", "replaced", "advanced", "damaged",
+            "changed target", "foreign backup", "missing backup", "wrong backup at start", "missing temp", "wrong temp", "temp removed", "temp changed", "still busy" })
+        {
+            UpdatePaths p = Install();
+            File.WriteAllBytes(p.Target, New);
+            File.WriteAllBytes(p.Backup, Old);
+            var j = new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = 1 };
+            File.WriteAllText(p.Journal, j.Format());
+            if (change != "missing temp")
+                File.WriteAllText(p.JournalTemp, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = change == "wrong temp" ? 1 : UpdateInstaller.RestoreOwed }.Format());
+            if (change == "wrong backup at start") File.WriteAllBytes(p.Backup, foreign);
+            using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, FileShare.None))
+                Check(Start(p, false, null) == UpdateStartup.Normal, "KI-12: unreadable journal in the message session, " + change);
+            if (change == "wrong backup at start") File.WriteAllBytes(p.Backup, Old);
+            if (change == "deleted") File.Delete(p.Journal);
+            if (change == "changed target") File.WriteAllBytes(p.Target, foreign);
+            if (change == "foreign backup") File.WriteAllBytes(p.Backup, foreign);
+            if (change == "missing backup") File.Delete(p.Backup);
+            if (change == "damaged") File.WriteAllText(p.Journal, "damaged");
+            if (change == "temp removed") File.Delete(p.JournalTemp);
+            if (change == "temp changed") File.WriteAllText(p.JournalTemp, j.Format());
+            if (change == "different old" || change == "new update") j.OldSha = Sha(foreign);
+            if (change == "different new") j.NewSha = Sha(foreign);
+            if (change == "new update") File.WriteAllBytes(p.Backup, foreign);
+            if (change == "advanced") j.Starts++;
+            if (change == "different old" || change == "different new" || change == "new update" || change == "advanced" || change == "replaced")
+            {
+                File.Delete(p.Journal);
+                File.WriteAllText(p.Journal, j.Format());
+                File.SetLastWriteTimeUtc(p.Journal, DateTime.UtcNow.AddMinutes(1));
+            }
+            string before = File.Exists(p.Journal) ? File.ReadAllText(p.Journal) : null;
+            using (change == "still busy" ? new FileStream(p.Journal, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                UpdateInstaller.OnCleanExit();
+            if (change == "none")
+            {
+                Check(UpdateInstaller.ReadJournal(p).Starts == UpdateInstaller.RestoreOwed && Is(p.Backup, Old), "KI-12: a journal readable only on exit is marked for restore");
+                Check(UpdateInstaller.OnStartup(p.Target, true, (q, args) => {}) == UpdateStartup.RollbackStarted, "KI-12: the next start asks for a restore");
+            }
+            else Check((File.Exists(p.Journal) ? File.ReadAllText(p.Journal) : null) == before, "KI-12: no blind retry, " + change);
+        }
     }
 
     // KI-12: the restore failed and the journal could not say so. The failed version must not confirm itself.

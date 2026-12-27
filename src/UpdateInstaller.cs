@@ -139,6 +139,7 @@ namespace TempPulse
         {
             public UpdatePaths Paths;
             public string OwnSha;
+            public FileInfo Unreadable; // cached journal metadata, only for a retry on exit
             public UpdateJournal Seen; // null: the journal was damaged
         }
 
@@ -505,7 +506,12 @@ namespace TempPulse
                 // Held by a scanner is not the same as damaged: decide nothing about the update in this session.
                 UpdateJournal journal;
                 string own = TrySha(p.Target);
-                if (own == null || !TryReadJournal(p, out journal)) return UpdateStartup.Normal;
+                if (own == null) return UpdateStartup.Normal;
+                if (!TryReadJournal(p, out journal))
+                {
+                    if (!allowRollback) RememberFailed(p, own);
+                    return UpdateStartup.Normal;
+                }
                 if (journal != null && own == journal.OldSha)
                 {
                     // Interrupted before the swap, or already rolled back. A live helper holds the lock and is left alone.
@@ -572,6 +578,47 @@ namespace TempPulse
             return true;
         }
 
+        // K2b: the failed rename can leave the helper's exact restore record beside a locked journal.
+        // Remember the pair now, not from whatever update happens to be installed at exit.
+        private static void RememberFailed(UpdatePaths p, string own)
+        {
+            var journal = new FileInfo(p.Journal);
+            if (!journal.Exists || (journal.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            string text = File.ReadAllText(p.JournalTemp, Encoding.ASCII);
+            UpdateJournal copy = UpdateJournal.Parse(text);
+            if (copy == null || copy.Starts != RestoreOwed || text != copy.Format() ||
+                copy.NewSha != own || copy.OldSha == own || !SameSha(p.Backup, copy.OldSha) ||
+                File.GetLastWriteTimeUtc(p.JournalTemp) < journal.LastWriteTimeUtc) return;
+            _failed = new PendingStart { Paths = p, OwnSha = own, Seen = copy, Unreadable = journal };
+        }
+
+        private static void RetryFailed(PendingStart start)
+        {
+            UpdatePaths p = start.Paths;
+            try
+            {
+                using (FileStream held = AcquireLock(p, 1, null))
+                {
+                    if (held == null) return;
+                    var journal = new FileInfo(p.Journal);
+                    if (!journal.Exists || journal.Length != start.Unreadable.Length ||
+                        journal.CreationTimeUtc != start.Unreadable.CreationTimeUtc ||
+                        journal.LastWriteTimeUtc != start.Unreadable.LastWriteTimeUtc ||
+                        (journal.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                        (File.GetAttributes(p.JournalTemp) & FileAttributes.ReparsePoint) != 0) return;
+                    UpdateJournal now = ReadJournal(p);
+                    if (now == null || now.Starts >= RestoreOwed || now.OldSha != start.Seen.OldSha ||
+                        now.NewSha != start.OwnSha || !SameSha(p.Target, start.OwnSha) || !SameSha(p.Backup, now.OldSha) ||
+                        File.ReadAllText(p.JournalTemp, Encoding.ASCII) != start.Seen.Format() ||
+                        File.GetLastWriteTimeUtc(p.Journal) != journal.LastWriteTimeUtc) return;
+                    // Replace only: never create a journal that another session has already removed.
+                    File.Replace(p.JournalTemp, p.Journal, null);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         // The helper said that the restore failed. It may have been unable to write that down, also without a copy.
         private static void NoteFailed(PendingStart start)
         {
@@ -634,7 +681,11 @@ namespace TempPulse
             PendingStart start = _pending;
             _pending = null;
             if (start != null) Confirm(start); // the files go at the next start
-            if (_failed != null) NoteFailed(_failed);
+            if (_failed != null)
+            {
+                if (_failed.Unreadable != null) RetryFailed(_failed);
+                else NoteFailed(_failed);
+            }
         }
 
         internal static bool ConfirmPending()
