@@ -134,6 +134,7 @@ static class UpdaterChecks
             BlockedRollback();
             UnwrittenRollback();
             UnreadableJournal();
+            SameTimesJournal();
             OtherFiles();
             Messages();
         }
@@ -769,6 +770,7 @@ static class UpdaterChecks
             if (change != "missing temp")
                 File.WriteAllText(p.JournalTemp, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = change == "wrong temp" ? 1 : UpdateInstaller.RestoreOwed }.Format());
             if (change == "wrong backup at start") File.WriteAllBytes(p.Backup, foreign);
+            if (change == "none") Thread.Sleep(1100); // a volume without USNs needs a journal that has settled
             using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, FileShare.None))
                 Check(Start(p, false, null) == UpdateStartup.Normal, "KI-12: unreadable journal in the message session, " + change);
             if (change == "wrong backup at start") File.WriteAllBytes(p.Backup, Old);
@@ -799,6 +801,46 @@ static class UpdaterChecks
             }
             else Check((File.Exists(p.Journal) ? File.ReadAllText(p.Journal) : null) == before, "KI-12: no blind retry, " + change);
         }
+    }
+
+    // T-64: the old size, creation and write time do not prove that it is still the same, unchanged journal.
+    static void SameTimesJournal()
+    {
+        DateTime day = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        foreach (bool readable in new[] { false, true })
+            foreach (string change in new[] { "none", "only read", "advanced", "made again", "made again and advanced", "written by another instance", "moved away and back", "deleted" })
+            {
+                string at = " (" + (readable ? "readable" : "unreadable") + " at the start, " + change + ")";
+                UpdatePaths p = Install();
+                File.WriteAllBytes(p.Target, New);
+                File.WriteAllBytes(p.Backup, Old);
+                var j = new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = 1 };
+                File.WriteAllText(p.Journal, j.Format());
+                File.SetCreationTimeUtc(p.Journal, day);
+                File.SetLastWriteTimeUtc(p.Journal, day);
+                File.WriteAllText(p.JournalTemp, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = UpdateInstaller.RestoreOwed }.Format());
+                if (!readable && (change == "none" || change == "only read")) Thread.Sleep(1100); // a volume without USNs needs a journal that has settled
+                using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, readable ? FileShare.Read : FileShare.None)) Start(p, false, null);
+                Check(File.ReadAllText(p.Journal) == j.Format(), "KI-12 setup: nothing was written while the journal was held" + at);
+
+                if (change.EndsWith("advanced") || change.StartsWith("written")) j.Starts++;
+                if (change.StartsWith("made again") || change == "deleted") File.Delete(p.Journal);
+                if (change == "only read") File.ReadAllText(p.Journal);
+                if (change == "advanced" || change.StartsWith("made again")) File.WriteAllText(p.Journal, j.Format());
+                if (change.StartsWith("written")) UpdateInstaller.WriteJournal(p, j);
+                if (change.StartsWith("moved")) { File.Move(p.Journal, p.Journal + "2"); File.Move(p.Journal + "2", p.Journal); }
+                // WriteJournal takes the temporary record with it. Put it back, so that only the journal itself can tell.
+                if (change.StartsWith("written")) File.WriteAllText(p.JournalTemp, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = UpdateInstaller.RestoreOwed }.Format());
+                bool same = change == "none" || change == "only read";
+                if (!same && change != "deleted") { File.SetCreationTimeUtc(p.Journal, day); File.SetLastWriteTimeUtc(p.Journal, day); }
+
+                UpdateInstaller.OnCleanExit();
+                if (change == "deleted") { Check(!File.Exists(p.Journal), "KI-12: a deleted journal does not come back" + at); continue; }
+                Check(UpdateInstaller.ReadJournal(p).Starts == (same ? UpdateInstaller.RestoreOwed : j.Starts), "KI-12: only the journal seen at the start is marked" + at);
+                Check(Start(p, true, same ? new Host() : null) == (same ? UpdateStartup.RollbackStarted : UpdateStartup.Normal) && Is(p.Target, same ? Old : New),
+                    "KI-12: the next start restores only a marked update" + at);
+                UpdateInstaller.OnCleanExit();
+            }
     }
 
     // KI-12: the restore failed and the journal could not say so. The failed version must not confirm itself.

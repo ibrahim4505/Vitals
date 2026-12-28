@@ -139,8 +139,9 @@ namespace TempPulse
         {
             public UpdatePaths Paths;
             public string OwnSha;
-            public FileInfo Unreadable; // cached journal metadata, only for a retry on exit
             public UpdateJournal Seen; // null: the journal was damaged
+            public string JournalFile; // FileIdentity of the journal at the start, only for a retry on exit
+            public bool FromRecord;    // the journal could not be read: Seen is what the helper left beside it
         }
 
         private static PendingStart _pending;
@@ -528,7 +529,12 @@ namespace TempPulse
                 var pending = new PendingStart { Paths = p, OwnSha = own, Seen = journal };
                 if (!allowRollback)
                 {
-                    if (journal != null && own == journal.NewSha) NoteFailed(_failed = pending);
+                    if (journal != null && own == journal.NewSha)
+                    {
+                        NoteFailed(pending);
+                        pending.JournalFile = JournalIdentity(p);
+                        _failed = pending;
+                    }
                     return UpdateStartup.Normal;
                 }
                 if (journal == null || own != journal.NewSha)
@@ -589,34 +595,88 @@ namespace TempPulse
             if (copy == null || copy.Starts != RestoreOwed || text != copy.Format() ||
                 copy.NewSha != own || copy.OldSha == own || !SameSha(p.Backup, copy.OldSha) ||
                 File.GetLastWriteTimeUtc(p.JournalTemp) < journal.LastWriteTimeUtc) return;
-            _failed = new PendingStart { Paths = p, OwnSha = own, Seen = copy, Unreadable = journal };
+            // Without that (FAT) nothing would prove on exit that a journal nobody has read is still the same one.
+            bool provable;
+            string id = JournalIdentity(p, out provable);
+            if (id != null && provable) _failed = new PendingStart { Paths = p, OwnSha = own, Seen = copy, JournalFile = id, FromRecord = true };
         }
 
+        /// <summary>On exit: marks the journal this session has seen at its start, and no other one.</summary>
         private static void RetryFailed(PendingStart start)
         {
+            if (start.JournalFile == null) return;
             UpdatePaths p = start.Paths;
+            FileStream held = null;
             try
             {
-                using (FileStream held = AcquireLock(p, 1, null))
+                if (start.FromRecord)
                 {
-                    if (held == null) return;
-                    var journal = new FileInfo(p.Journal);
-                    if (!journal.Exists || journal.Length != start.Unreadable.Length ||
-                        journal.CreationTimeUtc != start.Unreadable.CreationTimeUtc ||
-                        journal.LastWriteTimeUtc != start.Unreadable.LastWriteTimeUtc ||
-                        (journal.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                        (File.GetAttributes(p.JournalTemp) & FileAttributes.ReparsePoint) != 0) return;
-                    UpdateJournal now = ReadJournal(p);
-                    if (now == null || now.Starts >= RestoreOwed || now.OldSha != start.Seen.OldSha ||
-                        now.NewSha != start.OwnSha || !SameSha(p.Target, start.OwnSha) || !SameSha(p.Backup, now.OldSha) ||
-                        File.ReadAllText(p.JournalTemp, Encoding.ASCII) != start.Seen.Format() ||
-                        File.GetLastWriteTimeUtc(p.Journal) != journal.LastWriteTimeUtc) return;
-                    // Replace only: never create a journal that another session has already removed.
-                    File.Replace(p.JournalTemp, p.Journal, null);
+                    held = AcquireLock(p, 1, null);
+                    if (held == null || !SameSha(p.Target, start.OwnSha) || !SameSha(p.Backup, start.Seen.OldSha) ||
+                        (File.GetAttributes(p.JournalTemp) & FileAttributes.ReparsePoint) != 0 ||
+                        File.ReadAllText(p.JournalTemp, Encoding.ASCII) != start.Seen.Format()) return;
+                }
+                // Judged and written through one handle: nobody can change, delete or replace the file in between,
+                // and a journal that is gone is not created again.
+                using (SafeFileHandle h = CreateFile(p.Journal, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+                {
+                    bool provable;
+                    if (h.IsInvalid || FileIdentity(h, out provable) != start.JournalFile) return;
+                    using (var fs = new FileStream(h, FileAccess.ReadWrite))
+                    {
+                        var data = new byte[Math.Min(fs.Length, 4096)];
+                        UpdateJournal now = UpdateJournal.Parse(Encoding.ASCII.GetString(data, 0, fs.Read(data, 0, data.Length)));
+                        if (now == null || now.Starts >= RestoreOwed || now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha ||
+                            (!start.FromRecord && now.Starts != start.Seen.Starts)) return;
+                        now.Starts = RestoreOwed;
+                        data = Encoding.ASCII.GetBytes(now.Format()); // as long as before: only the digit of the counter differs
+                        fs.Position = 0;
+                        fs.Write(data, 0, data.Length);
+                        fs.SetLength(data.Length);
+                        fs.Flush(true);
+                    }
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            finally { if (held != null) held.Dispose(); }
+        }
+
+        private static string JournalIdentity(UpdatePaths p)
+        {
+            bool provable;
+            return JournalIdentity(p, out provable);
+        }
+
+        // Asks only for attributes: that works while another program holds the file with no sharing at all.
+        private static string JournalIdentity(UpdatePaths p, out bool provable)
+        {
+            using (SafeFileHandle h = CreateFile(p.Journal, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+            {
+                provable = false;
+                return h.IsInvalid ? null : FileIdentity(h, out provable);
+            }
+        }
+
+        /// <summary>
+        /// Volume, file ID, size, times and last USN of a file, or null. A file made again gets another ID, also when Windows
+        /// gives it the old creation time. A write or rename sets the change time and the USN, also when the other times are put back.
+        /// provable: any later change will show. The clock alone cannot tell two changes at the same moment apart.
+        /// </summary>
+        private static string FileIdentity(SafeFileHandle h, out bool provable)
+        {
+            // BY_HANDLE_FILE_INFORMATION: attributes 0, created 4, accessed 12, written 20, volume 28, size 32, links 40, ID 44.
+            // FILE_BASIC_INFO: created 0, accessed 8, written 16, changed 24, attributes 32.
+            // USN_RECORD_V2: USN 24. It is 0 or fails on a volume without a change journal.
+            byte[] info = new byte[52], basic = new byte[40], usn = new byte[1024];
+            provable = false;
+            if (!GetFileInformationByHandle(h, info) || !GetFileInformationByHandleEx(h, 0, basic, (uint)basic.Length) ||
+                (BitConverter.ToInt32(info, 0) & (int)FileAttributes.ReparsePoint) != 0) return null;
+            uint got;
+            if (!DeviceIoControl(h, FSCTL_READ_FILE_USN_DATA, IntPtr.Zero, 0, usn, (uint)usn.Length, out got, IntPtr.Zero) || BitConverter.ToInt16(usn, 4) != 2) usn = new byte[32];
+            long changed = BitConverter.ToInt64(basic, 24);
+            provable = BitConverter.ToInt64(usn, 24) != 0 || (changed > 0 && DateTime.UtcNow.ToFileTimeUtc() - changed > TimeSpan.TicksPerSecond);
+            return BitConverter.ToString(info, 4, 8) + BitConverter.ToString(info, 20) + BitConverter.ToString(basic, 24, 8) + BitConverter.ToString(usn, 24, 8);
         }
 
         // The helper said that the restore failed. It may have been unable to write that down, also without a copy.
@@ -681,11 +741,7 @@ namespace TempPulse
             PendingStart start = _pending;
             _pending = null;
             if (start != null) Confirm(start); // the files go at the next start
-            if (_failed != null)
-            {
-                if (_failed.Unreadable != null) RetryFailed(_failed);
-                else NoteFailed(_failed);
-            }
+            if (_failed != null) RetryFailed(_failed);
         }
 
         internal static bool ConfirmPending()
@@ -1010,7 +1066,8 @@ namespace TempPulse
         }
 
         private const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, DELETE = 0x00010000;
-        private const uint FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
+        private const uint FILE_READ_ATTRIBUTES = 0x80, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FSCTL_READ_FILE_USN_DATA = 0x000900EB;
+        private const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3;
         private const uint MOVEFILE_REPLACE_EXISTING = 1, MOVEFILE_WRITE_THROUGH = 8;
         private const int FileRenameInfo = 3;
 
@@ -1024,6 +1081,18 @@ namespace TempPulse
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SetFileInformationByHandle(SafeFileHandle h, int infoClass, IntPtr info, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandle(SafeFileHandle h, [Out] byte[] info);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, [Out] byte[] info, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr input, uint inputSize, [Out] byte[] output, uint outputSize, out uint got, IntPtr overlapped);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
