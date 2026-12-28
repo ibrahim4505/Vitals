@@ -134,6 +134,7 @@ static class UpdaterChecks
             BlockedRollback();
             UnwrittenRollback();
             UnreadableJournal();
+            UpdatePathChecks();
             OtherFiles();
             Messages();
         }
@@ -894,6 +895,48 @@ static class UpdaterChecks
         using (new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.None))
             Check(UpdateInstaller.RunRecover(q, never) == UpdateInstaller.ExitNotApplied && never.Launches.Count == 0, "KI-12: an EXE that cannot be read stops the restore before it begins");
         Check(UpdateInstaller.ReadJournal(q).Starts == 1 && !File.Exists(q.JournalTemp) && !File.Exists(q.Restore) && Is(q.Backup, Old), "KI-12: and leaves the files as they were");
+    }
+
+    // Compare preflight with the actual longest write on this runtime, without assuming a universal MAX_PATH.
+    static void UpdatePathChecks()
+    {
+        foreach (string name in new[] { "Vitals.exe", "V.exe", "Ölçüm Paneli.exe" })
+            foreach (int length in new[] { 217, 218, 240, 244, 245, 246 })
+            {
+                string prefix = Path.Combine(_root, "Ölçüm % & " + (++_n));
+                int pad = length - prefix.Length - name.Length - 1;
+                if (pad < 0) continue; // a test TEMP already longer than the requested installation
+                string dir = prefix + new string('x', pad);
+                Directory.CreateDirectory(dir);
+                var p = new UpdatePaths(Path.Combine(dir, name));
+                File.WriteAllBytes(p.Target, Old);
+                var expected = UpdateStatusKind.None;
+                try { using (File.Create(p.JournalTemp)) { } File.Delete(p.JournalTemp); }
+                catch (PathTooLongException) { expected = UpdateStatusKind.UpdatePathTooLong; }
+                Check(UpdateInstaller.InstallProblem(p.Target) == expected && Directory.GetFiles(dir).Length == 1 && Is(p.Target, Old),
+                    "KI-26: preflight agrees with the real temporary journal at " + length + " for " + name);
+            }
+
+        var q = Install();
+        foreach (string path in new[] { q.Lock, q.Staged, q.Backup, q.Restore, q.Journal, q.JournalTemp })
+        {
+            File.WriteAllText(path, "mine");
+            Check(UpdateInstaller.InstallProblem(q.Target) == UpdateStatusKind.UpdateFilesBusy, "KI-26: preflight refuses a used name");
+            bool refused = false;
+            if (path == q.Lock) refused = UpdateInstaller.AcquireLock(q, 1, null) == null;
+            else try { UpdateInstaller.Stage(q, New, NewSha); } catch (IOException) { refused = true; }
+            Check(refused && File.ReadAllText(path) == "mine" && Is(q.Target, Old), "KI-26: the conflicting file survives");
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+            Check(UpdateInstaller.InstallProblem(q.Target) == UpdateStatusKind.UpdateFilesBusy && Directory.Exists(path), "KI-26: a directory is also a conflict");
+            Directory.Delete(path);
+        }
+        File.SetAttributes(q.Target, FileAttributes.ReadOnly);
+        try { Check(UpdateInstaller.InstallProblem(q.Target) == UpdateStatusKind.FolderNotWritable, "KI-26: read-only target"); }
+        finally { File.SetAttributes(q.Target, FileAttributes.Normal); }
+        Check(UpdateInstaller.IsInstallWritable(q.Target) && OnlyTarget(q), "KI-26: no probe left behind");
+        Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpdatePathTooLong, "", 0, true).Contains("too long") &&
+              UpdateChecker.FormatStatusMessage(UpdateStatusKind.UpdatePathTooLong, "", 0, false).Contains("çok uzun"), "KI-26: path length has its own message");
     }
 
     static void OtherFiles()

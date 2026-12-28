@@ -37,6 +37,8 @@ namespace TempPulse
         IntegrityFailed,
         DownloadFailed,
         FolderNotWritable,
+        UpdatePathTooLong,
+        UpdateFilesBusy,
         ApplyFailed
     }
 
@@ -123,6 +125,10 @@ namespace TempPulse
                     return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
                 case UpdateStatusKind.FolderNotWritable:
                     return english ? "The Vitals folder or Vitals.exe is write-protected." : "Vitals klasörü veya Vitals.exe yazmaya kapalı.";
+                case UpdateStatusKind.UpdatePathTooLong:
+                    return english ? "The update path is too long. Use a shorter folder or file name." : "Güncelleme yolu çok uzun. Daha kısa bir klasör veya dosya adı kullan.";
+                case UpdateStatusKind.UpdateFilesBusy:
+                    return english ? "Update files already exist. Check the Vitals folder." : "Güncelleme dosyaları zaten var. Vitals klasörünü kontrol et.";
                 case UpdateStatusKind.ApplyFailed:
                     return english ? "Update could not be applied. Your version is unchanged." : "Güncelleme uygulanamadı. Mevcut sürümün değişmedi.";
                 default:
@@ -226,10 +232,11 @@ namespace TempPulse
                 try
                 {
                     string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-                    if (!UpdateInstaller.IsInstallWritable(currentExe))
+                    UpdateStatusKind problem = UpdateInstaller.InstallProblem(currentExe);
+                    if (problem != UpdateStatusKind.None)
                     {
-                        failure = UpdateStatusKind.FolderNotWritable;
-                        throw new UnauthorizedAccessException("Install folder is not writable.");
+                        failure = problem;
+                        throw new IOException("Update preflight: " + problem);
                     }
                     EnsureTls12();
                     byte[] payload = DownloadBytes(info.DownloadUrl, 45000, pct =>

@@ -158,15 +158,48 @@ namespace TempPulse
 
         internal static bool IsInstallWritable(string targetExe)
         {
+            return InstallProblem(targetExe) == UpdateStatusKind.None;
+        }
+
+        // Use the same directory, stem and suffix length as the longest file, including rollback and cleanup.
+        // Let this runtime and volume decide what fits, including both path and file name limits.
+        internal static UpdateStatusKind InstallProblem(string targetExe)
+        {
             try
             {
-                if (File.Exists(targetExe) && (File.GetAttributes(targetExe) & FileAttributes.ReadOnly) != 0) return false;
-                string probe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetExe)),
-                    Path.GetFileNameWithoutExtension(targetExe) + ".update-probe-" + Guid.NewGuid().ToString("N"));
-                using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
-                return true;
+                var p = new UpdatePaths(targetExe);
+                if ((File.GetAttributes(p.Target) & (FileAttributes.ReadOnly | FileAttributes.Directory)) != 0)
+                    return UpdateStatusKind.FolderNotWritable;
+                if (Occupied(p.Lock) || PendingFiles(p)) return UpdateStatusKind.UpdateFilesBusy;
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    string probe = Path.Combine(Path.GetDirectoryName(p.Target),
+                        Path.GetFileNameWithoutExtension(p.Target) + ".v-" + Guid.NewGuid().ToString("N").Substring(0, 16));
+                    try
+                    {
+                        using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+                        return UpdateStatusKind.None;
+                    }
+                    catch (PathTooLongException) { throw; }
+                    catch (IOException) { if (!Occupied(probe)) throw; }
+                }
+                return UpdateStatusKind.UpdateFilesBusy;
             }
-            catch { return false; }
+            catch (PathTooLongException) { return UpdateStatusKind.UpdatePathTooLong; }
+            catch { return UpdateStatusKind.FolderNotWritable; }
+        }
+
+        // File.Exists also returns false for paths that cannot be accessed or are too long.
+        private static bool Occupied(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+        }
+
+        private static bool PendingFiles(UpdatePaths p)
+        {
+            return Occupied(p.JournalTemp) || Occupied(p.Backup) || Occupied(p.Restore) ||
+                Occupied(p.Journal) || Occupied(p.Staged);
         }
 
         /// <summary>
@@ -187,10 +220,11 @@ namespace TempPulse
                 held.Dispose();
                 throw new IOException("The previous update is not finished.");
             }
-            bool handedOver = false;
+            bool handedOver = false, prepared = false;
             try
             {
                 string oldSha = Stage(p, newExe, newSha);
+                prepared = true;
                 using (Process self = Process.GetCurrentProcess())
                 {
                     string args = ApplyArg + " --old " + oldSha + " --new " + newSha.ToLowerInvariant() + ParentArgs(self);
@@ -217,8 +251,11 @@ namespace TempPulse
             {
                 if (!handedOver)
                 {
-                    TryDelete(p.Journal);
-                    DeleteLeftovers(p);
+                    if (prepared)
+                    {
+                        TryDelete(p.Journal);
+                        DeleteLeftovers(p);
+                    }
                     held.Dispose();
                 }
             }
@@ -227,22 +264,28 @@ namespace TempPulse
         /// <summary>Writes the staged EXE and the backup. Returns the SHA-256 of the installed EXE.</summary>
         internal static string Stage(UpdatePaths p, byte[] newExe, string newSha)
         {
-            // An unconfirmed update still needs its backup.
-            if (File.Exists(p.Journal)) throw new IOException("The previous update is not finished.");
-            DeleteStrict(p.Staged);
-            DeleteStrict(p.Restore);
-            DeleteStrict(p.Backup);
+            // Check again under the caller's lock. A file could have appeared during the download.
+            if (PendingFiles(p)) throw new IOException("Update file names are already in use.");
+            bool staged = false, backedUp = false;
+            try
+            {
+                WriteNew(p.Staged, newExe, out staged);
+                Step("staged");
+                byte[] current = File.ReadAllBytes(p.Target);
+                string oldSha = Sha256Hex(current);
+                WriteNew(p.Backup, current, out backedUp);
+                Step("backup");
 
-            WriteNew(p.Staged, newExe);
-            Step("staged");
-            byte[] current = File.ReadAllBytes(p.Target);
-            string oldSha = Sha256Hex(current);
-            WriteNew(p.Backup, current);
-            Step("backup");
-
-            using (OpenVerified(p.Staged, newSha)) { }
-            using (OpenVerified(p.Backup, oldSha)) { }
-            return oldSha;
+                using (OpenVerified(p.Staged, newSha)) { }
+                using (OpenVerified(p.Backup, oldSha)) { }
+                return oldSha;
+            }
+            catch
+            {
+                if (staged) TryDelete(p.Staged);
+                if (backedUp) TryDelete(p.Backup);
+                throw;
+            }
         }
 
         // ---------------------------------------------------------------- helper
@@ -797,7 +840,7 @@ namespace TempPulse
             for (int i = 0; i < attempts; i++)
             {
                 if (i > 0) sleep(250);
-                try { return new FileStream(p.Lock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+                try { return new FileStream(p.Lock, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
@@ -829,8 +872,16 @@ namespace TempPulse
         // CreateNew after a delete: never writes through a link someone left under this name.
         private static void WriteNew(string path, byte[] data)
         {
+            bool created;
+            WriteNew(path, data, out created);
+        }
+
+        private static void WriteNew(string path, byte[] data, out bool created)
+        {
+            created = false;
             using (var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                created = true;
                 fs.Write(data, 0, data.Length);
                 fs.Flush(true);
             }
