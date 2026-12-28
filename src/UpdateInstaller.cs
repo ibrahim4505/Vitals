@@ -156,17 +156,25 @@ namespace TempPulse
 
         // ---------------------------------------------------------------- running app: prepare
 
-        internal static bool IsInstallWritable(string targetExe)
+        internal static bool IsInstallWritable(string targetExe) { return CheckInstall(targetExe) == UpdateStatusKind.None; }
+
+        /// <summary>Before the download: None when the files of an update can be written beside the EXE, otherwise the reason.</summary>
+        internal static UpdateStatusKind CheckInstall(string targetExe)
         {
             try
             {
-                if (File.Exists(targetExe) && (File.GetAttributes(targetExe) & FileAttributes.ReadOnly) != 0) return false;
-                string probe = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(targetExe)),
-                    Path.GetFileNameWithoutExtension(targetExe) + ".update-probe-" + Guid.NewGuid().ToString("N"));
+                if (File.Exists(targetExe) && (File.GetAttributes(targetExe) & FileAttributes.ReadOnly) != 0) return UpdateStatusKind.FolderNotWritable;
+                // KI-26: exactly as long as the longest name an update needs, so this file fits if and only if those do.
+                // No file of the update is longer than this one. It need not exist, but a .NET EXE whose name leaves no
+                // room for it does not start, and the helper is one.
+                var p = new UpdatePaths(targetExe);
+                int length = Path.GetFileName(p.Backup + ".config").Length;
+                string probe = Path.Combine(Path.GetDirectoryName(p.Target), ("update-" + Guid.NewGuid().ToString("N")).PadRight(length, '0').Substring(0, length));
                 using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
-                return true;
+                return UpdateStatusKind.None;
             }
-            catch { return false; }
+            catch (PathTooLongException) { return UpdateStatusKind.PathTooLong; }
+            catch { return UpdateStatusKind.FolderNotWritable; }
         }
 
         /// <summary>

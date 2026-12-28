@@ -135,6 +135,7 @@ static class UpdaterChecks
             UnwrittenRollback();
             UnreadableJournal();
             OtherFiles();
+            LongPaths();
             Messages();
         }
         finally
@@ -631,6 +632,13 @@ static class UpdaterChecks
         }
         Check(File.Exists(q.Journal) && Is(q.Backup, Old), "KI-10: closing it while the restore waits keeps the backup");
 
+        // A power cut leaves the lock file behind: it is deleted on close, and nothing closed it. Nobody holds it any more.
+        q = Staged();
+        Apply(q, new Host { OnLaunch = (e, a) => new Child() });
+        for (int i = 0; i < UpdateInstaller.MaxUnconfirmedStarts; i++) Start(q, true, null);
+        File.WriteAllText(q.Lock, "");
+        Check(Start(q, true, new Host()) == UpdateStartup.RollbackStarted && Is(q.Target, Old) && !File.Exists(q.Lock), "a lock file left by a power cut does not stop the restore");
+
         // Nothing is visible while the helper retries, so the user opens Vitals again.
         foreach (bool cut in new[] { false, true })
         {
@@ -911,6 +919,67 @@ static class UpdaterChecks
             Directory.GetFiles(dir).Length == names.Length + 1, "the write test leaves nothing behind");
     }
 
+    // KI-26: the write test had a longer name than any file of the update, so it refused folders where the update works.
+    static void LongPaths()
+    {
+        foreach (string exe in new[] { "Vitals.exe", "V.exe", "Ölçüm Paneli ğüşİ.exe", "Vitals.PC.v2.exe" })
+            foreach (int length in new[] { 200, 217, 218, 231, 237, 238, 239, 244, 245, 246 })
+            {
+                string at = " (" + exe + ", " + length + ")";
+                UpdatePaths p = InstallAt(exe, length);
+                if (p == null) { Console.WriteLine("SKIP updater: KI-26, TEMP is too long for a path of " + length); continue; }
+                string dir = Path.GetDirectoryName(p.Target);
+                bool ready = UpdateInstaller.IsInstallWritable(p.Target);
+                if (length <= 238) Check(ready, "KI-26: a writable folder is not refused" + at);
+                Check(NoLongerName(p) && Directory.GetFiles(dir).Length == 1 && Is(p.Target, Old), "KI-26: the write test leaves nothing behind" + at);
+                foreach (bool crash in new[] { false, true })
+                {
+                    // The answer has to be the one the real files give, whatever limit this Windows has.
+                    bool works = false;
+                    try
+                    {
+                        UpdateInstaller.Stage(p, New, NewSha);
+                        int rc = Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => crash ? (int?)CrashCode : 0 } });
+                        works = rc == (crash ? UpdateInstaller.ExitRolledBack : UpdateInstaller.ExitOk) && Is(p.Target, crash ? Old : New);
+                    }
+                    catch (PathTooLongException) { }
+                    // The files alone would fit up to 244, but no real helper starts there: see the group "long" of Run-UpdaterE2E.ps1.
+                    Check(works == (length <= 244) && (works || !ready), "KI-26: where the write test succeeds the update files fit, " + (crash ? "rollback" : "update") + at);
+                    if (!works) { foreach (string f in Directory.GetFiles(dir)) if (f != p.Target) File.Delete(f); File.WriteAllBytes(p.Target, Old); continue; }
+                    Start(p, true, null);
+                    UpdateInstaller.OnCleanExit();
+                    UpdateInstaller.CleanLeftovers(p);
+                    Check(OnlyTarget(p), "KI-26: only the EXE is left, " + (crash ? "rollback" : "update") + at);
+                    File.WriteAllBytes(p.Target, Old);
+                }
+                Check(UpdateInstaller.CheckInstall(p.Target) == (length > 238 ? UpdateStatusKind.PathTooLong : UpdateStatusKind.None), "KI-26: files that do not fit are refused for the right reason" + at);
+                File.SetAttributes(p.Target, FileAttributes.ReadOnly);
+                Check(UpdateInstaller.CheckInstall(p.Target) == UpdateStatusKind.FolderNotWritable, "KI-26: a read-only EXE is still refused" + at);
+                File.SetAttributes(p.Target, FileAttributes.Normal);
+                try { Directory.Delete(dir, true); } catch (IOException) { }
+            }
+    }
+
+    // Nobody may add a longer name without the write test noticing.
+    static bool NoLongerName(UpdatePaths p)
+    {
+        return typeof(UpdatePaths).GetFields().Where(f => !f.IsStatic).All(f => ((string)f.GetValue(p)).Length <= (p.Backup + ".config").Length);
+    }
+
+    // The EXE path gets exactly this length.
+    static UpdatePaths InstallAt(string exe, int length)
+    {
+        string dir = Path.Combine(_root, "Uzun ğüşİ " + (++_n) + " ");
+        int fill = length - exe.Length - 1 - dir.Length;
+        if (fill < 0) return null;
+        dir += new string('u', fill);
+        Directory.CreateDirectory(dir);
+        var p = new UpdatePaths(Path.Combine(dir, exe));
+        File.WriteAllBytes(p.Target, Old);
+        if (p.Target.Length != length) throw new InvalidOperationException("length " + p.Target.Length);
+        return p;
+    }
+
     static void Messages()
     {
         Check(UpdateInstaller.ParseFailedReason("--update-failed") == "" && UpdateInstaller.ParseFailedReason("--update-failed=timeout") == "timeout" &&
@@ -920,6 +989,8 @@ static class UpdaterChecks
         Check(reasons.Select(r => UpdateInstaller.FailureMessage(r, false)).Distinct().Count() == 5 && reasons.Select(r => UpdateInstaller.FailureMessage(r, true)).Distinct().Count() == 5,
             "every reason has its own text in both languages");
         Check(UpdateChecker.FormatStatusMessage(UpdateStatusKind.FolderNotWritable, "", 0, false).Contains("yazmaya kapalı") &&
-            UpdateChecker.FormatStatusMessage(UpdateStatusKind.ApplyFailed, "", 0, true).Contains("unchanged"), "status texts");
+            UpdateChecker.FormatStatusMessage(UpdateStatusKind.ApplyFailed, "", 0, true).Contains("unchanged") &&
+            UpdateChecker.FormatStatusMessage(UpdateStatusKind.PathTooLong, "", 0, false).Contains("çok uzun") &&
+            UpdateChecker.FormatStatusMessage(UpdateStatusKind.PathTooLong, "", 0, true).Contains("too long"), "status texts");
     }
 }

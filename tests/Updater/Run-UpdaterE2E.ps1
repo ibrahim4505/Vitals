@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $cutSteps = 'staged', 'backup', 'journal', 'parent-exited', 'replace-verified', 'swapped', 'launched'
 $undoSteps = 'restore-copied', 'restored', 'rollback-journal'
 $tamperSteps = 'parent-exited', 'swapped', 'launched'
-$groups = @('slow', 'close', 'lock', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked', 'reopened') + ($tamperSteps | ForEach-Object { "tampered-$_" })
+$groups = @('slow', 'close', 'lock', 'long', 'legacy') + ($cutSteps | ForEach-Object { "cut-$_" }) + ($undoSteps | ForEach-Object { "undo-$_" }) + @('success', 'crash', 'denied', 'foreign', 'manual', 'encoded', 'killed', 'blocked', 'reopened') + ($tamperSteps | ForEach-Object { "tampered-$_" })
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
@@ -29,6 +29,16 @@ function New-Install([string]$name = "Yeni %TEMP% (a&b)! ^ '$tr'") {
     Get-ChildItem env:E2E_* | Remove-Item
     $env:E2E_ID = [Guid]::NewGuid().ToString('N'); $env:E2E_NEW = $builds.B; $env:E2E_BAD_VERSION = 'B'
     $script:log = Join-Path $root ("{0}.log" -f $script:case); $env:E2E_LOG = $script:log
+}
+# KI-26: the path of the installed EXE gets exactly this length.
+function New-LongInstall([int]$length, [string]$file) {
+    New-Install; Remove-Item -LiteralPath $script:exe
+    $script:dir = Join-Path $script:dir "$tr "
+    $script:dir += 'u' * ($length - $file.Length - 1 - $script:dir.Length)
+    $null = New-Item -ItemType Directory -Path $script:dir
+    $script:exe = Join-Path $script:dir $file
+    if ($script:exe.Length -ne $length) { throw "Path length $($script:exe.Length)" }
+    Copy-Item -LiteralPath $builds.A -Destination $script:exe
 }
 function Start-App([string]$arguments = '') {
     $psi = New-Object Diagnostics.ProcessStartInfo $script:exe, $arguments
@@ -151,6 +161,16 @@ try {
         $scan = [IO.File]::Open($script:exe, 'Open', 'Read', 'Read')
         $ok = Wait-Log 'update-failed=locked' 90; $scan.Dispose(); $null = Wait-Log 'A ran'; Wait-Idle
         Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'lock: permanent lock keeps the old version and reports it'
+    }
+    if (Want 'long') {
+        foreach ($file in 'Vitals.exe', "V $tr.exe") {
+            New-LongInstall 238 $file; $null = Start-App '--update'; $ok = Wait-Log 'B ran'; Wait-Idle
+            Test ($ok -and (Is-Version B) -and (File-Count) -eq 1) "long: $file at 238 characters updates"
+            New-LongInstall 238 $file; $env:E2E_MODE = 'throw'; $null = Start-App '--update'; $ok = Wait-Log 'A ran'; Wait-Idle
+            Test ($ok -and (Is-Version A) -and (Log-Text) -match 'update-failed=launch' -and (File-Count) -eq 1) "long: $file at 238 characters rolls back"
+            New-LongInstall 239 $file; $null = Start-App '--update'; $ok = Wait-Log 'not-writable|prepare-failed|handed-over'; Wait-Idle
+            Test ($ok -and (Log-Text) -match 'not-writable' -and (Is-Version A) -and (File-Count) -eq 1) "long: $file at 239 characters is refused before anything is written"
+        }
     }
     if (Want 'denied') {
         New-Install

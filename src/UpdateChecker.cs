@@ -37,6 +37,7 @@ namespace TempPulse
         IntegrityFailed,
         DownloadFailed,
         FolderNotWritable,
+        PathTooLong,
         ApplyFailed
     }
 
@@ -123,6 +124,8 @@ namespace TempPulse
                     return english ? "Download failed. Try again." : "İndirme başarısız. Tekrar dene.";
                 case UpdateStatusKind.FolderNotWritable:
                     return english ? "The Vitals folder or Vitals.exe is write-protected." : "Vitals klasörü veya Vitals.exe yazmaya kapalı.";
+                case UpdateStatusKind.PathTooLong:
+                    return english ? "File path is too long. Move Vitals to a shorter folder." : "Dosya yolu çok uzun. Vitals’ı kısa bir klasöre taşı.";
                 case UpdateStatusKind.ApplyFailed:
                     return english ? "Update could not be applied. Your version is unchanged." : "Güncelleme uygulanamadı. Mevcut sürümün değişmedi.";
                 default:
@@ -226,10 +229,11 @@ namespace TempPulse
                 try
                 {
                     string currentExe = Process.GetCurrentProcess().MainModule.FileName;
-                    if (!UpdateInstaller.IsInstallWritable(currentExe))
+                    UpdateStatusKind problem = UpdateInstaller.CheckInstall(currentExe);
+                    if (problem != UpdateStatusKind.None)
                     {
-                        failure = UpdateStatusKind.FolderNotWritable;
-                        throw new UnauthorizedAccessException("Install folder is not writable.");
+                        failure = problem;
+                        throw new UnauthorizedAccessException("The update cannot be written beside Vitals.exe: " + problem);
                     }
                     EnsureTls12();
                     byte[] payload = DownloadBytes(info.DownloadUrl, 45000, pct =>
