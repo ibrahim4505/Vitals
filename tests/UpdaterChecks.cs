@@ -759,7 +759,7 @@ static class UpdaterChecks
     {
         byte[] foreign = FakePe(33);
         foreach (string change in new[] { "none", "deleted", "different old", "different new", "new update", "replaced", "advanced", "damaged",
-            "changed target", "foreign backup", "missing backup", "wrong backup at start", "missing temp", "wrong temp", "temp removed", "temp changed", "still busy" })
+            "changed target", "foreign backup", "missing backup", "wrong backup at start", "missing temp", "wrong temp", "temp removed", "temp changed", "still busy", "same times, changed counter", "same times, new file" })
         {
             UpdatePaths p = Install();
             File.WriteAllBytes(p.Target, New);
@@ -768,6 +768,9 @@ static class UpdaterChecks
             File.WriteAllText(p.Journal, j.Format());
             if (change != "missing temp")
                 File.WriteAllText(p.JournalTemp, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = change == "wrong temp" ? 1 : UpdateInstaller.RestoreOwed }.Format());
+            bool preserve = change.StartsWith("same times", StringComparison.Ordinal);
+            if (preserve) File.SetLastWriteTimeUtc(p.Journal, DateTime.UtcNow.Date);
+            DateTime created = File.GetCreationTimeUtc(p.Journal), written = File.GetLastWriteTimeUtc(p.Journal);
             if (change == "wrong backup at start") File.WriteAllBytes(p.Backup, foreign);
             using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, FileShare.None))
                 Check(Start(p, false, null) == UpdateStartup.Normal, "KI-12: unreadable journal in the message session, " + change);
@@ -788,6 +791,16 @@ static class UpdaterChecks
                 File.Delete(p.Journal);
                 File.WriteAllText(p.Journal, j.Format());
                 File.SetLastWriteTimeUtc(p.Journal, DateTime.UtcNow.AddMinutes(1));
+            }
+            if (preserve)
+            {
+                if (change == "same times, new file") File.Delete(p.Journal);
+                else j.Starts++;
+                File.WriteAllText(p.Journal, j.Format());
+                File.SetCreationTimeUtc(p.Journal, created);
+                File.SetLastWriteTimeUtc(p.Journal, written);
+                Check(File.GetCreationTimeUtc(p.Journal) == created && File.GetLastWriteTimeUtc(p.Journal) == written,
+                    "KI-12: the two public timestamps match the original, " + change);
             }
             string before = File.Exists(p.Journal) ? File.ReadAllText(p.Journal) : null;
             using (change == "still busy" ? new FileStream(p.Journal, FileMode.Open, FileAccess.Read, FileShare.None) : null)

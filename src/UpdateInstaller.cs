@@ -139,6 +139,7 @@ namespace TempPulse
         {
             public UpdatePaths Paths;
             public string OwnSha;
+            public long[] Stamp;
             public FileInfo Unreadable; // cached journal metadata, only for a retry on exit
             public UpdateJournal Seen; // null: the journal was damaged
         }
@@ -578,10 +579,35 @@ namespace TempPulse
             return true;
         }
 
+        // The creation and last-write times can be carried over to a replacement file, or reset after a write.
+        // Read metadata only, even while another handle denies data reads. No retry without both identifiers.
+        private static long[] JournalStamp(string path)
+        {
+            const uint readAttributes = 0x80, shareAll = 7;
+            using (SafeFileHandle file = CreateFile(path, readAttributes, shareAll, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero))
+            {
+                var basic = new long[5]; // FILE_BASIC_INFO includes the file system's change time
+                var id = new long[3];    // FILE_ID_INFO: volume serial number and 128-bit file ID
+                if (file.IsInvalid || !GetFileInformationByHandleEx(file, 0, basic, 40) || basic[3] == 0 ||
+                    !GetFileInformationByHandleEx(file, 18, id, 24) || (id[1] == 0 && id[2] == 0)) return null;
+                return new[] { id[0], id[1], id[2], basic[3] };
+            }
+        }
+
+        private static bool SameJournal(PendingStart start)
+        {
+            long[] now = JournalStamp(start.Paths.Journal);
+            if (now == null) return false;
+            for (int i = 0; i < now.Length; i++) if (now[i] != start.Stamp[i]) return false;
+            return true;
+        }
+
         // K2b: the failed rename can leave the helper's exact restore record beside a locked journal.
         // Remember the pair now, not from whatever update happens to be installed at exit.
         private static void RememberFailed(UpdatePaths p, string own)
         {
+            long[] stamp = JournalStamp(p.Journal);
+            if (stamp == null) return;
             var journal = new FileInfo(p.Journal);
             if (!journal.Exists || (journal.Attributes & FileAttributes.ReparsePoint) != 0) return;
             string text = File.ReadAllText(p.JournalTemp, Encoding.ASCII);
@@ -589,7 +615,7 @@ namespace TempPulse
             if (copy == null || copy.Starts != RestoreOwed || text != copy.Format() ||
                 copy.NewSha != own || copy.OldSha == own || !SameSha(p.Backup, copy.OldSha) ||
                 File.GetLastWriteTimeUtc(p.JournalTemp) < journal.LastWriteTimeUtc) return;
-            _failed = new PendingStart { Paths = p, OwnSha = own, Seen = copy, Unreadable = journal };
+            _failed = new PendingStart { Paths = p, OwnSha = own, Seen = copy, Unreadable = journal, Stamp = stamp };
         }
 
         private static void RetryFailed(PendingStart start)
@@ -601,7 +627,7 @@ namespace TempPulse
                 {
                     if (held == null) return;
                     var journal = new FileInfo(p.Journal);
-                    if (!journal.Exists || journal.Length != start.Unreadable.Length ||
+                    if (!journal.Exists || !SameJournal(start) || journal.Length != start.Unreadable.Length ||
                         journal.CreationTimeUtc != start.Unreadable.CreationTimeUtc ||
                         journal.LastWriteTimeUtc != start.Unreadable.LastWriteTimeUtc ||
                         (journal.Attributes & FileAttributes.ReparsePoint) != 0 ||
@@ -610,7 +636,7 @@ namespace TempPulse
                     if (now == null || now.Starts >= RestoreOwed || now.OldSha != start.Seen.OldSha ||
                         now.NewSha != start.OwnSha || !SameSha(p.Target, start.OwnSha) || !SameSha(p.Backup, now.OldSha) ||
                         File.ReadAllText(p.JournalTemp, Encoding.ASCII) != start.Seen.Format() ||
-                        File.GetLastWriteTimeUtc(p.Journal) != journal.LastWriteTimeUtc) return;
+                        File.GetLastWriteTimeUtc(p.Journal) != journal.LastWriteTimeUtc || !SameJournal(start)) return;
                     // Replace only: never create a journal that another session has already removed.
                     File.Replace(p.JournalTemp, p.Journal, null);
                 }
@@ -1008,6 +1034,10 @@ namespace TempPulse
 
             public void Dispose() { if (_parent != null) _parent.Dispose(); }
         }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, [Out] long[] info, uint size);
 
         private const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, DELETE = 0x00010000;
         private const uint FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
