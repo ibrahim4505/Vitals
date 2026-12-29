@@ -29,6 +29,7 @@ function New-Install([string]$name = "Yeni %TEMP% (a&b)! ^ '$tr'") {
     Get-ChildItem env:E2E_* | Remove-Item
     $env:E2E_ID = [Guid]::NewGuid().ToString('N'); $env:E2E_NEW = $builds.B; $env:E2E_BAD_VERSION = 'B'
     $script:log = Join-Path $root ("{0}.log" -f $script:case); $env:E2E_LOG = $script:log
+    Add-Owned $script:exe
 }
 # KI-26: the path of the installed EXE gets exactly this length.
 function New-LongInstall([int]$length, [string]$file) {
@@ -39,12 +40,14 @@ function New-LongInstall([int]$length, [string]$file) {
     $script:exe = Join-Path $script:dir $file
     if ($script:exe.Length -ne $length) { throw "Path length $($script:exe.Length)" }
     Copy-Item -LiteralPath $builds.A -Destination $script:exe
+    Add-Owned $script:exe
 }
 function Start-App([string]$arguments = '') {
     $psi = New-Object Diagnostics.ProcessStartInfo $script:exe, $arguments
     $psi.UseShellExecute = $false
-    [Diagnostics.Process]::Start($psi)
+    Start-Own $psi
 }
+function Start-Own($psi) { $p = [Diagnostics.Process]::Start($psi); if ($p) { Keep $p }; $p }
 # The app may be writing: share the file.
 function Log-Text {
     if (-not (Test-Path -LiteralPath $script:log)) { return '' }
@@ -60,32 +63,69 @@ function Wait-Log([string]$pattern, [int]$seconds = 60) {
     while ($c.Elapsed.TotalSeconds -lt $seconds) { if ((Log-Text) -match $pattern) { return $true }; Start-Sleep -Milliseconds 100 }
     $false
 }
-# Processes started from this test folder only. KI-27: a closing process loses its path between two reads, so it is read once
-# and kept as OwnPath. Without a path (closing, or refused by Windows) nobody can say whose it is: never ours.
-function Is-Ours([string]$path) { $path -and $path.StartsWith("$root\", 'OrdinalIgnoreCase') }
+# KI-27: ours are the EXEs this test has installed and their helpers, by full path, whatever they are called.
+# owned: these paths. known: processes seen there or started here, held until they have ended. before: running before the test.
+# unsure: found by the last scan, and nobody can say whose they are. They are never stopped, but nothing is quiet with them.
+function Reset-Processes {
+    $script:owned = New-Object 'Collections.Generic.Dictionary[string,string]' ([StringComparer]::OrdinalIgnoreCase)
+    $script:known = @{}; $script:unsure = @()
+    $script:before = @(Get-Process | ForEach-Object { $_.Id })
+}
+function Add-Owned([string]$exe) {
+    foreach ($path in $exe, [IO.Path]::ChangeExtension($exe, '.update-backup.exe')) { $script:owned[$path] = [IO.Path]::GetFileNameWithoutExtension($path) }
+}
+function Has-Ended($p) { try { [bool]$p.HasExited } catch { $false } }
+# With its handle held Windows cannot give the process number to another program.
+function Keep($p) {
+    $old = $script:known[$p.Id]
+    if ($old -and -not (Has-Ended $old)) { return }
+    try { $null = $p.Handle; $script:known[$p.Id] = $p } catch { }
+}
+# A closing process loses its path between two reads, so each scan reads it once and keeps it as OwnPath.
 function Our-Processes {
-    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' })) {
+    $script:unsure = @()
+    try { $all = @(Get-Process -ErrorAction Stop) } catch { $script:unsure = @('the process list cannot be read'); return }
+    foreach ($p in $all) {
+        if (-not ($script:owned.Values -contains $p.ProcessName)) { continue }
         $path = try { $p.Path } catch { $null }
-        if (Is-Ours $path) { $p | Add-Member -NotePropertyName OwnPath -NotePropertyValue $path -Force -PassThru }
+        if ($path) {
+            if (-not $script:owned.ContainsKey($path)) { continue }
+            Keep $p
+            $start = try { $p.StartTime } catch { $null }
+            $p | Add-Member -NotePropertyMembers @{ OwnPath = $path; OwnStart = $start } -Force -PassThru
+        }
+        else {
+            $held = $script:known[$p.Id]; if ($held -and -not (Has-Ended $held)) { continue } # Still-Running names it
+            if ($script:before -notcontains $p.Id -and -not (Has-Ended $p)) { $script:unsure += "$($p.ProcessName) $($p.Id) (path cannot be read)" }
+        }
     }
+}
+# What has not ended yet, as text. Nothing: every process of this test has ended.
+function Still-Running {
+    $own = @(Our-Processes); $ids = @($own | ForEach-Object { $_.Id })
+    $own | ForEach-Object { "$($_.ProcessName) $($_.Id)" }
+    foreach ($id in @($script:known.Keys)) { if ($ids -notcontains $id -and -not (Has-Ended $script:known[$id])) { "process $id (no longer at its path)" } }
+    $script:unsure
 }
 # Ends our processes, or only those of one EXE, and returns how many.
 function Stop-Ours([string]$path = '') {
     $n = 0
     foreach ($p in @(Our-Processes)) {
-        if ($path -and $p.OwnPath -ne $path) { continue }
+        if ($path -and -not [string]::Equals($p.OwnPath, $path, 'OrdinalIgnoreCase')) { continue }
         try {
-            $null = $p.Handle # held from here on: Windows cannot give the process number to another program
-            $p.Refresh()
-            if (Is-Ours $p.Path) { $p.Kill(); $null = $p.WaitForExit(5000); $n++ }
+            $null = $p.Handle; $p.Refresh() # held, then asked again: only the very process that was chosen
+            if (-not [string]::Equals($p.Path, $p.OwnPath, 'OrdinalIgnoreCase') -or $p.StartTime -ne $p.OwnStart) { continue }
+            $p.Kill(); if ($p.WaitForExit(5000)) { $n++ }
         } catch { } # closed by itself or refused: the callers look at what is still running
     }
     $n
 }
 function Close-Test {
     $script:ended += Stop-Ours
-    $still = @(Our-Processes); $script:left += $still.Count
-    if ($still.Count) { $script:failed++; Write-Output "FAIL still running at the end: $(($still | ForEach-Object { $_.ProcessName }) -join ', ')" }
+    # Another test may just be closing one of its own: up to 2 s to become clear.
+    for ($i = 0; $i -lt 20; $i++) { $still = @(Still-Running); if (-not $still.Count) { break }; Start-Sleep -Milliseconds 100 }
+    $script:left += $still.Count
+    if ($still.Count) { $script:failed++; Write-Output "FAIL still running at the end: $($still -join ', ')" }
 }
 # A test process that does not close is a failure and must not hold up the run for ever.
 function Wait-Exit($p, [int]$seconds = 120) {
@@ -96,14 +136,16 @@ function Wait-Exit($p, [int]$seconds = 120) {
 function Wait-Idle([int]$seconds = 90) {
     $c = [Diagnostics.Stopwatch]::StartNew(); $quiet = 0
     while ($c.Elapsed.TotalSeconds -lt $seconds) {
-        if (@(Our-Processes).Count -eq 0) { $quiet++; if ($quiet -ge 5) { return } } else { $quiet = 0 }
+        $still = @(Still-Running)
+        if ($still.Count -eq 0) { $quiet++; if ($quiet -ge 5) { return } } else { $quiet = 0 }
         Start-Sleep -Milliseconds 100
     }
-    $script:failed++; Write-Output "FAIL test processes still running after $seconds s"
+    $script:failed++; Write-Output "FAIL test processes still running after $seconds s: $($still -join ', ')"
 }
 function Is-Version([string]$v) { (Test-Path -LiteralPath $script:exe) -and (Sha $script:exe) -eq (Sha $builds[$v]) }
 function File-Count { @(Get-ChildItem -LiteralPath $script:dir -Force).Count }
 function Want([string]$name) { $name -eq $Only }
+Reset-Processes
 
 try {
     $builds = @{}
@@ -232,7 +274,7 @@ try {
         $a = (Sha $builds.A).ToLower(); $b = (Sha $builds.B).ToLower()
         $me = Get-Process -Id $PID
         $psi = New-Object Diagnostics.ProcessStartInfo $backup, "--apply-update --old $a --new $b --parent $PID --parent-start $($me.StartTime.ToFileTimeUtc())"
-        $psi.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($psi); Wait-Exit $p
+        $psi.UseShellExecute = $false; $p = Start-Own $psi; Wait-Exit $p
         Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: a helper started by another program refuses'
         $p = Start-App "--apply-update --old $a --new $b --parent $PID --parent-start 1"; Wait-Exit $p
         Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: the installed EXE is not a helper'
@@ -273,7 +315,7 @@ try {
         $ok = Wait-Log 'update-failed=rollback' 90; $null = Wait-Log 'B ran' 40; Wait-Idle; $scan.Dispose()
         Test ($ok -and (Is-Version B) -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-journal')) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) 'blocked: journal and backup survive the start with the message'
         $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
-        $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran' 30; Wait-Idle
+        $null = Start-Own $psi; $ok = Wait-Log 'A ran' 30; Wait-Idle
         Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) 'blocked: opening the backup restores the old version'
     }
     if (Want 'reopened') {
@@ -291,7 +333,7 @@ try {
         New-Install; $env:E2E_CUT = 'swapped'; $null = Start-App '--update'
         $null = Wait-Log 'cut swapped'; Wait-Idle; Remove-Item env:E2E_CUT
         $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $true
-        $null = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
+        $null = Start-Own $psi; $ok = Wait-Log 'A ran'; Wait-Idle
         Test ($ok -and (Is-Version A)) 'manual: opening the backup file restores the old version'
     }
 
@@ -303,9 +345,9 @@ try {
             Test ($ok -and (Log-Text) -match "tampered $step" -and (Log-Text) -match 'helper-exit \d refused' -and (Log-Text) -notmatch 'C start' -and (Is-Version C) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) "tampered: EXE replaced at '$step' is not started, backup kept"
             Remove-Item env:E2E_TAMPER; $env:E2E_MODE = ''
             $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $false
-            [IO.File]::Delete($script:log); $p = [Diagnostics.Process]::Start($psi); Wait-Exit $p; Wait-Idle
+            [IO.File]::Delete($script:log); $p = Start-Own $psi; Wait-Exit $p; Wait-Idle
             Test ((Is-Version C) -and (Log-Text) -match 'refused' -and (Log-Text) -notmatch 'C start') "tampered: opening the backup does not start it either ($step)"
-            [IO.File]::Delete($script:exe); $p = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
+            [IO.File]::Delete($script:exe); $p = Start-Own $psi; $ok = Wait-Log 'A ran'; Wait-Idle
             Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) "tampered: after deleting it the backup restores the old version ($step)"
         }
     }
