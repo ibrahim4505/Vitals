@@ -135,6 +135,7 @@ static class UpdaterChecks
             UnwrittenRollback();
             RollbackRecord();
             UnrecordedRollback();
+            RacedRollback();
             UnreadableJournal();
             SameTimesJournal();
             OtherFiles();
@@ -1129,6 +1130,120 @@ static class UpdaterChecks
             Check(OnlyTarget(p) && Is(p.Target, New), "KI-12: the new version confirms itself, " + what);
         }
     }
+
+    /// <summary>
+    /// KI-12, T-82: the new version is opened again while the helper still handles the crash of the first start. The second start or its
+    /// confirmation is stopped at one point until the helper has written its decision and has ended.
+    /// </summary>
+    static void RacedRollback()
+    {
+        foreach (string stop in new[] { "start-judged", "start-held", "confirm-judged", "confirm-held", "no stop", "opened after the helper", "copy left" })
+            foreach (bool written in new[] { true, false })
+                foreach (bool closed in new[] { true, false })
+                {
+                    // Being used for more than 10 s takes as long here: only where it can make a difference.
+                    if (!closed && stop != "start-judged" && !(stop == "confirm-judged" && written) && !(stop == "confirm-held" && !written)) continue;
+                    string at = " (" + stop + (written ? ", journal writable" : ", journal and record not writable") + (closed ? ", closed)" : ", used for more than 10 s)");
+                    UpdatePaths p = Staged();
+                    var block = new List<FileStream>();
+                    var started = new ManualResetEvent(false);
+                    var crashed = new ManualResetEvent(false);
+                    bool stopped = false, blocked = false, copy = stop == "copy left";
+                    int rc = -1;
+                    var h = new Host();
+                    h.OnLaunch = (e, a) =>
+                    {
+                        Start(p, true, null); // the first start: starts=1
+                        started.Set();
+                        return new Child { Exit = () =>
+                        {
+                            crashed.WaitOne(20000);
+                            if (!blocked)
+                            {
+                                blocked = true;
+                                block.Add(Hold(p.Target));
+                                if (!copy) Directory.CreateDirectory(p.Restore);
+                                if (!written) Directory.CreateDirectory(p.JournalTemp);
+                                if (!written && !stop.EndsWith("held")) block.Add(Hold(p.Journal)); // there the second start holds it
+                            }
+                            return CrashCode;
+                        } };
+                    };
+                    var helper = new Thread(() => rc = Apply(p, h));
+                    Action crash = () =>
+                    {
+                        crashed.Set();
+                        Check(helper.Join(20000), "KI-12: the helper does not wait for the second start" + at);
+                        foreach (FileStream f in block) f.Dispose();
+                        if (!copy) Directory.Delete(p.Restore);
+                        if (!written) Directory.Delete(p.JournalTemp);
+                    };
+                    UpdateInstaller.StepHook = step =>
+                    {
+                        if (stopped || Thread.CurrentThread == helper || step != (copy ? "start-judged" : stop)) return;
+                        if (stop.EndsWith("held"))
+                        {
+                            Check(Refused(() => new FileStream(p.Journal, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete).Dispose()) &&
+                                Refused(() => File.Move(p.Journal, p.Journal + "2")), "KI-12: nobody writes or replaces the journal between the last look and the change" + at);
+                        }
+                        crash();
+                        stopped = true;
+                    };
+                    helper.Start();
+                    started.WaitOne(20000);
+                    if (stop.StartsWith("opened")) crash();
+                    int asked = 0;
+                    UpdateStartup second = UpdateInstaller.OnStartup(p.Target, true, (q, args) => asked++);
+                    if (stop == "no stop")
+                    {
+                        Check(second == UpdateStartup.Normal && Counted(p) == 2, "KI-12 setup: a start is counted while the helper watches" + at);
+                        crash();
+                    }
+                    if (stop == "start-judged") Check(second == UpdateStartup.RollbackStarted, "KI-12: the second start sees the decision and asks for the restore" + at);
+                    if (second == UpdateStartup.Normal && !closed) StayOpen();
+                    UpdateInstaller.OnCleanExit();
+                    UpdateInstaller.StepHook = null;
+                    if (!crashed.WaitOne(0)) crash();
+                    UpdateInstaller.CleanLeftovers(p);
+                    Check(rc == UpdateInstaller.ExitRollbackFailed && Is(p.Target, New) && (stopped || stop == "no stop" || stop.StartsWith("opened")) && asked == (second == UpdateStartup.RollbackStarted ? 1 : 0),
+                        "KI-12 setup: the restore failed while the second start was at that point" + at);
+                    Check(File.Exists(p.Journal) && Is(p.Backup, Old), "KI-12: the second start does not remove the journal and the backup" + at);
+                    Check(Counted(p) == UpdateInstaller.RestoreOwed || Marked(p) || Is(p.Restore, Old), "KI-12: the decision of the helper stays" + at);
+                    var again = new Host();
+                    Check(Start(p, true, again) == UpdateStartup.RollbackStarted && Is(p.Target, Old) && again.Launches.SingleOrDefault() == "Vitals.exe|--update-failed=launch",
+                        "KI-12: the next start brings the old version back" + at);
+                    UpdateInstaller.OnCleanExit();
+                    Check(Start(p, false, null) == UpdateStartup.Normal && OnlyTarget(p) && Start(p, true, null) == UpdateStartup.Normal, "KI-12: nothing is left and nothing starts again" + at);
+                }
+
+        // Two starts of a healthy version: no restore, and it is confirmed.
+        foreach (string other in new[] { "opened again", "counted by another session meanwhile", "confirmed by another session meanwhile" })
+            foreach (bool closed in new[] { true, false })
+            {
+                if (!closed && other != "opened again") continue;
+                string at = " (" + other + (closed ? ", closed)" : ", used for more than 10 s)");
+                UpdatePaths p = Staged();
+                var h = new Host { OnLaunch = (e, a) => { Start(p, true, null); return new Child { Exit = () => 0 }; } };
+                Check(Apply(p, h) == UpdateInstaller.ExitOk && Counted(p) == 1, "KI-12 setup: a healthy first start" + at);
+                bool once = false;
+                UpdateInstaller.StepHook = step =>
+                {
+                    if (step != "start-judged" || once) return;
+                    once = true;
+                    if (other.StartsWith("counted")) UpdateInstaller.WriteJournal(p, new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = 2 });
+                    if (other.StartsWith("confirmed")) File.Delete(p.Journal);
+                };
+                Check(Start(p, true, null) == UpdateStartup.Normal, "KI-12: a healthy second start opens" + at);
+                UpdateInstaller.StepHook = null;
+                Check(once && (other.StartsWith("confirmed") ? !File.Exists(p.Journal) : Counted(p) == (other.StartsWith("opened") ? 2 : 3)) && !Marked(p), "KI-12: every start is counted, and a journal that is gone stays gone" + at);
+                if (!closed) StayOpen();
+                UpdateInstaller.OnCleanExit();
+                UpdateInstaller.CleanLeftovers(p);
+                Check(OnlyTarget(p) && Is(p.Target, New) && h.Launches.Count == 1, "KI-12: the healthy new version is confirmed" + at);
+            }
+    }
+
+    static bool Refused(Action a) { try { a(); return false; } catch (IOException) { return true; } }
 
     static void OtherFiles()
     {

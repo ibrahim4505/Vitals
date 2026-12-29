@@ -117,7 +117,7 @@ namespace TempPulse
         // Journal start counter once the new version has failed: it can never confirm itself any more.
         internal const int RestoreOwed = MaxUnconfirmedStarts + 1;
         // The same, on the journal file itself: Windows lets it be set while another program keeps the file from being written.
-        // Explorer and attrib cannot set this one, and every later write of the journal is a new file without it.
+        // Explorer and attrib cannot set this one. A journal written anew does not have it, a start that is only counted keeps it.
         private const FileAttributes OwedMark = FileAttributes.Temporary;
         internal const int ParentExitTimeoutMs = 120000;
         internal const int HelperReadyTimeoutMs = 30000;
@@ -504,7 +504,7 @@ namespace TempPulse
             });
         }
 
-        internal static UpdateStartup OnStartup(string exePath, bool allowRollback, Action<UpdatePaths, string> launchHelper)
+        internal static UpdateStartup OnStartup(string exePath, bool allowRollback, Action<UpdatePaths, string> launchHelper, int again = 2)
         {
             _pending = _failed = null;
             _healthySince = 0;
@@ -554,6 +554,7 @@ namespace TempPulse
                     _pending = pending; // damaged journal or a version copied here by hand: ends when healthy
                     return UpdateStartup.Normal;
                 }
+                string seen = journal.Format();
                 bool? recorded = RestoreRecorded(p, journal);
                 bool begun = RestoreBegun(p, journal);
                 // As with the journal: a record that cannot be read now decides nothing, and this session does not remove it.
@@ -577,12 +578,65 @@ namespace TempPulse
                     }
                     journal.Starts = MaxUnconfirmedStarts - 1; // nothing to go back to: this version may prove itself
                 }
+                Step("start-judged");
                 _pending = pending;
                 journal.Starts++;
-                WriteJournal(p, journal);
+                // Changed meanwhile: judge the new state. If that does not end, this start is not counted, and Confirm judges again anyway.
+                if (!CountStart(p, seen, journal) && again > 0) return OnStartup(exePath, allowRollback, launchHelper, again - 1);
             }
             catch { }
             return UpdateStartup.Normal;
+        }
+
+        /// <summary>
+        /// KI-12, T-82: the helper keeps the lock while it watches, so a start cannot take it, and may note a failed restore after this
+        /// start has read the journal. So the counter is changed in the file itself: while it is open nobody can replace the journal, and a
+        /// mark set even now stays on it. False: the journal is not the one that was judged, nothing was written.
+        /// </summary>
+        private static bool CountStart(UpdatePaths p, string seen, UpdateJournal counted)
+        {
+            using (SafeFileHandle h = OpenJournal(p, GENERIC_WRITE, 0))
+            {
+                if (h.IsInvalid) return true; // gone or held: not counted, and a journal that is gone does not come back
+                using (var fs = new FileStream(h, FileAccess.ReadWrite))
+                {
+                    bool stale = Marked(h); // before the judgement: there is nothing to go back to
+                    UpdateJournal now = ReadJournal(fs);
+                    if (now == null || now.Format() != seen || RestoreRecorded(p, now) != false) return false;
+                    Step("start-held");
+                    Overwrite(fs, counted);
+                    if (stale) File.SetAttributes(p.Journal, FileAttributes.Normal);
+                    return true;
+                }
+            }
+        }
+
+        // Others can read it meanwhile, but not write, replace or delete it.
+        private static SafeFileHandle OpenJournal(UpdatePaths p, uint access, uint flags)
+        {
+            return CreateFile(p.Journal, GENERIC_READ | access, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+        }
+
+        private static UpdateJournal ReadJournal(FileStream fs)
+        {
+            var data = new byte[Math.Min(fs.Length, 4096)];
+            return UpdateJournal.Parse(Encoding.ASCII.GetString(data, 0, fs.Read(data, 0, data.Length)));
+        }
+
+        // As long as before: only the digit of the counter differs.
+        private static void Overwrite(FileStream fs, UpdateJournal journal)
+        {
+            byte[] data = Encoding.ASCII.GetBytes(journal.Format());
+            fs.Position = 0;
+            fs.Write(data, 0, data.Length);
+            fs.SetLength(data.Length);
+            fs.Flush(true);
+        }
+
+        private static bool Marked(SafeFileHandle h)
+        {
+            var info = new byte[52];
+            return GetFileInformationByHandle(h, info) && (BitConverter.ToInt32(info, 0) & (int)OwedMark) != 0;
         }
 
         /// <summary>
@@ -672,22 +726,17 @@ namespace TempPulse
                 }
                 // Judged and written through one handle: nobody can change, delete or replace the file in between,
                 // and a journal that is gone is not created again.
-                using (SafeFileHandle h = CreateFile(p.Journal, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+                using (SafeFileHandle h = OpenJournal(p, GENERIC_WRITE, FILE_FLAG_OPEN_REPARSE_POINT))
                 {
                     bool provable;
                     if (h.IsInvalid || FileIdentity(h, out provable) != start.JournalFile) return;
                     using (var fs = new FileStream(h, FileAccess.ReadWrite))
                     {
-                        var data = new byte[Math.Min(fs.Length, 4096)];
-                        UpdateJournal now = UpdateJournal.Parse(Encoding.ASCII.GetString(data, 0, fs.Read(data, 0, data.Length)));
+                        UpdateJournal now = ReadJournal(fs);
                         if (now == null || now.Starts >= RestoreOwed || now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha ||
                             (!start.FromRecord && now.Starts != start.Seen.Starts)) return;
                         now.Starts = RestoreOwed;
-                        data = Encoding.ASCII.GetBytes(now.Format()); // as long as before: only the digit of the counter differs
-                        fs.Position = 0;
-                        fs.Write(data, 0, data.Length);
-                        fs.SetLength(data.Length);
-                        fs.Flush(true);
+                        Overwrite(fs, now);
                     }
                 }
             }
@@ -828,14 +877,42 @@ namespace TempPulse
             UpdatePaths p = start.Paths;
             if (!File.Exists(p.Journal)) return true;
             UpdateJournal now;
-            if (!TryReadJournal(p, out now)) return false;
-            bool mine;
-            if (now == null || start.Seen == null) mine = now == null && start.Seen == null; // damaged then and now
-            else if (now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) mine = false; // a later update
-            else mine = start.OwnSha != now.NewSha || (now.Starts <= MaxUnconfirmedStarts && !RestoreBegun(p, now) && RestoreRecorded(p, now) == false); // copied by hand, or not failed
-            if (!mine) return false;
-            TryDelete(p.Journal);
+            if (!TryReadJournal(p, out now) || !MayConfirm(start, now)) return false;
+            Step("confirm-judged");
+            // KI-12: judged again and deleted through one handle, because the helper may just have noted a failed restore.
+            try
+            {
+                using (SafeFileHandle h = OpenJournal(p, DELETE, 0))
+                using (var fs = new FileStream(h, FileAccess.Read))
+                {
+                    bool marked = Marked(h);
+                    if (!MayConfirm(start, ReadJournal(fs))) return false;
+                    Step("confirm-held");
+                    // The mark can be set in spite of the handle, but not once the file is being deleted: look again then.
+                    if (!SetDelete(h, true) || (!marked && Marked(h) && SetDelete(h, false))) return false;
+                }
+            }
+            catch { return false; } // held or gone: the caller asks again
             return !File.Exists(p.Journal);
+        }
+
+        private static bool MayConfirm(PendingStart start, UpdateJournal now)
+        {
+            UpdatePaths p = start.Paths;
+            if (now == null || start.Seen == null) return now == null && start.Seen == null; // damaged then and now
+            if (now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) return false; // a later update
+            return start.OwnSha != now.NewSha || (now.Starts <= MaxUnconfirmedStarts && !RestoreBegun(p, now) && RestoreRecorded(p, now) == false); // copied by hand, or not failed
+        }
+
+        private static bool SetDelete(SafeFileHandle h, bool delete)
+        {
+            IntPtr buf = Marshal.AllocHGlobal(4);
+            try
+            {
+                Marshal.WriteInt32(buf, delete ? 1 : 0); // FILE_DISPOSITION_INFO { BOOLEAN DeleteFile; }
+                return SetFileInformationByHandle(h, FileDispositionInfo, buf, 4);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
         }
 
         // ---------------------------------------------------------------- messages
@@ -1141,7 +1218,7 @@ namespace TempPulse
         private const uint FILE_READ_ATTRIBUTES = 0x80, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FSCTL_READ_FILE_USN_DATA = 0x000900EB;
         private const uint FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4, OPEN_EXISTING = 3;
         private const uint MOVEFILE_REPLACE_EXISTING = 1, MOVEFILE_WRITE_THROUGH = 8;
-        private const int FileRenameInfo = 3;
+        private const int FileRenameInfo = 3, FileDispositionInfo = 4;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
