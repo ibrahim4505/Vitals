@@ -134,6 +134,7 @@ static class UpdaterChecks
             BlockedRollback();
             UnwrittenRollback();
             RollbackRecord();
+            UnrecordedRollback();
             UnreadableJournal();
             SameTimesJournal();
             OtherFiles();
@@ -727,12 +728,13 @@ static class UpdaterChecks
     static FileStream Hold(string path) { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); }
 
     /// <summary>The new version is installed and started once, then a restore fails: the EXE is held, and the first writes of the journal too.</summary>
-    static UpdatePaths FailedRestore(int refusedWrites, bool copy, string at)
+    static UpdatePaths FailedRestore(int refusedWrites, bool copy, string at, bool record = true)
     {
         UpdatePaths p = Staged();
         Apply(p, new Host { OnLaunch = (e, a) => new Child() });
         Start(p, true, null);
         if (!copy) Directory.CreateDirectory(p.Restore); // no copy can be written
+        if (!record) Directory.CreateDirectory(p.JournalTemp); // and no record
         // 10 writes with 9 waits, 11 waits for the EXE, 10 writes with 9 waits: 29 waits come before the 20th write.
         int waits = 0, until = refusedWrites == 20 ? int.MaxValue : copy ? 29 : 18;
         FileStream journal = Hold(p.Journal);
@@ -742,6 +744,7 @@ static class UpdaterChecks
         using (Hold(p.Target)) rc = UpdateInstaller.RunRecover(p, h);
         journal.Dispose();
         if (!copy) Directory.Delete(p.Restore);
+        if (!record) Directory.Delete(p.JournalTemp);
         Check(rc == UpdateInstaller.ExitRollbackFailed && waits == (copy ? 29 : 18) && h.Launches.Single() == "Vitals.exe|--update-failed=rollback" &&
             UpdateInstaller.ReadJournal(p).Starts == (refusedWrites == 20 ? 1 : UpdateInstaller.RestoreOwed) && Is(p.Target, New) && Is(p.Backup, Old) && (copy ? Is(p.Restore, Old) : !File.Exists(p.Restore)),
             "KI-12 setup: the restore failed and " + refusedWrites + " writes of the journal were refused" + at);
@@ -950,6 +953,10 @@ static class UpdaterChecks
                 string at = " (" + session + (held ? ", held again at the next start" : "") + ")";
                 UpdatePaths p = FailedRestore(20, false, at);
                 Check(File.ReadAllText(p.JournalTemp) == Owed(), "KI-12 setup: the helper left its record" + at);
+                Check(Marked(p), "KI-12 setup: and its mark" + at);
+                File.SetAttributes(p.Journal, FileAttributes.Normal); // only the record says it here, as on FAT
+                Thread.Sleep(30);
+                File.WriteAllText(p.JournalTemp, Owed());
                 if (session[1] == '3') using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, session.EndsWith("reading") ? FileShare.Read : FileShare.None)) { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
                 if (held) using (new FileStream(p.JournalTemp, FileMode.Open, FileAccess.Read, FileShare.None))
                 {
@@ -971,6 +978,7 @@ static class UpdaterChecks
         {
             UpdatePaths p = FailedRestore(20, false, " (open instance)");
             string record = File.ReadAllText(p.JournalTemp);
+            File.SetAttributes(p.Journal, FileAttributes.Normal); // only the record says it here
             File.Delete(p.JournalTemp);
             Start(p, true, null);
             Thread.Sleep(30); // the helper needs seconds for this
@@ -1023,15 +1031,102 @@ static class UpdaterChecks
             UpdateInstaller.StepHook = step => { seen |= File.Exists(p.JournalTemp); if (step == cut) throw new Interrupted(); };
             try { Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => 0 } }); } catch (Interrupted) { }
             UpdateInstaller.StepHook = null;
-            for (int i = 0; i < 2; i++) { Start(p, true, null); seen |= File.Exists(p.JournalTemp); }
+            for (int i = 0; i < 2; i++) { Start(p, true, null); seen |= File.Exists(p.JournalTemp) || Marked(p); }
             // Not even when a start could not be counted: that record says starts=2 or 3.
             if (File.Exists(p.Journal))
             {
                 using (Hold(p.Journal)) Start(p, true, null);
-                seen |= File.Exists(p.JournalTemp) && File.ReadAllText(p.JournalTemp) == Owed();
+                seen |= Marked(p) || (File.Exists(p.JournalTemp) && File.ReadAllText(p.JournalTemp) == Owed());
             }
             Check(!seen && Whole(p), "KI-12: no owed record in a healthy update" + (cut == "" ? "" : ", helper ended at " + cut));
             UpdateInstaller.OnCleanExit();
+        }
+    }
+
+    static bool Marked(UpdatePaths p) { return File.Exists(p.Journal) && (File.GetAttributes(p.Journal) & FileAttributes.Temporary) != 0; }
+
+    // KI-12, T-80: as above, but the record beside the journal was never written or is gone as well.
+    static void UnrecordedRollback()
+    {
+        foreach (bool record in new[] { true, false })
+            foreach (string session in new[] { "K3, journal held without sharing", "K3, journal held for reading", "K4, message never opened" })
+                foreach (bool closed in new[] { true, false })
+                {
+                    string at = " (" + (record ? "record removed, " : "record never written, ") + session + (closed ? ", closed)" : ", used for more than 10 s)");
+                    UpdatePaths p = FailedRestore(20, false, at, record);
+                    File.Delete(p.JournalTemp);
+                    if (session[1] == '3')
+                    {
+                        Directory.CreateDirectory(p.JournalTemp);
+                        using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, session.EndsWith("reading") ? FileShare.Read : FileShare.None)) { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
+                        Directory.Delete(p.JournalTemp);
+                    }
+                    Check(Counted(p) == 1 && !File.Exists(p.JournalTemp) && !File.Exists(p.Restore) && Is(p.Target, New) && Is(p.Backup, Old), "KI-12 setup: only starts=1 is left" + at);
+                    var h = new Host();
+                    UpdateStartup next = Start(p, true, h);
+                    if (next == UpdateStartup.Normal && !closed) StayOpen();
+                    UpdateInstaller.OnCleanExit();
+                    UpdateInstaller.CleanLeftovers(p);
+                    Check(Is(p.Target, Old) || Is(p.Backup, Old), "KI-12: the only good copy is not deleted" + at);
+                    Check(next == UpdateStartup.RollbackStarted && Is(p.Target, Old) && h.Launches.SingleOrDefault() == "Vitals.exe|--update-failed=launch", "KI-12: the next normal start restores without a record" + at);
+                    Start(p, false, null);
+                    Check(OnlyTarget(p), "KI-12: nothing is left after the restore" + at);
+                }
+
+        // Open since before the restore failed: neither closing it nor its working UI confirms.
+        foreach (bool closed in new[] { true, false })
+        {
+            UpdatePaths p = FailedRestore(20, false, " (open instance, no record)", false);
+            if (closed) UpdateInstaller.OnCleanExit(); else StayOpen();
+            UpdateInstaller.CleanLeftovers(p);
+            Check(File.Exists(p.Journal) && Is(p.Backup, Old), "KI-12: an open instance does not confirm without a record (" + (closed ? "closed" : "used for more than 10 s") + ")");
+        }
+
+        // The helper that watched the crash, and an EXE that cannot even be read during the restore.
+        foreach (FileShare share in new[] { FileShare.Read, FileShare.None })
+        {
+            string at = " (crash, EXE held with " + share + ")";
+            UpdatePaths p = Staged();
+            FileStream journal = null, exe = null;
+            var h = new Host();
+            h.OnLaunch = (e, a) =>
+            {
+                if (a != "") return new Child();
+                Start(p, true, null); // starts=1
+                Directory.CreateDirectory(p.Restore); Directory.CreateDirectory(p.JournalTemp);
+                journal = Hold(p.Journal);
+                return new Child { Exit = () => { if (exe == null) exe = new FileStream(p.Target, FileMode.Open, FileAccess.Read, share); return CrashCode; } };
+            };
+            int rc = Apply(p, h);
+            journal.Dispose(); exe.Dispose();
+            Directory.Delete(p.Restore); Directory.Delete(p.JournalTemp);
+            Check(rc == UpdateInstaller.ExitRollbackFailed && Counted(p) == 1 && Is(p.Target, New) && Is(p.Backup, Old), "KI-12 setup: the restore after the crash failed" + at);
+            UpdateStartup next = Start(p, true, new Host());
+            UpdateInstaller.OnCleanExit();
+            UpdateInstaller.CleanLeftovers(p);
+            Check(next == UpdateStartup.RollbackStarted && Is(p.Target, Old), "KI-12: the next normal start restores" + at);
+        }
+
+        // A healthy starts=1 stays healthy, whatever ordinary programs do to the file, and a mark needs its own journal and backup.
+        foreach (string what in new[] { "untouched", "Normal", "Hidden", "System", "NotContentIndexed", "Offline", "mark removed", "journal replaced after it", "foreign backup", "no backup" })
+        {
+            bool failed = !Enum.IsDefined(typeof(FileAttributes), what) && what != "untouched";
+            UpdatePaths p = failed ? FailedRestore(20, false, " (" + what + ")", false) : Staged();
+            if (!failed)
+            {
+                Apply(p, new Host { OnLaunch = (e, a) => new Child() });
+                Start(p, true, null);
+                Check(Counted(p) == 1 && !Marked(p), "KI-12: a healthy start is not marked");
+                if (what != "untouched") File.SetAttributes(p.Journal, (FileAttributes)Enum.Parse(typeof(FileAttributes), what));
+            }
+            if (what == "mark removed") File.SetAttributes(p.Journal, FileAttributes.Normal);
+            if (what == "journal replaced after it") { string text = File.ReadAllText(p.Journal); File.Delete(p.Journal); File.WriteAllText(p.Journal, text); }
+            if (what == "foreign backup") File.WriteAllBytes(p.Backup, FakePe(9));
+            if (what == "no backup") File.Delete(p.Backup);
+            Check(Start(p, true, null) == UpdateStartup.Normal && Is(p.Target, New) && Counted(p) == 2 && !Marked(p), "KI-12: starts=1 alone restores nothing, " + what);
+            UpdateInstaller.OnCleanExit();
+            UpdateInstaller.CleanLeftovers(p);
+            Check(OnlyTarget(p) && Is(p.Target, New), "KI-12: the new version confirms itself, " + what);
         }
     }
 

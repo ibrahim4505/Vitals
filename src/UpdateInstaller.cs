@@ -116,6 +116,9 @@ namespace TempPulse
         internal const int MaxUnconfirmedStarts = 3;
         // Journal start counter once the new version has failed: it can never confirm itself any more.
         internal const int RestoreOwed = MaxUnconfirmedStarts + 1;
+        // The same, on the journal file itself: Windows lets it be set while another program keeps the file from being written.
+        // Explorer and attrib cannot set this one, and every later write of the journal is a new file without it.
+        private const FileAttributes OwedMark = FileAttributes.Temporary;
         internal const int ParentExitTimeoutMs = 120000;
         internal const int HelperReadyTimeoutMs = 30000;
         internal const int WatchTimeoutMs = 10 * 60 * 1000;
@@ -419,13 +422,22 @@ namespace TempPulse
         // The next normal start asks for the restore instead of testing the failed version again.
         private static void MarkOwed(UpdatePaths p, UpdateJournal journal, IUpdateHost host)
         {
-            if (!UpdateChecker.IsHex64(journal.OldSha) || !SameSha(p.Target, journal.NewSha)) return;
+            if (!UpdateChecker.IsHex64(journal.OldSha) || !UpdateChecker.IsHex64(journal.NewSha)) return;
+            // An EXE that cannot be read now may still be the failed one: the next start compares it again.
+            if (!SameSha(p.Target, journal.NewSha) && (TrySha(p.Target) != null || !File.Exists(p.Target))) return;
             journal.Starts = RestoreOwed;
+            Mark(p);
             for (int i = 0; i < 10; i++)
             {
                 if (i > 0) host.Sleep(100); // a scanner may hold it for a moment
                 try { WriteJournal(p, journal); return; } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
+        }
+
+        // Before the writes that may be refused. Without a journal there is nothing to mark.
+        private static void Mark(UpdatePaths p)
+        {
+            try { File.SetAttributes(p.Journal, File.GetAttributes(p.Journal) | OwedMark); } catch { }
         }
 
         private static int Abandon(UpdatePaths p, string oldSha, FileStream held, IUpdateHost host, string reason)
@@ -590,16 +602,21 @@ namespace TempPulse
 
         /// <summary>
         /// KI-12 K3/K4: no copy, no write to the journal, and the version with the message could not tell it either. What is left is
-        /// the record the helper wrote beside the journal. Only a restore writes one that says "owed", and every later write of the
+        /// the mark on the journal, or without it (FAT, no right to set it) the record the helper wrote beside the journal. Only a restore writes one that says "owed", and every later write of the
         /// journal takes it away, so a healthy update has none. It counts only for this pair of versions, beside its backup, and
         /// written after the last change of the journal: an old one proves nothing. null: there is one that cannot be read now.
         /// </summary>
         private static bool? RestoreRecorded(UpdatePaths p, UpdateJournal journal)
         {
-            if (!File.Exists(p.JournalTemp) || !File.Exists(p.Backup)) return false;
+            if (!File.Exists(p.Backup)) return false;
             string text, backup = TrySha(p.Backup);
             if (backup != null && backup != journal.OldSha) return false;
-            try { text = File.ReadAllText(p.JournalTemp, Encoding.ASCII); }
+            try
+            {
+                if ((File.GetAttributes(p.Journal) & OwedMark) != 0) return true;
+                if (!File.Exists(p.JournalTemp)) return false;
+                text = File.ReadAllText(p.JournalTemp, Encoding.ASCII);
+            }
             catch (FileNotFoundException) { return false; }
             catch { return null; }
             var owed = new UpdateJournal { OldSha = journal.OldSha, NewSha = journal.NewSha, Starts = RestoreOwed };
