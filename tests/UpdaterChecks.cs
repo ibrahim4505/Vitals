@@ -133,6 +133,7 @@ static class UpdaterChecks
             StartCounter();
             BlockedRollback();
             UnwrittenRollback();
+            RollbackRecord();
             UnreadableJournal();
             SameTimesJournal();
             OtherFiles();
@@ -850,7 +851,6 @@ static class UpdaterChecks
             foreach (bool copy in new[] { true, false })
                 foreach (string use in new[] { "message closed", "journal held all the time", "no message", "by hand" })
                 {
-                    if (!copy && refused == 20 && use != "message closed" && use != "by hand") continue; // nothing on the disk tells it
                     string at = " (" + refused + " refused, " + (copy ? "copy" : "no copy") + ", " + use + ")";
                     UpdatePaths p = FailedRestore(refused, copy, at);
                     if (use == "message closed") { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
@@ -936,6 +936,103 @@ static class UpdaterChecks
         using (new FileStream(q.Target, FileMode.Open, FileAccess.Read, FileShare.None))
             Check(UpdateInstaller.RunRecover(q, never) == UpdateInstaller.ExitNotApplied && never.Launches.Count == 0, "KI-12: an EXE that cannot be read stops the restore before it begins");
         Check(UpdateInstaller.ReadJournal(q).Starts == 1 && !File.Exists(q.JournalTemp) && !File.Exists(q.Restore) && Is(q.Backup, Old), "KI-12: and leaves the files as they were");
+    }
+
+    static int Counted(UpdatePaths p) { UpdateJournal j = UpdateInstaller.ReadJournal(p); return j == null ? -1 : j.Starts; }
+    static string Owed() { return new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = UpdateInstaller.RestoreOwed }.Format(); }
+
+    // KI-12 K3 and K4: no copy, 20 refused writes, and the version with the message could not write either or was never opened.
+    static void RollbackRecord()
+    {
+        foreach (string session in new[] { "K3, journal held without sharing", "K3, journal held for reading", "K4, message never opened" })
+            foreach (bool held in new[] { false, true })
+            {
+                string at = " (" + session + (held ? ", held again at the next start" : "") + ")";
+                UpdatePaths p = FailedRestore(20, false, at);
+                Check(File.ReadAllText(p.JournalTemp) == Owed(), "KI-12 setup: the helper left its record" + at);
+                if (session[1] == '3') using (new FileStream(p.Journal, FileMode.Open, FileAccess.Read, session.EndsWith("reading") ? FileShare.Read : FileShare.None)) { Start(p, false, null); UpdateInstaller.OnCleanExit(); }
+                if (held) using (new FileStream(p.JournalTemp, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    // It cannot be read now: neither a restore nor a confirmation because of that.
+                    Check(Start(p, true, null) == UpdateStartup.Normal, "KI-12: a record that cannot be read starts nothing" + at);
+                    UpdateInstaller.OnCleanExit();
+                    Check(Counted(p) == 1 && Is(p.Backup, Old), "KI-12: and confirms nothing" + at);
+                }
+                UpdateInstaller.CleanLeftovers(p);
+                var h = new Host();
+                Check(Start(p, true, h) == UpdateStartup.RollbackStarted && Is(p.Target, Old) && h.Launches.SingleOrDefault() == "Vitals.exe|--update-failed=launch", "KI-12: the next normal start restores" + at);
+                UpdateInstaller.OnCleanExit();
+                Start(p, false, null);
+                Check(OnlyTarget(p), "KI-12: nothing is left after the restore" + at);
+            }
+
+        // The instance was already open when the restore failed: neither closing it nor its working UI confirms.
+        foreach (bool closed in new[] { true, false })
+        {
+            UpdatePaths p = FailedRestore(20, false, " (open instance)");
+            string record = File.ReadAllText(p.JournalTemp);
+            File.Delete(p.JournalTemp);
+            Start(p, true, null);
+            Thread.Sleep(30); // the helper needs seconds for this
+            File.WriteAllText(p.JournalTemp, record);
+            if (closed) UpdateInstaller.OnCleanExit(); else StayOpen();
+            UpdateInstaller.CleanLeftovers(p);
+            Check(File.Exists(p.Journal) && Is(p.Backup, Old), "KI-12: an open instance does not confirm after the helper left its record (" + (closed ? "closed" : "used for more than 10 s") + ")");
+        }
+
+        // The record alone is no reason: it has to belong to this update and to be newer than the last change of its journal.
+        foreach (string what in new[] { "no record", "older record", "older record copied here", "journal written after it", "counter changed after it, same times", "journal made again after it, same times",
+            "another old version", "another new version", "not owed", "changed text", "damaged", "foreign backup", "no backup" })
+        {
+            UpdatePaths p = Staged();
+            Apply(p, new Host { OnLaunch = (e, a) => new Child() });
+            Start(p, true, null); // starts=1
+            DateTime created = File.GetCreationTimeUtc(p.Journal), written = File.GetLastWriteTimeUtc(p.Journal);
+            Thread.Sleep(30);
+            string text = Owed();
+            if (what == "another old version") text = text.Replace(OldSha, Sha(FakePe(9)));
+            if (what == "another new version") text = text.Replace(NewSha, Sha(FakePe(9)));
+            if (what == "not owed") text = text.Replace("starts=4", "starts=3");
+            if (what == "changed text") text += "\n";
+            if (what == "damaged") text = text.Substring(0, 40);
+            if (what != "no record") File.WriteAllText(p.JournalTemp, text);
+            if (what == "older record") File.SetLastWriteTimeUtc(p.JournalTemp, written.AddMinutes(-1));
+            if (what == "older record copied here")
+            {
+                File.SetLastWriteTimeUtc(p.JournalTemp, written.AddMinutes(-1));
+                File.Copy(p.JournalTemp, p.JournalTemp + "2"); File.Delete(p.JournalTemp); File.Move(p.JournalTemp + "2", p.JournalTemp);
+            }
+            var j = new UpdateJournal { OldSha = OldSha, NewSha = NewSha, Starts = 1 };
+            if (what.StartsWith("counter")) j.Starts = 2;
+            if (what.StartsWith("journal made")) File.Delete(p.Journal);
+            if (what.StartsWith("journal") || what.StartsWith("counter")) File.WriteAllText(p.Journal, j.Format());
+            if (what.EndsWith("same times")) { File.SetCreationTimeUtc(p.Journal, created); File.SetLastWriteTimeUtc(p.Journal, written); }
+            if (what == "foreign backup") File.WriteAllBytes(p.Backup, FakePe(9));
+            if (what == "no backup") File.Delete(p.Backup);
+            Check(Start(p, true, null) == UpdateStartup.Normal && Is(p.Target, New) && Counted(p) == j.Starts + 1, "KI-12: no restore because of the record, " + what);
+            UpdateInstaller.OnCleanExit();
+            UpdateInstaller.CleanLeftovers(p);
+            Check(OnlyTarget(p) && Is(p.Target, New), "KI-12: the new version can still confirm itself, " + what);
+        }
+
+        // A healthy update never leaves such a record, whatever it is interrupted by.
+        foreach (string cut in new[] { "", "journal", "parent-exited", "replace-verified", "swapped", "launched" })
+        {
+            UpdatePaths p = Staged();
+            bool seen = false;
+            UpdateInstaller.StepHook = step => { seen |= File.Exists(p.JournalTemp); if (step == cut) throw new Interrupted(); };
+            try { Apply(p, new Host { OnLaunch = (e, a) => new Child { Exit = () => 0 } }); } catch (Interrupted) { }
+            UpdateInstaller.StepHook = null;
+            for (int i = 0; i < 2; i++) { Start(p, true, null); seen |= File.Exists(p.JournalTemp); }
+            // Not even when a start could not be counted: that record says starts=2 or 3.
+            if (File.Exists(p.Journal))
+            {
+                using (Hold(p.Journal)) Start(p, true, null);
+                seen |= File.Exists(p.JournalTemp) && File.ReadAllText(p.JournalTemp) == Owed();
+            }
+            Check(!seen && Whole(p), "KI-12: no owed record in a healthy update" + (cut == "" ? "" : ", helper ended at " + cut));
+            UpdateInstaller.OnCleanExit();
+        }
     }
 
     static void OtherFiles()

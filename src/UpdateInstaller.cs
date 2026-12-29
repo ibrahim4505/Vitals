@@ -542,12 +542,16 @@ namespace TempPulse
                     _pending = pending; // damaged journal or a version copied here by hand: ends when healthy
                     return UpdateStartup.Normal;
                 }
-                if (journal.Starts >= MaxUnconfirmedStarts || RestoreBegun(p, journal))
+                bool? recorded = RestoreRecorded(p, journal);
+                bool begun = RestoreBegun(p, journal);
+                // As with the journal: a record that cannot be read now decides nothing, and this session does not remove it.
+                if (recorded == null && !begun && journal.Starts < MaxUnconfirmedStarts) return UpdateStartup.Normal;
+                if (journal.Starts >= MaxUnconfirmedStarts || begun || recorded == true)
                 {
                     string backup = File.Exists(p.Backup) ? TrySha(p.Backup) : "";
                     if (backup == null) return UpdateStartup.RestoreBlocked;
-                    // Below the limit only the copy tells it, so the copy must have been read.
-                    if (journal.Starts < MaxUnconfirmedStarts && !SameSha(p.Restore, journal.OldSha)) return UpdateStartup.RestoreBlocked;
+                    // Below the limit and without a record only the copy tells it, so the copy must have been read.
+                    if (journal.Starts < MaxUnconfirmedStarts && recorded != true && !SameSha(p.Restore, journal.OldSha)) return UpdateStartup.RestoreBlocked;
                     if (backup == journal.OldSha)
                     {
                         // Without the lock the restore has to wait for a later start. No confirmation here either.
@@ -582,6 +586,39 @@ namespace TempPulse
                 if (sha != null && sha != journal.OldSha) return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// KI-12 K3/K4: no copy, no write to the journal, and the version with the message could not tell it either. What is left is
+        /// the record the helper wrote beside the journal. Only a restore writes one that says "owed", and every later write of the
+        /// journal takes it away, so a healthy update has none. It counts only for this pair of versions, beside its backup, and
+        /// written after the last change of the journal: an old one proves nothing. null: there is one that cannot be read now.
+        /// </summary>
+        private static bool? RestoreRecorded(UpdatePaths p, UpdateJournal journal)
+        {
+            if (!File.Exists(p.JournalTemp) || !File.Exists(p.Backup)) return false;
+            string text, backup = TrySha(p.Backup);
+            if (backup != null && backup != journal.OldSha) return false;
+            try { text = File.ReadAllText(p.JournalTemp, Encoding.ASCII); }
+            catch (FileNotFoundException) { return false; }
+            catch { return null; }
+            var owed = new UpdateJournal { OldSha = journal.OldSha, NewSha = journal.NewSha, Starts = RestoreOwed };
+            return text == owed.Format() && WrittenAfter(p.JournalTemp, p.Journal);
+        }
+
+        // The change time of the older file cannot be put back like its other times. The USN also orders changes at the same moment.
+        private static bool WrittenAfter(string path, string older)
+        {
+            byte[] info, basic, before;
+            long usn, usnBefore;
+            using (SafeFileHandle a = OpenAttributes(path))
+            using (SafeFileHandle b = OpenAttributes(older))
+            {
+                if (a.IsInvalid || b.IsInvalid || !FileFacts(a, out info, out basic, out usn) || !FileFacts(b, out info, out before, out usnBefore)) return false;
+            }
+            long written = BitConverter.ToInt64(basic, 16), changed = BitConverter.ToInt64(before, 24);
+            if (changed <= 0) return false; // FAT: nothing proves the order
+            return usn != 0 && usnBefore != 0 ? usn > usnBefore && written >= changed : written > changed;
         }
 
         // K2b: the failed rename can leave the helper's exact restore record beside a locked journal.
@@ -649,9 +686,14 @@ namespace TempPulse
         }
 
         // Asks only for attributes: that works while another program holds the file with no sharing at all.
+        private static SafeFileHandle OpenAttributes(string path)
+        {
+            return CreateFile(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        }
+
         private static string JournalIdentity(UpdatePaths p, out bool provable)
         {
-            using (SafeFileHandle h = CreateFile(p.Journal, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero))
+            using (SafeFileHandle h = OpenAttributes(p.Journal))
             {
                 provable = false;
                 return h.IsInvalid ? null : FileIdentity(h, out provable);
@@ -665,18 +707,31 @@ namespace TempPulse
         /// </summary>
         private static string FileIdentity(SafeFileHandle h, out bool provable)
         {
+            byte[] info, basic;
+            long usn;
+            provable = false;
+            if (!FileFacts(h, out info, out basic, out usn)) return null;
+            long changed = BitConverter.ToInt64(basic, 24);
+            provable = usn != 0 || (changed > 0 && DateTime.UtcNow.ToFileTimeUtc() - changed > TimeSpan.TicksPerSecond);
+            return BitConverter.ToString(info, 4, 8) + BitConverter.ToString(info, 20) + BitConverter.ToString(basic, 24, 8) + usn.ToString(CultureInfo.InvariantCulture);
+        }
+
+        // False: cannot be asked, or a link.
+        private static bool FileFacts(SafeFileHandle h, out byte[] info, out byte[] basic, out long usn)
+        {
             // BY_HANDLE_FILE_INFORMATION: attributes 0, created 4, accessed 12, written 20, volume 28, size 32, links 40, ID 44.
             // FILE_BASIC_INFO: created 0, accessed 8, written 16, changed 24, attributes 32.
             // USN_RECORD_V2: USN 24. It is 0 or fails on a volume without a change journal.
-            byte[] info = new byte[52], basic = new byte[40], usn = new byte[1024];
-            provable = false;
+            info = new byte[52];
+            basic = new byte[40];
+            usn = 0;
+            var record = new byte[1024];
             if (!GetFileInformationByHandle(h, info) || !GetFileInformationByHandleEx(h, 0, basic, (uint)basic.Length) ||
-                (BitConverter.ToInt32(info, 0) & (int)FileAttributes.ReparsePoint) != 0) return null;
+                (BitConverter.ToInt32(info, 0) & (int)FileAttributes.ReparsePoint) != 0) return false;
             uint got;
-            if (!DeviceIoControl(h, FSCTL_READ_FILE_USN_DATA, IntPtr.Zero, 0, usn, (uint)usn.Length, out got, IntPtr.Zero) || BitConverter.ToInt16(usn, 4) != 2) usn = new byte[32];
-            long changed = BitConverter.ToInt64(basic, 24);
-            provable = BitConverter.ToInt64(usn, 24) != 0 || (changed > 0 && DateTime.UtcNow.ToFileTimeUtc() - changed > TimeSpan.TicksPerSecond);
-            return BitConverter.ToString(info, 4, 8) + BitConverter.ToString(info, 20) + BitConverter.ToString(basic, 24, 8) + BitConverter.ToString(usn, 24, 8);
+            if (DeviceIoControl(h, FSCTL_READ_FILE_USN_DATA, IntPtr.Zero, 0, record, (uint)record.Length, out got, IntPtr.Zero) && BitConverter.ToInt16(record, 4) == 2)
+                usn = BitConverter.ToInt64(record, 24);
+            return true;
         }
 
         // The helper said that the restore failed. It may have been unable to write that down, also without a copy.
@@ -760,7 +815,7 @@ namespace TempPulse
             bool mine;
             if (now == null || start.Seen == null) mine = now == null && start.Seen == null; // damaged then and now
             else if (now.OldSha != start.Seen.OldSha || now.NewSha != start.Seen.NewSha) mine = false; // a later update
-            else mine = start.OwnSha != now.NewSha || (now.Starts <= MaxUnconfirmedStarts && !RestoreBegun(p, now)); // copied by hand, or not failed
+            else mine = start.OwnSha != now.NewSha || (now.Starts <= MaxUnconfirmedStarts && !RestoreBegun(p, now) && RestoreRecorded(p, now) == false); // copied by hand, or not failed
             if (!mine) return false;
             TryDelete(p.Journal);
             return !File.Exists(p.Journal);
