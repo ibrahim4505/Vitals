@@ -13,7 +13,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $refs = '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll', '/r:System.IO.Compression.dll'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('VitalsUpdaterE2E-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $root
-$script:failed = 0; $script:passed = 0; $script:case = 0
+$script:failed = 0; $script:passed = 0; $script:case = 0; $script:ended = 0; $script:left = 0
 $tr = -join [char[]](0x011F, 0x00FC, 0x015F, 0x0130)
 
 function Test([bool]$ok, [string]$name) {
@@ -60,14 +60,46 @@ function Wait-Log([string]$pattern, [int]$seconds = 60) {
     while ($c.Elapsed.TotalSeconds -lt $seconds) { if ((Log-Text) -match $pattern) { return $true }; Start-Sleep -Milliseconds 100 }
     $false
 }
-# Processes started from this test folder only.
-function Our-Processes { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' -and $_.Path -and $_.Path.StartsWith($root, 'OrdinalIgnoreCase') }) }
+# Processes started from this test folder only. KI-27: a closing process loses its path between two reads, so it is read once
+# and kept as OwnPath. Without a path (closing, or refused by Windows) nobody can say whose it is: never ours.
+function Is-Ours([string]$path) { $path -and $path.StartsWith("$root\", 'OrdinalIgnoreCase') }
+function Our-Processes {
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'Vitals*' })) {
+        $path = try { $p.Path } catch { $null }
+        if (Is-Ours $path) { $p | Add-Member -NotePropertyName OwnPath -NotePropertyValue $path -Force -PassThru }
+    }
+}
+# Ends our processes, or only those of one EXE, and returns how many.
+function Stop-Ours([string]$path = '') {
+    $n = 0
+    foreach ($p in @(Our-Processes)) {
+        if ($path -and $p.OwnPath -ne $path) { continue }
+        try {
+            $null = $p.Handle # held from here on: Windows cannot give the process number to another program
+            $p.Refresh()
+            if (Is-Ours $p.Path) { $p.Kill(); $null = $p.WaitForExit(5000); $n++ }
+        } catch { } # closed by itself or refused: the callers look at what is still running
+    }
+    $n
+}
+function Close-Test {
+    $script:ended += Stop-Ours
+    $still = @(Our-Processes); $script:left += $still.Count
+    if ($still.Count) { $script:failed++; Write-Output "FAIL still running at the end: $(($still | ForEach-Object { $_.ProcessName }) -join ', ')" }
+}
+# A test process that does not close is a failure and must not hold up the run for ever.
+function Wait-Exit($p, [int]$seconds = 120) {
+    if ($p.WaitForExit($seconds * 1000)) { return }
+    $script:failed++; Write-Output "FAIL a test process did not close within $seconds s"
+    try { $p.Kill(); $null = $p.WaitForExit(5000) } catch { }
+}
 function Wait-Idle([int]$seconds = 90) {
     $c = [Diagnostics.Stopwatch]::StartNew(); $quiet = 0
     while ($c.Elapsed.TotalSeconds -lt $seconds) {
-        if ((Our-Processes).Count -eq 0) { $quiet++; if ($quiet -ge 5) { return } } else { $quiet = 0 }
+        if (@(Our-Processes).Count -eq 0) { $quiet++; if ($quiet -ge 5) { return } } else { $quiet = 0 }
         Start-Sleep -Milliseconds 100
     }
+    $script:failed++; Write-Output "FAIL test processes still running after $seconds s"
 }
 function Is-Version([string]$v) { (Test-Path -LiteralPath $script:exe) -and (Sha $script:exe) -eq (Sha $builds[$v]) }
 function File-Count { @(Get-ChildItem -LiteralPath $script:dir -Force).Count }
@@ -94,7 +126,8 @@ try {
             }
             Start-Sleep -Milliseconds 250
             foreach ($r in @($running | Where-Object { $_.P.HasExited })) {
-                $text = Get-Content -LiteralPath $r.Out; $text | Where-Object { $_ -notlike 'E2E *' }
+                $text = Get-Content -LiteralPath $r.Out; $text | Where-Object { $_ -notlike 'E2E *' -and $_ -notlike 'processes *' }
+                if (($text -join "`n") -match 'processes ended=(\d+) left=(\d+)') { $script:ended += [int]$Matches[1]; $script:left += [int]$Matches[2] }
                 $sum = ($text | Where-Object { $_ -like 'E2E *' }) -join ''
                 if ($sum -match 'passed=(\d+) failed=(\d+)') { $script:passed += [int]$Matches[1]; $script:failed += [int]$Matches[2]; $ran++ }
                 else { $script:failed++; Write-Output "FAIL group $($r.Name) did not finish"; Get-Content -LiteralPath "$($r.Out).err" }
@@ -128,10 +161,10 @@ try {
     if (Want 'killed') {
         New-Install; $env:E2E_MODE = 'slow'; $null = Start-App '--update'
         $null = Wait-Log 'B start'; Start-Sleep -Seconds 2
-        Our-Processes | Where-Object { $_.Path -eq $script:exe } | ForEach-Object { $_.Kill() }
+        $killed = Stop-Ours $script:exe
         Wait-Idle
-        Test ((Is-Version B) -and (Log-Text) -notmatch 'update-failed' -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-backup.exe'))) 'killed: ending a slow new version is no rollback and keeps the backup'
-        $env:E2E_MODE = ''; $p = Start-App; $p.WaitForExit(); Wait-Idle
+        Test ($killed -eq 1 -and (Is-Version B) -and (Log-Text) -notmatch 'update-failed' -and (Test-Path -LiteralPath (Join-Path $script:dir 'Vitals.update-backup.exe'))) 'killed: ending a slow new version is no rollback and keeps the backup'
+        $env:E2E_MODE = ''; $p = Start-App; Wait-Exit $p; Wait-Idle
         Test ((Is-Version B) -and (File-Count) -eq 1) 'killed: the next start confirms it'
     }
     if (Want 'slow') {
@@ -187,7 +220,7 @@ try {
             Copy-Item -LiteralPath $builds.A -Destination (Join-Path $script:dir 'Vitals.update-backup.exe'); Copy-Item -LiteralPath $builds.B -Destination $script:exe -Force
             [IO.File]::WriteAllText((Join-Path $script:dir 'Vitals.update-journal'), "vitals-update=1`nold=$a`nnew=$b`nstarts=9`n")
             $deny = Get-Acl -LiteralPath $script:dir; $deny.AddAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $deny)
-            $p = Start-App; $p.WaitForExit()
+            $p = Start-App; Wait-Exit $p
             Test ((Is-Version B) -and (Log-Text) -match 'B ran' -and (Log-Text) -notmatch 'rollback-requested') 'denied: without rights to restore, Vitals still opens'
         } finally { $free = Get-Acl -LiteralPath $script:dir; $null = $free.RemoveAccessRule($rule); [IO.Directory]::SetAccessControl($script:dir, $free) }
     }
@@ -199,9 +232,9 @@ try {
         $a = (Sha $builds.A).ToLower(); $b = (Sha $builds.B).ToLower()
         $me = Get-Process -Id $PID
         $psi = New-Object Diagnostics.ProcessStartInfo $backup, "--apply-update --old $a --new $b --parent $PID --parent-start $($me.StartTime.ToFileTimeUtc())"
-        $psi.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($psi); $p.WaitForExit()
+        $psi.UseShellExecute = $false; $p = [Diagnostics.Process]::Start($psi); Wait-Exit $p
         Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: a helper started by another program refuses'
-        $p = Start-App "--apply-update --old $a --new $b --parent $PID --parent-start 1"; $p.WaitForExit()
+        $p = Start-App "--apply-update --old $a --new $b --parent $PID --parent-start 1"; Wait-Exit $p
         Test ($p.ExitCode -eq 3 -and (Is-Version A)) 'foreign: the installed EXE is not a helper'
     }
     foreach ($step in $cutSteps) {
@@ -213,7 +246,7 @@ try {
                 $whole = (Is-Version A) -or (Is-Version B); $swapped = Is-Version B
                 Remove-Item env:E2E_CUT
                 for ($i = 0; $i -lt 6; $i++) {
-                    $p = Start-App; $p.WaitForExit(); Wait-Idle
+                    $p = Start-App; Wait-Exit $p; Wait-Idle
                     if ((File-Count) -eq 1) { break }
                 }
                 $want = if ($swapped -and $mode -eq '') { 'B' } else { 'A' }
@@ -228,7 +261,7 @@ try {
             $ok = Wait-Log "cut $step"; Wait-Idle
             $whole = (Is-Version A) -or (Is-Version B)
             Remove-Item env:E2E_CUT
-            for ($i = 0; $i -lt 6; $i++) { $p = Start-App; $p.WaitForExit(); Wait-Idle; if ((File-Count) -eq 1) { break } }
+            for ($i = 0; $i -lt 6; $i++) { $p = Start-App; Wait-Exit $p; Wait-Idle; if ((File-Count) -eq 1) { break } }
             Test ($ok -and $whole -and (Is-Version A) -and (File-Count) -eq 1) "cut: rollback killed after '$step' is finished later"
         }
     }
@@ -270,7 +303,7 @@ try {
             Test ($ok -and (Log-Text) -match "tampered $step" -and (Log-Text) -match 'helper-exit \d refused' -and (Log-Text) -notmatch 'C start' -and (Is-Version C) -and (Sha (Join-Path $script:dir 'Vitals.update-backup.exe')) -eq (Sha $builds.A)) "tampered: EXE replaced at '$step' is not started, backup kept"
             Remove-Item env:E2E_TAMPER; $env:E2E_MODE = ''
             $psi = New-Object Diagnostics.ProcessStartInfo (Join-Path $script:dir 'Vitals.update-backup.exe'); $psi.UseShellExecute = $false
-            [IO.File]::Delete($script:log); $p = [Diagnostics.Process]::Start($psi); $p.WaitForExit(); Wait-Idle
+            [IO.File]::Delete($script:log); $p = [Diagnostics.Process]::Start($psi); Wait-Exit $p; Wait-Idle
             Test ((Is-Version C) -and (Log-Text) -match 'refused' -and (Log-Text) -notmatch 'C start') "tampered: opening the backup does not start it either ($step)"
             [IO.File]::Delete($script:exe); $p = [Diagnostics.Process]::Start($psi); $ok = Wait-Log 'A ran'; Wait-Idle
             Test ($ok -and (Is-Version A) -and (File-Count) -eq 1) "tampered: after deleting it the backup restores the old version ($step)"
@@ -313,7 +346,7 @@ try {
         Write-Output ("INFO legacy, path with percent signs: updated = " + (Is-Version B) + ", old EXE intact = " + (Is-Version A))
     }
 } finally {
-    Our-Processes | ForEach-Object { try { $_.Kill(); $null = $_.WaitForExit(5000) } catch { } }
+    Close-Test
     Get-ChildItem env:E2E_* | Remove-Item
     Start-Sleep -Milliseconds 500
     if ($script:failed) { Get-ChildItem -LiteralPath $root -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName } }
@@ -323,5 +356,6 @@ try {
     }
     if (Test-Path -LiteralPath $root) { Write-Output "INFO test folder left behind: $root" }
 }
+Write-Output "processes ended=$script:ended left=$script:left" # still running when a group was over, and after that
 Write-Output "E2E passed=$script:passed failed=$script:failed"
 if ($script:failed) { exit 1 }
