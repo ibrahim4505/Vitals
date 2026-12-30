@@ -168,7 +168,7 @@ static class NvidiaHelperChecks
         AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, SilentWhilePowerUnknown, FreezeAfterRecovery, QueuedRequest, QueuedInEngine }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, SilentWhilePowerUnknown, FreezeAfterRecovery, QueuedRequest, QueuedInEngine, QueuedStart, StartTaken, () => HelloAsleep("poll"), () => HelloAsleep("ahead"), () => HelloAsleep("between") }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -1047,6 +1047,104 @@ static class NvidiaHelperChecks
             Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
             Check(e.Snapshot.Gpu.Available && c.Starts == 1 && w.ElapsedMilliseconds < 15000, "queue, engine: values back within 15 s, same helper (" + w.ElapsedMilliseconds + " ms)");
         }
+    }
+
+    static int Restarts(NvidiaHelperClient c)
+    {
+        object policy = typeof(NvidiaHelperClient).GetField("_policy", Bf).GetValue(c);
+        return ((List<long>)typeof(NvidiaRestartPolicy).GetField("_restarts", Bf).GetValue(policy)).Count;
+    }
+
+    // Asked to start in D0, and the next look comes before the thread of the client took the request. An idle client asks for
+    // nothing that could hold it, so its lock does (T-90).
+    static void QueuedStart()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            object gate = typeof(NvidiaHelperClient).GetField("_gate", Bf).GetValue(c);
+            Action<int> cancelled = then => { lock (gate) { power = 1; Poll(e); power = then; Poll(e); } };
+            foreach (int then in new[] { 4, 2, 0 })
+            {
+                string name = "queued start, then " + (then == 0 ? "unknown" : "D" + (then - 1)) + ": ";
+                cancelled(then);
+                Thread.Sleep(300);
+                Check(c.Starts == 0 && c.ProcessId == 0, name + "no helper (" + c.Starts + " starts)");
+                Check(c.State == NvidiaHelperState.Idle, name + "not left starting (" + c.State + ")");
+            }
+            power = 4;
+            for (int i = 0; i < 20; i++) { Poll(e); e.BeginGpuRead(0); e.ServiceGpu(); Thread.Sleep(10); }
+            Check(c.Starts == 0 && Seq(c) == 0, "queued start: nothing while it sleeps");
+
+            power = 1;
+            var w = Stopwatch.StartNew();
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return Get(e, "_nvFan") != null; });
+            var r = (NvidiaReading)Get(e, "_nvFan");
+            Check(r != null && r.Rpm == 1001 && c.Starts == 1 && Restarts(c) == 0, "queued start: one helper and a first answer after the return (" + w.ElapsedMilliseconds + " ms, " + c.Starts + " starts)");
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Check(e.Snapshot.Gpu.Available && w.ElapsedMilliseconds < 15000, "queued start: values within 15 s of the return (" + w.ElapsedMilliseconds + " ms)");
+
+            // Withdrawn starts are no tries: more of them than a window allows, and the real one still goes at once.
+            c.Drop("adapter", false);
+            Check(Until(3000, () => c.State == NvidiaHelperState.Idle), "queued start: session ended");
+            Thread.Sleep(1200); // the wait after an ordinary end
+            for (int i = 0; i < 5; i++) { cancelled(4); Thread.Sleep(20); }
+            Check(c.Starts == 1 && Restarts(c) == 0, "queued start: withdrawn ones use up no restart (" + c.Starts + " starts, " + Restarts(c) + " restarts)");
+            power = 1; Poll(e);
+            Check(Until(3000, () => c.State == NvidiaHelperState.Ready) && c.Starts == 2 && Restarts(c) == 1, "queued start: the next real one goes at once (" + c.Starts + " starts, " + Restarts(c) + " restarts)");
+        }
+    }
+
+    // Too late: the client took the start before the GPU fell asleep. That helper opens, but is asked nothing.
+    static void StartTaken()
+    {
+        int power = 1;
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () => power);
+            Poll(e);
+            Check(Until(3000, () => c.Starts == 1), "start taken: started");
+            power = 4; Poll(e);
+            Check(Until(8000, () => { Poll(e); Thread.Sleep(10); return c.State == NvidiaHelperState.Ready; }), "start taken: the helper opens");
+            for (int i = 0; i < 30; i++) { Poll(e); e.ServiceGpu(); Thread.Sleep(10); }
+            Check(Seq(c) == 0 && c.Starts == 1, "start taken: no message while it sleeps (" + Seq(c) + ")");
+            power = 1;
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return Get(e, "_nvFan") != null; });
+            var r = (NvidiaReading)Get(e, "_nvFan");
+            Check(r != null && r.Rpm == 1001 && c.Starts == 1, "start taken: the same helper answers after the return");
+        }
+    }
+
+    // D0 at the start of a look that also takes the hello, another state at its second power query. By every way into the engine.
+    static void HelloAsleep(string way)
+    {
+        foreach (int second in new[] { 4, 1, 0 })
+            using (var c = new NvidiaHelperClient(Info("ok")))
+            {
+                int power = 1, calls = 0;
+                bool sequence = false;
+                NativeSensorEngine e = NewEngine(c, () => sequence && ++calls > 1 ? second : power);
+                string name = "hello by " + way + ", then " + (second == 0 ? "unknown" : "D" + (second - 1)) + ": ";
+                Poll(e);
+                Check(Until(8000, () => c.State == NvidiaHelperState.Ready), name + "ready");
+                e.Snapshot.Gpu.UpdateTemp(45, "old");
+                sequence = true;
+                if (way == "ahead") e.BeginGpuRead(100); else if (way == "between") e.ServiceGpu(); else Poll(e);
+                Check(calls == 2, name + "two power queries, as before (" + calls + ")");
+                if (second != 4) { Check(Seq(c) == 1, name + "asked as before (" + Seq(c) + ")"); continue; }
+                Check(Seq(c) == 0, name + "no request (" + Seq(c) + ")");
+                Check(!e.Snapshot.Gpu.Available && e.Snapshot.Gpu.UnavailableReason == "Uyku modunda", name + "no old value, says asleep (" + e.Snapshot.Gpu.UnavailableReason + ")");
+                for (int i = 0; i < 40; i++) { Poll(e); e.BeginGpuRead(0); e.ServiceGpu(); Thread.Sleep(10); }
+                Check(Seq(c) == 0, name + "nor a message later (" + Seq(c) + ")");
+                sequence = false;
+                var w = Stopwatch.StartNew();
+                Until(15000, () => { Poll(e); Thread.Sleep(20); return Get(e, "_nvFan") != null; });
+                var r = (NvidiaReading)Get(e, "_nvFan");
+                Check(r != null && r.Rpm == 1001 && c.Starts == 1, name + "nothing was read meanwhile, same helper (" + (r == null ? "no answer" : (r.Rpm - 1001) + " reads") + ")");
+                Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+                Check(e.Snapshot.Gpu.Available && w.ElapsedMilliseconds < 15000, name + "values within 15 s of the return (" + w.ElapsedMilliseconds + " ms)");
+            }
     }
 
     // The windows repaint at once only when shown values went away, not at every look while there are none.

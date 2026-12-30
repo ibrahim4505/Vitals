@@ -3700,19 +3700,7 @@ namespace TempPulse
             _helperStoppedSince = 0;
 
             if (!_isDesktop) power = DevicePower();
-            _report.PowerState = power;
-            _wakeSettle.ObservePower(power, now);
-            if (NvidiaAsleep(power))
-            {
-                // No request and no start while it sleeps; an answer on its way belongs to the time before.
-                _helperPowerUnknownSince = 0;
-                _helper.DiscardPending(false);
-                _gpuPoll.Reset();
-                _nvmlGpuSleeping = true;
-                ClearGpuReadings("Uyku modunda");
-                LogGpu(now, power, GpuState.Sleeping, -1, -1);
-                return false;
-            }
+            if (HelperStopsAsleep(now, power)) return false;
             if (power == 0 && (_hasNvidiaNode || DevicePowerHook != null))
             {
                 // One failed read must not wake a GPU that was asleep a moment ago.
@@ -3734,7 +3722,7 @@ namespace TempPulse
             if (_helper.State == NvidiaHelperState.Ready)
             {
                 NvidiaFrame hello = _helper.TakeHello();
-                if (hello != null && !AcceptNvidiaHelper(hello)) return false;
+                if (hello != null && !AcceptNvidiaHelper(hello, now)) return false;
                 _helper.Watch();
                 return true;
             }
@@ -3750,7 +3738,22 @@ namespace TempPulse
             return false;
         }
 
-        private bool AcceptNvidiaHelper(NvidiaFrame hello)
+        // No request and no start while it sleeps; an answer on its way belongs to the time before.
+        private bool HelperStopsAsleep(long now, int power)
+        {
+            _report.PowerState = power;
+            _wakeSettle.ObservePower(power, now);
+            if (!NvidiaAsleep(power)) return false;
+            _helperPowerUnknownSince = 0;
+            _helper.DiscardPending(false);
+            _gpuPoll.Reset();
+            _nvmlGpuSleeping = true;
+            ClearGpuReadings("Uyku modunda");
+            LogGpu(now, power, GpuState.Sleeping, -1, -1);
+            return true;
+        }
+
+        private bool AcceptNvidiaHelper(NvidiaFrame hello, long now)
         {
             if (hello.OpenRc != 0)
             {
@@ -3771,9 +3774,11 @@ namespace TempPulse
             _nvFan = null;
             _gpuPoll.Reset();
             if (first && !_isDesktop && _nvidiaInstance == null) FindNvidiaNode(EnumerateDisplayAdapters());
-            if (DevicePower() == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // unknown power state: the first read may be the snapshot
+            int power = DevicePower();
+            if (power == 0) _wakeSettle.Arm(Stopwatch.GetTimestamp(), false); // unknown power state: the first read may be the snapshot
             PublishGpuIdentity();
-            return Snapshot.GpuProblemCode == 0;
+            // Asleep since the look at the start of this gate, or the node was found only now.
+            return Snapshot.GpuProblemCode == 0 && !HelperStopsAsleep(now, power);
         }
 
         private void AskNvidiaHelper(long pollAt, int power, int leadMs)

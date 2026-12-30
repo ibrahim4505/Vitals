@@ -518,7 +518,7 @@ namespace TempPulse
 
         /// <summary>
         /// Answers to requests sent so far describe a GPU state that is over (it fell asleep). A request still in the queue
-        /// is not sent any more: it could wake the GPU, for an answer nobody uses.
+        /// is not sent any more: it could wake the GPU, for an answer nobody uses. Neither is a helper started for one.
         /// </summary>
         public void DiscardPending(bool keepWatch)
         {
@@ -528,6 +528,7 @@ namespace TempPulse
         // Only until the supervisor takes it. From then on it counts as sent and stays open until its answer.
         private void WithdrawLocked()
         {
+            if (_startWanted) { _startWanted = false; _state = NvidiaHelperState.Idle; } // no try used up: the policy counts at the start
             if (_outgoing == null) return;
             _outgoing = null;
             _waitingFor = 0;
@@ -544,7 +545,7 @@ namespace TempPulse
         {
             lock (_gate)
             {
-                if (_startWanted) { _startWanted = false; _state = NvidiaHelperState.Idle; } // not started yet
+                if (_startWanted) WithdrawLocked(); // not started yet
                 else EndLocked(_session, reason, failure);
             }
             _work.Set();
