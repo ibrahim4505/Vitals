@@ -46,6 +46,7 @@ static class NvidiaHelperChecks
             if (_mode == "crash" && _reads == 2) RtlMoveMemory(new IntPtr(0x7FFF0000000), new IntPtr(0x7FFE0000000), new IntPtr(8));
             NvidiaReading r = Reading();
             r.Rpm = 1000 + _reads; // how many driver reads there were
+            r.Percent = (int)ask; // what was asked for; not shown without HasPercent
             return r;
         }
     }
@@ -167,7 +168,7 @@ static class NvidiaHelperChecks
         AllocationChecks();
         CoverageChecks();
         var errors = new List<Exception>();
-        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, SilentWhilePowerUnknown, FreezeAfterRecovery }
+        var threads = new Action[] { OnlyOne, BadEnvironment, EngineUnknownPower, EngineGuardLost, Normal, Crash, Hang, OpenHang, Slow, Repeat, Liars, NoStart, Orphans, () => Engine("ok"), () => Engine("crash"), () => Engine("hang"), EngineSleep, EngineOther, FreezeAt(100, 6), FreezeAt(250, 6), FreezeAt(500, 8), FreezeAt(2000, 12), () => Healthy("ok", 2000), () => Healthy("ok", 500), () => Healthy("lazy", 500), SleepBetweenPolls, StaysInHelper, DisabledWhileAsleep, StoppedBeforeOpen, ErrorBetweenPolls, KeepsWatching, UntakenAnswer, ClearsCounted, FreezeWhilePowerUnknown, SilentWhilePowerUnknown, FreezeAfterRecovery, QueuedRequest, QueuedInEngine }
             .Select(a => new Thread(() => { try { a(); } catch (Exception ex) { lock (errors) errors.Add(ex); } }) { IsBackground = true }).ToArray();
         foreach (Thread t in threads) t.Start();
         foreach (Thread t in threads) t.Join();
@@ -922,6 +923,129 @@ static class NvidiaHelperChecks
                 Thread.Sleep(3000);
                 Check(Seq(c) == before && c.Starts == 1, "asleep between two polls: not one message more (" + (Seq(c) - before) + ")");
             }
+        }
+    }
+
+    // The thread of the client stands in its power query, as it does while Windows is busy with the adapter. A request made
+    // meanwhile waits in the queue: the order of T-90 through the ways the engine uses, without touching a lock of the client.
+    sealed class Held : IDisposable
+    {
+        public readonly NvidiaHelperClient C;
+        public volatile bool Asleep;
+        readonly ManualResetEvent _in = new ManualResetEvent(false), _go = new ManualResetEvent(false);
+        public Held(string mode)
+        {
+            C = new NvidiaHelperClient(Info(mode));
+            bool ready = Ready(C);
+            C.Asleep = () => { _in.Set(); _go.WaitOne(5000); return Asleep; };
+            C.Watch();
+            Check(ready && _in.WaitOne(3000), "queue: held");
+        }
+        public void Go() { _go.Set(); }
+        public void Dispose() { _go.Set(); C.Dispose(); }
+    }
+
+    // The next request that gets through, and its answer.
+    static NvidiaReading Next(NvidiaHelperClient c)
+    {
+        return Until(3000, () => c.TryAsk(NvidiaAsk.Core, 0)) ? Answer(c, 3000) : null;
+    }
+    static string Count(NvidiaReading r) { return r == null ? "no answer" : (r.Rpm - 1000) + " driver reads, asked for " + (NvidiaAsk)r.Percent; }
+
+    static void QueuedRequest()
+    {
+        const NvidiaAsk resets = NvidiaAsk.Resumed | NvidiaAsk.ResetProbe | NvidiaAsk.ClearTemps;
+        foreach (bool keepWatch in new[] { false, true })
+            using (var h = new Held("ok"))
+            {
+                string name = keepWatch ? "queue, unknown power: " : "queue, asleep or resumed: ";
+                Check(h.C.TryAsk(NvidiaAsk.Core | resets, 0), name + "accepted");
+                h.C.DiscardPending(keepWatch);
+                uint before = Seq(h.C);
+                h.Go();
+                // The withdrawn request was no message: it must not put off the ping that is due.
+                if (keepWatch) Check(Until(200, () => Seq(h.C) != before), name + "the ping that was due goes out at once");
+                Thread.Sleep(keepWatch ? 0 : 500);
+                if (!keepWatch) Check(Seq(h.C) == before, name + "no ping either");
+                NvidiaReading r = Next(h.C);
+                Check(r != null && r.Rpm == 1001, name + "a request that was not sent is not sent any more (" + Count(r) + ")");
+                Check(r != null && (NvidiaAsk)r.Percent == (NvidiaAsk.Core | resets), name + "its resets go with the next one (" + Count(r) + ")");
+                r = Next(h.C);
+                Check(r != null && r.Rpm == 1002 && (NvidiaAsk)r.Percent == NvidiaAsk.Core, name + "and only once (" + Count(r) + ")");
+                if (!keepWatch) continue;
+                Freeze(h.C, true);
+                var w = Stopwatch.StartNew();
+                string loss = Loss(h.C, 2000);
+                Check(loss == "no-answer" && w.ElapsedMilliseconds < 1000, name + "a freeze is still noticed (" + loss + ", " + w.ElapsedMilliseconds + " ms)");
+                Freeze(h.C, false);
+            }
+
+        // The client itself finds the GPU asleep, before the sensor thread does.
+        using (var h = new Held("ok"))
+        {
+            h.C.TryAsk(NvidiaAsk.Core, 0);
+            h.Asleep = true; h.Go();
+            Check(h.C.Attention.WaitOne(2000), "queue, client sees the sleep: the sensor thread is told");
+            Thread.Sleep(200);
+            h.Asleep = false;
+            NvidiaReading r = Next(h.C);
+            Check(r != null && r.Rpm == 1001, "queue, client sees the sleep: the request is not sent (" + Count(r) + ")");
+        }
+
+        // Too late: what the client took is sent, stays open and counts until it is answered.
+        using (var c = new NvidiaHelperClient(Info("lazy")))
+        {
+            Check(Ready(c) && c.TryAsk(NvidiaAsk.Core | NvidiaAsk.Resumed, 0), "sent: ready");
+            Thread.Sleep(100);
+            c.DiscardPending(false);
+            Check(!c.TryAsk(NvidiaAsk.Core, 0), "sent: the request stays open");
+            Check(Answer(c, 600) == null, "sent: its answer is not used");
+            NvidiaReading r = Next(c);
+            Check(r != null && r.Rpm == 1002 && (NvidiaAsk)r.Percent == NvidiaAsk.Core, "sent: counted as sent, resets not repeated (" + Count(r) + ")");
+        }
+        // The same for a helper that never answers: the open request still ends the session.
+        using (var c = new NvidiaHelperClient(Info("hang")))
+        {
+            Check(Ready(c) && Next(c) != null && c.TryAsk(NvidiaAsk.Core, 0), "sent, hang: ready");
+            Thread.Sleep(100);
+            c.DiscardPending(false);
+            string loss = Loss(c, 1500);
+            Check(loss == "no-answer" && Until(4000, () => (loss = c.TakeLoss()) != null) && loss == "hang", "sent, hang: noticed and ended (" + loss + ")");
+        }
+    }
+
+    // The same order through the polls of the engine: asked in D0, asleep at the next look.
+    static void QueuedInEngine()
+    {
+        int power = 1;
+        bool hold = false;
+        using (var inside = new ManualResetEvent(false))
+        using (var go = new ManualResetEvent(false))
+        using (var c = new NvidiaHelperClient(Info("ok")))
+        {
+            NativeSensorEngine e = NewEngine(c, () =>
+            {
+                if (Volatile.Read(ref hold) && Thread.CurrentThread.Name == "Vitals_NvidiaHelper") { inside.Set(); go.WaitOne(5000); return 1; } // read just before
+                return Volatile.Read(ref power);
+            });
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Volatile.Write(ref hold, true);
+            Check(inside.WaitOne(3000), "queue, engine: held");
+            Set(e, "_helperOnce", NvidiaAsk.Resumed);
+            Poll(e);
+            int before = ((NvidiaReading)Get(e, "_nvFan")).Rpm;
+            Volatile.Write(ref power, 4); Poll(e);
+            Check(!e.Snapshot.Gpu.Available && e.Snapshot.Gpu.UnavailableReason == "Uyku modunda", "queue, engine: asleep");
+            Volatile.Write(ref hold, false); go.Set();
+            Thread.Sleep(200);
+            Volatile.Write(ref power, 1);
+            var w = Stopwatch.StartNew();
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return Get(e, "_nvFan") != null; });
+            var r = (NvidiaReading)Get(e, "_nvFan"); // the first answer after the sleep; the engine lets it settle before it shows one
+            Check(r != null && r.Rpm == before + 1, "queue, engine: nothing was read while it slept (" + (r == null ? 0 : r.Rpm - before - 1) + ")");
+            Check(r != null && ((NvidiaAsk)r.Percent & NvidiaAsk.Resumed) != 0, "queue, engine: the reset after a resume is not lost");
+            Until(15000, () => { Poll(e); Thread.Sleep(20); return e.Snapshot.Gpu.Available; });
+            Check(e.Snapshot.Gpu.Available && c.Starts == 1 && w.ElapsedMilliseconds < 15000, "queue, engine: values back within 15 s, same helper (" + w.ElapsedMilliseconds + " ms)");
         }
     }
 

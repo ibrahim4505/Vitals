@@ -412,7 +412,8 @@ namespace TempPulse
         private string _endReason;
         private NvidiaFrame _hello, _reply;
         private uint _sessionSeq, _seq, _waitingFor, _pingSeq, _ignoreUpTo;
-        private byte[] _outgoing;
+        private byte[] _outgoing; // a request nobody has sent yet
+        private NvidiaAsk _unsent; // its resets: withdrawn with it, they go with the next one
         private long _askedAt, _replyAskedAt, _attentionAfter, _waitedMs, _healthySince;
         private long _sentAt, _openSince, _heardAt; // last message sent; oldest one without an answer; last answer
         private bool _withdrawn, _watched;
@@ -481,9 +482,11 @@ namespace TempPulse
                 if (_state != NvidiaHelperState.Ready || _hello != null || _waitingFor != 0) return false;
                 _reply = null; // nobody took it in time
                 _waitingFor = ++_seq;
-                _askedAt = _sentAt = Stopwatch.GetTimestamp();
+                _askedAt = Stopwatch.GetTimestamp();
                 _attentionAfter = attentionAfterMs > 0 ? _askedAt + attentionAfterMs * Stopwatch.Frequency / 1000 : long.MaxValue;
                 if (_pingSeq == 0) Opened(_askedAt); // otherwise the silence began with the ping
+                ask |= _unsent;
+                _unsent = ask & (NvidiaAsk.ResetProbe | NvidiaAsk.ClearTemps | NvidiaAsk.Resumed);
                 _outgoing = new NvidiaFrame { Kind = NvidiaFrameKind.Ask, Session = _session.Id, Seq = _seq, Ask = ask }.Encode();
             }
             _work.Set();
@@ -513,10 +516,21 @@ namespace TempPulse
             lock (_gate) { NvidiaFrame r = _reply; _reply = null; askedAt = _replyAskedAt; return r != null ? r.Reading : null; }
         }
 
-        /// <summary>Answers to requests sent so far describe a GPU state that is over (it fell asleep).</summary>
+        /// <summary>
+        /// Answers to requests sent so far describe a GPU state that is over (it fell asleep). A request still in the queue
+        /// is not sent any more: it could wake the GPU, for an answer nobody uses.
+        /// </summary>
         public void DiscardPending(bool keepWatch)
         {
-            lock (_gate) { _reply = null; _ignoreUpTo = _seq; _watched &= keepWatch; }
+            lock (_gate) { _reply = null; _ignoreUpTo = _seq; _watched &= keepWatch; WithdrawLocked(); }
+        }
+
+        // Only until the supervisor takes it. From then on it counts as sent and stays open until its answer.
+        private void WithdrawLocked()
+        {
+            if (_outgoing == null) return;
+            _outgoing = null;
+            _waitingFor = 0;
         }
 
         /// <summary>Why the shown values are no longer backed by the helper, once per loss; null otherwise.</summary>
@@ -575,7 +589,7 @@ namespace TempPulse
                 if (ping && Asleep != null && Asleep())
                 {
                     // Not one message to a sleeping GPU. The sensor thread clears the values without waiting for its poll.
-                    lock (_gate) _watched = false;
+                    lock (_gate) { _watched = false; WithdrawLocked(); }
                     Attention.Set();
                 }
 
@@ -619,6 +633,7 @@ namespace TempPulse
                     }
                     state = _state;
                     send = _outgoing; _outgoing = null;
+                    if (send != null) { _sentAt = now; _unsent = 0; }
                     if (send == null && ping && PingDue())
                     {
                         _pingSeq = ++_seq;
